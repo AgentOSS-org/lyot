@@ -90,8 +90,9 @@ if [ "$2" = --config ]; then
     set -- -q "$@"
 fi
 test "$1 $2 $3 $4 $5 $6" = "-q -fsS --proto =https --tlsv1.2 -o"
-case "$8" in
-    "$origin"/*) cp "$HOME/site/${8#"$origin"/}" "$7" ;;
+test "$8 $9" = "--connect-timeout 20"
+case "${10}" in
+    "$origin"/*) cp "$HOME/site/${10#"$origin"/}" "$7" ;;
     *) exit 1 ;;
 esac
 """)
@@ -187,13 +188,18 @@ esac
     publish(payload=b"new")
     run("pinned replacement", "--version", TAG[1:])
     assert (dest / "lyot-server").read_bytes() == b"newlyot-server"
+    before = snapshot()
+    assert run("print latest", "--print-latest") == TAG + "\n" and snapshot() == before
     run("unknown version", "--version", "9.9.9", fail=True)
     run("reject unsigned flag", "--unsigned", fail=True)
     index.write_bytes(index.read_bytes() + b" ")
-    run("changed index even when pinned", "--version", TAG, fail=True)
+    text = run("changed index even when pinned", "--version", TAG, fail=True)
+    assert "signature on releases.json is not valid" in text and "Traceback" not in text, text
+    assert run("changed index has no latest", "--print-latest", fail=True).count(TAG) == 0
     sign(index)
     sums.with_suffix(".sig").unlink()
-    run("missing checksum signature", fail=True)
+    text = run("missing checksum signature", fail=True)
+    assert "cannot download " + TAG + "/SHA256SUMS.sig from get.lyot.dev" in text, text
     sign(sums, "other")
     run("wrong checksum signature namespace", fail=True)
     sign(sums)
@@ -222,8 +228,21 @@ esac
     data = dest / "user-data"
     data.write_text("keep")
     curl.unlink()
-    run("offline uninstall", "--uninstall")
-    run("repeat uninstall", "--uninstall")
+    # Name what stays behind, but never remove it.
+    guide = root / ".claude/skills/lyot"
+    guide.mkdir(parents=True)
+    shutil.copy2("/bin/sleep", root / "sleep")
+    os.replace(root / "sleep", server)
+    with subprocess.Popen([server, "60"]) as busy:
+        server.unlink()
+        server.write_bytes(b"newlyot-server")
+        server.chmod(0o755)
+        text = run("offline uninstall", "--uninstall")
+        busy.kill()
+    assert f"kill {busy.pid}\n" in text and f"rm -r {guide}\n" in text and guide.is_dir(), text
+    guide.rmdir()
+    text = run("repeat uninstall", "--uninstall")
+    assert "rm -r" not in text and "kill" not in text, text
     assert list(dest.iterdir()) == [data] and data.read_text() == "keep"
     server.symlink_to(data)
     run("destination symlink", "--uninstall", fail=True)

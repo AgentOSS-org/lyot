@@ -6,7 +6,7 @@
 </h1>
 
 <p align="center">
-  <strong>Give your AI agent just the JSON it needs.</strong>
+  <strong>See what JSON costs your AI agent, then send only what it needs.</strong>
 </p>
 
 <p align="center">
@@ -16,7 +16,7 @@
   <a href="https://get.lyot.dev/">Downloads</a>
 </p>
 
-Lyot is a command-line tool that filters JSON on your machine. Our [sample build report](examples/build-report.json) has 1,119 lines. Keep just the job names and errors, and your agent sees all three failures in **30 tokens instead of 8,826**.
+Lyot is a command-line tool that runs on your machine. `lyot try` shows which JSON fields use up your agent's tokens. A filter then keeps the fields you choose, and **stops if one goes missing**. On our [sample build report](examples/build-report.json), your agent sees all three failures in **30 tokens instead of 8,826**.
 
 ## Install on Linux x86-64
 
@@ -24,7 +24,7 @@ Lyot is a command-line tool that filters JSON on your machine. Our [sample build
 curl -fsSL https://get.lyot.dev/install.sh | sh
 ```
 
-The [installer](install/install.sh) verifies the signed release and puts `lyot` and `lyot-server` in `~/.local/bin`. You can try the offline demo without starting a server. [System requirements](https://lyot.dev/docs#setup)
+The [installer](install/install.sh) verifies the signed release and puts `lyot` and `lyot-server` in `~/.local/bin`. It needs glibc 2.34 or newer, Python 3.8 or newer, `curl`, `ca-certificates` and OpenSSH's `ssh-keygen`.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -47,7 +47,13 @@ lyot demo
 <details>
 <summary>Update or uninstall</summary>
 
-To update, back up your [workspace](docs/storage.md#recover-a-workspace), stop any Lyot servers and rerun the installer. To uninstall while keeping your data, run the command below.
+```sh
+lyot update
+```
+
+It verifies the signed release before replacing anything, and keeps your filters and history. Lyot never checks for updates on its own. `lyot update --check` only tells you whether there is a newer version. If you have 0.1.1 or older, rerun the installer once to get this command.
+
+To uninstall while keeping your data:
 
 ```sh
 curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --uninstall
@@ -57,32 +63,55 @@ curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --uninstall
 
 ## See what your own JSON costs
 
-Pipe in any command that prints JSON. Lyot shows where the tokens go and gives you a filter to start from.
+Pipe in any command that prints JSON, up to 64 MiB. Lyot shows where the tokens go and gives you a filter to start from.
 
 ```text
 $ gh api 'repos/cli/cli/actions/runs?per_page=10' | lyot try
-10 records at /workflow_runs. The whole input is 71,544 tokens.
+10 records at /workflow_runs. The whole input is 75,143 tokens.
 
 FIELD                 TOKENS  SHARE
-pull_requests         37,790  52.8%  ████████████████████
-head_repository       10,240  14.3%  █████▍
-repository            10,230  14.3%  █████▍
-triggering_actor       2,831   4.0%  █▌
-actor                  2,811   3.9%  █▌
-referenced_workflows   2,015   2.8%  █▏
-29 more fields         5,606   7.8%  ███
+pull_requests         41,780  55.6%  ████████████████████
+  pull_requests.base  17,130  22.8%  ████████▎
+head_repository       10,240  13.6%  ████▉
+repository            10,230  13.6%  ████▉
+triggering_actor       2,756   3.7%  █▍
+31 more fields        10,116  13.5%  ████▉
 (outside this list)       21  <0.1%  ▏
+Also here: actor, referenced_workflows, head_commit, head_sha, rerun_url,
+artifacts_url, cancel_url, logs_url, check_suite_url, jobs_url and 21 more.
 
 Swap "lyot try" for this, then change --keep to the fields you need:
-  lyot --stats --rows /workflow_runs --keep id,name,event,conclusion,created_at
+  lyot --stats --rows /workflow_runs --keep id,name,event,status,created_at
 
-  original  ████████████████████████████████████████  71,544 tokens
-  filtered  ▏                                            324 tokens
+  original  ████████████████████████████████████████  75,143 tokens
+  filtered  ▏                                            317 tokens
 
-220x less to read. Keeps 5 of 35 fields, and nothing outside the list.
+237x less to read. Keeps 5 of 35 fields, and nothing outside the list.
 ```
 
-That is a real response from 23 December 2026, so your numbers will differ. `lyot try` prints field names but never values, and saves nothing.
+That is a real response from 23 December 2026, so your numbers will differ. `lyot try` prints field names but never values, and saves nothing. When an agent runs it, it lists every field.
+
+## Notice when a field goes missing
+
+Say an update renames `error` to `message` in the build report. A `jq` filter keeps running and prints nulls. Lyot stops with exit code 2 and names the fields that exist.
+
+```console
+$ jq -c '[.failures[]|{job,error}]' < report.json
+[{"job":"checkout","error":null},{"job":"search","error":null},{"job":"deploy","error":null}]
+
+$ lyot --rows /failures --keep job,error < report.json
+E_INVALID  Missing field at row 1, column 2 of the kept fields.
+No field is called "error".
+Fields: artifacts, attempt, branch, job, message, run, status, steps, trigger, worker
+```
+
+| To | Write |
+| --- | --- |
+| Keep a nested field | `--keep user.login` |
+| Allow a field that some records lack | `--keep 'id,note?'` |
+| Keep only some records | `--where 'state!=success'` |
+
+If you already know the JSON, a line of `jq` is often shorter. Use Lyot when you don't know it yet, or when a missing field must not pass unnoticed.
 
 ## Find the three failures
 

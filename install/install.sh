@@ -60,8 +60,10 @@ def fetch(work, name):
                 stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
                 stat.S_IMODE(info.st_mode) == 0o600, "expected private staging config")
         curl.extend(["--config", str(config)])
-    subprocess.run([*curl, "-fsS", "--proto", "=https", "--tlsv1.2",
-                    "-o", str(path), HOST + "/" + name], check=True)
+    done = subprocess.run([*curl, "-fsS", "--proto", "=https", "--tlsv1.2",
+                           "-o", str(path), "--connect-timeout", "20", HOST + "/" + name])
+    require(done.returncode == 0, "cannot download " + name + " from " + HOST[8:] +
+            ". Nothing changed. Check your connection, then try again.")
     return path
 
 
@@ -69,13 +71,15 @@ def verified(work, name):
     data = fetch(work, name)
     sig = fetch(work, name + ".sig")
     with data.open("rb") as source:
-        subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(work / "signers"),
-                        "-I", "release@agentoss.org", "-n", "agentoss-release",
-                        "-s", str(sig)], stdin=source, stdout=subprocess.DEVNULL, check=True)
+        done = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(work / "signers"),
+                               "-I", "release@agentoss.org", "-n", "agentoss-release",
+                               "-s", str(sig)], stdin=source, stdout=subprocess.DEVNULL)
+    require(done.returncode == 0, "the signature on " + name + " is not valid. Nothing changed. "
+            "Try again later. If it keeps happening, report it to security@lyot.dev.")
     return data.read_text(encoding="utf-8")
 
 
-def download(work, requested):
+def newest(work):
     require(shutil.which("curl"), "needs curl. Install it, then run this again.")
     require(shutil.which("ssh-keygen"), "needs ssh-keygen to check the release signature. "
             "Install openssh-client (Debian, Ubuntu) or openssh-clients (Fedora), then run this again.")
@@ -84,9 +88,18 @@ def download(work, requested):
     require(index["schema"] == 1 and index["slug"] == "lyot" and
             index["domain"] == "lyot.dev" and index["download_host"] == "get.lyot.dev",
             "wrong release index")
-    version = index["latest"] if requested == "latest" else requested
+    return index, release_tag(index["latest"])
+
+
+def release_tag(version):
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?", version),
             "invalid release tag")
+    return version
+
+
+def download(work, requested):
+    index, latest = newest(work)
+    version = latest if requested == "latest" else release_tag(requested)
     release, = [r for r in index["releases"] if r["version"] == version]
     artifact, = [a for a in release["artifacts"] if a["name"] == ARCHIVE]
     path = version + "/" + ARCHIVE
@@ -214,11 +227,33 @@ def update(directory, package):
         os.close(lock)
 
 
+def left_behind(directory):
+    """What uninstalling does not touch, but someone may expect to be gone."""
+    names = {os.path.realpath(directory / name) for name in ("lyot", "lyot-server")}
+    running = []
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            program = os.readlink(entry / "exe")
+        except OSError:
+            continue
+        if program.replace(" (deleted)", "") in names:
+            running.append(entry.name)
+    if running:
+        yield ("Lyot is still running. To stop it: kill " + " ".join(sorted(running, key=int)))
+    guides = [str(path) for path in (Path.home() / ".claude/skills/lyot", Path.home() / ".agents/skills/lyot",
+                                     Path.home() / ".gemini/config/skills/lyot") if path.is_dir()]
+    if guides:
+        yield ("Agents still have the Lyot guide and will try to use it. To remove it: rm -r " +
+               " ".join(map(shlex.quote, guides)))
+
+
 def main():
     parser = argparse.ArgumentParser(prog="install.sh", allow_abbrev=False,
                                      description="Install signed Lyot binaries for Linux x86_64 GNU")
     parser.add_argument("--bin-dir", type=Path, default=Path.home() / ".local/bin")
     parser.add_argument("--version", default="latest", help="latest or a listed vX.Y.Z tag")
+    parser.add_argument("--print-latest", action="store_true",
+                        help="print the newest signed version without installing it")
     parser.add_argument("--no-run-demo", action="store_true", help="omit demo hint")
     parser.add_argument("--uninstall", action="store_true", help="remove only unchanged managed binaries")
     args = parser.parse_args()
@@ -226,9 +261,15 @@ def main():
         update(args.bin_dir, None)
         print("Lyot uninstalled. Saved filters and history stay in ~/.local/share/lyot, "
               "or in LYOT_HOME if you set it.")
+        for note in left_behind(args.bin_dir):
+            print(note)
         return
     require(platform.system() == "Linux" and platform.machine() == "x86_64" and
             os.confstr("CS_GNU_LIBC_VERSION"), "requires Linux x86_64 with glibc")
+    if args.print_latest:
+        with tempfile.TemporaryDirectory() as tmp:
+            print(newest(Path(tmp))[1])
+        return
     requested = args.version
     if requested != "latest" and not requested.startswith("v"):
         requested = "v" + requested

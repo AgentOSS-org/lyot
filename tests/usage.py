@@ -34,14 +34,14 @@ class Usage(unittest.TestCase):
 
     def test_separate_lifetimes(self):
         run = self.run_as
-        run("bob", "before.join", data=CHECKS)
+        run("bob","--source","before.join",data=CHECKS)
         self.lab.join_reader()
         run("bob", "--stateless", data=CHECKS)
-        run("bob", "invalid", data=b"no JSON", success=False)
+        run("bob","--source","invalid",data=b"no JSON", success=False)
         run("bob", "settings", "--max-entries", "1", "--yes")
-        first = run("bob","ci.checks","--cache-hours","1",data=CHECKS)
+        first = run("bob","--source","ci.checks","--cache-hours","1",data=CHECKS)
         run("bob","replay",first["entry"]["id"])
-        run("bob","ci.checks",data=CHECKS)
+        run("bob","--source","ci.checks",data=CHECKS)
         self.assertEqual(len(run("bob","history")),1)
         run("bob","clear","--yes")
         self.assertEqual(run("bob","history"),[])
@@ -60,11 +60,11 @@ class Usage(unittest.TestCase):
         run("bob","reset-usage", success=False)
         run("bob","reset-usage","--yes")
         self.assertEqual(run("bob","usage")["total"],0)
-        run("bob","ci.checks",data=CHECKS)
+        run("bob","--source","ci.checks",data=CHECKS)
         run("bob","team","report")
         self.assertEqual(run("riley","team","usage")["totals"]["calls"],3)
         run("bob","team","leave")
-        run("bob","private",data=CHECKS)
+        run("bob","--source","private",data=CHECKS)
         run("bob","team","report",success=False)
         self.assertEqual(run("riley","team","usage")["totals"]["calls"],3)
 
@@ -179,7 +179,7 @@ class Usage(unittest.TestCase):
         sent = self.run_as("bob","team","report")
         self.assertEqual((sent["sources"],sent["added_calls"]),(20,1800))
         self.assertEqual(self.run_as("bob","team","report")["sources"],0)
-        self.run_as("bob","ci.19",data=CHECKS)
+        self.run_as("bob","--source","ci.19",data=CHECKS)
         self.assertEqual(self.run_as("bob","team","report")["added_calls"],1)
         trend = self.post(dict(source="ci.19",days=90),route="trend")
         self.assertEqual(sum(p["calls"] for p in trend["points"]),91)
@@ -251,7 +251,7 @@ class Usage(unittest.TestCase):
     def test_reconcile_only_active_project_and_account(self):
         self.lab.join_reader()
         run = self.run_as
-        run("bob","private.bob",data=CHECKS)
+        run("bob","--source","private.bob",data=CHECKS)
         token = self.lab.root / "bob.token"
         bob = token.read_text()
         token.write_text(self.lab.tokens["alice"])
@@ -261,7 +261,7 @@ class Usage(unittest.TestCase):
         run("bob","team","report","--reconcile-all",success=False)
         run("bob","team","join","--project","builds","--port",self.lab.port,"--token-file",token)
         self.assertEqual(run("bob","team","report","--reconcile-all")["sources"], 0)
-        run("bob","alice.only",data=CHECKS)
+        run("bob","--source","alice.only",data=CHECKS)
         self.assertEqual(run("bob","team","report","--reconcile-all")["added_calls"], 1)
         run("bob","team","leave")
         token.write_text(bob)

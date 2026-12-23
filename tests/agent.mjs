@@ -51,6 +51,10 @@ try {
     '{"columns":["job","error"],"rows":[["checkout","Payment timeout"],["search","Index missing"],["deploy","Health check failed"]]}')
   const [retain] = body.match(/--retain \S+(?=`)/)
   assert.ok(invoke([...example.split(' ').slice(1), ...retain.split(' ')], large).includes('"next_page":null'))
+  const [where] = body.match(/--where \S+(?=`)/)
+  const picked = spawnSync(bin, [...example.split(' ').slice(1), ...where.split(' ')], { input: large, env, encoding: 'utf8' })
+  assert.equal(picked.stderr, 'Note: 2 of 3 records match.\n')
+  assert.ok(picked.stdout.includes('checkout') && !picked.stdout.includes('search'))
   assert.match(invoke(['--stateless', '--rows', '/failures', '--keep', 'job,message', '--format', 'table'], large, 2), /Missing field/)
   assert.ok(invoke(['skill', '--full']).includes('Record your changes'))
   const tie = '{"x":1}'

@@ -69,16 +69,21 @@ pub struct Cli {
     /// Apply an explicit JSON profile file instead of the stored profile.
     #[arg(long, global = true)]
     pub rules: Option<PathBuf>,
-    /// Select these fields, separated by commas.
+    /// Keep these fields, separated by commas. Use user.login for a nested one and
+    /// note? for one that some records lack.
     #[arg(long, global = true, visible_alias = "include", value_delimiter = ',')]
     pub keep: Option<Vec<String>>,
     /// Select records by JSON Pointer, e.g. /checks.
     #[arg(long, global = true, allow_hyphen_values = false)]
     pub rows: Option<String>,
-    /// Exclude these keys, separated by commas.
+    /// Keep records where a field has this value, as in state=open or state!=open. Repeat to add
+    /// conditions. For one command only.
+    #[arg(long = "where", global = true, value_name = "FIELD=VALUE")]
+    pub wheres: Option<Vec<String>>,
+    /// Leave out these fields, separated by commas. Use note? for one that some records lack.
     #[arg(long, global = true, value_delimiter = ',')]
     pub exclude: Option<Vec<String>>,
-    /// Preserve top-level keys alongside selected records.
+    /// Preserve top-level keys alongside selected records. Use next? for one that can be absent.
     #[arg(long, global = true, value_delimiter = ',')]
     pub retain: Option<Vec<String>>,
 }
@@ -90,6 +95,9 @@ fn scoped_help(cmd: Command) -> Command {
     // Top-level diff compares rendered output. Team diff reads one proposal.
     let name = if name == "diff" && !cmd.get_arguments().any(|a| a.get_id() == "other") {
         "team-diff"
+    } else if name == "update" && cmd.get_arguments().any(|a| a.get_id() == "check") {
+        // Updating Lyot itself. Profile update is the one that takes view options.
+        "self-update"
     } else {
         name.as_str()
     };
@@ -113,6 +121,7 @@ fn scoped_help(cmd: Command) -> Command {
                         | "site"
                         | "doctor"
                         | "skill"
+                        | "self-update"
                         | "team-diff"
                         | "team"
                         | "grant"
@@ -142,6 +151,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, clap::Erro
         .mut_subcommands(|sub| sub.defer(scoped_help))
         .try_get_matches_from(args)?;
     Cli::from_arg_matches_mut(&mut matches)
+}
+
+/// Command names, for suggesting one.
+pub fn commands() -> Vec<String> {
+    let cli = Cli::command();
+    let shown = cli.get_subcommands().filter(|c| !c.is_hide_set());
+    shown.map(|c| c.get_name().to_owned()).collect()
 }
 
 // Never print the raw parser diagnostic. Unknown arguments and rejected
@@ -186,7 +202,11 @@ pub fn usage_error(error: &clap::Error) -> (String, String) {
                 format!("Supply an integer for {arg}.")
             }
         }
-        _ => "Unexpected argument or option.".into(),
+        // Only ever repeats an option that Lyot has, never what was typed.
+        _ => match context(ContextKind::SuggestedArg) {
+            near if near.is_empty() => "Unexpected argument or option.".into(),
+            near => format!("Unexpected option. Did you mean {near}?"),
+        },
     };
     let usage = context(ContextKind::Usage);
     let hint = if usage.is_empty() {
@@ -247,8 +267,7 @@ Clients set LYOT_TEAM_TOKEN_FILE to an absolute, private token file.
     },
     /// See a sample build report before and after filtering. Nothing is saved.
     #[command(
-        after_help = "The comparison appears on a terminal. Pipes, --json, --stats and view options
-filter a small sample inbox instead."
+        after_help = "With --json, --stats or view options it filters a small sample inbox instead."
     )]
     Demo,
     /// See which fields of your JSON cost the most, and get a filter to start from.
@@ -413,6 +432,18 @@ for retained history only. Use lyot usage to see each source."
     },
     /// Check the offline engine with a known sample.
     Doctor,
+    /// Install the newest signed release over this copy.
+    #[command(
+        visible_alias = "upgrade",
+        after_help = "Contacts get.lyot.dev only when you run it. Lyot never checks on its own.
+It verifies the release signature first and keeps your filters and history.
+To see what is new without installing it, use lyot update --check"
+    )]
+    Update {
+        /// Only report whether a newer version exists.
+        #[arg(long)]
+        check: bool,
+    },
     /// Print the agent skill as Markdown.
     Skill {
         /// Show the full on-demand reference for tuning and sharing rules.

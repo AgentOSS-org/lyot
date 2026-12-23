@@ -102,7 +102,7 @@ try {
   cold = false
   for (let i=0; i<27; i++) {
     const source='ci.job.'+String(i).padStart(2,'0')
-    execFileSync(binary,[source],{env,input:JSON.stringify({checks:[{name:'lint',status:'passed',run:i}]})})
+    execFileSync(binary,['--source',source],{env,input:JSON.stringify({checks:[{name:'lint',status:'passed',run:i}]})})
   }
   execFileSync(binary,['profile','update','ci.job.26','--rows','/checks','--keep','name,status','--format','table',
     '--agent','triage','--reason','Keep name and status'],{env})

@@ -56,8 +56,11 @@ The agent should run a `lyot` command and read three rows. That is 30 tokens ins
 Lyot is not a replacement for `jq`. On the sample report, `jq -c '[.failures[]|{job,error}]'` gives 31 tokens to Lyot’s 30, and tab-separated `jq` output is smaller than both.
 
 - Use `gh --json number,title` or a similar option when the source can send fewer fields.
-- Use `jq` to pick rows by value, read a field nested inside a row or calculate. Lyot does none of these.
-- Use Lyot when a wrong answer would be easy to miss. If `error` is renamed to `message`, that `jq` command prints nulls and exits 0. Lyot prints an error and exits 2. It also saves filters by name, tracks who changed them and why, and counts tokens.
+- Use `jq` to calculate, sort or compare sizes, and for a one-off question about JSON you already know.
+- Use `lyot try` when you don't know the JSON yet. It shows where the tokens are before you read any of it.
+- Use a Lyot filter when a wrong answer would be easy to miss. If `error` is renamed to `message`, that `jq` command prints nulls and exits 0. Lyot names the fields that exist and exits 2. It also saves filters by name, tracks who changed them and why, and counts tokens.
+
+The skill uses `--stateless`, so those calls do not appear in `lyot usage`.
 
 # Automatic views
 

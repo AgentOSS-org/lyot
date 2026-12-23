@@ -1,13 +1,13 @@
 //! Show what each field of an unfamiliar document costs, then measure one
 //! filter to start from. Only key names leave this module, never values.
 use super::{
-    INPUT_LIMIT, Profile, Request,
+    Profile, Request, check_size,
     document::Node,
     guide::{pointer, printable, record_lists, shell},
     private::{holds_secret, looks_secret},
     tokens, validate,
 };
-use jiter::{Jiter, JiterError};
+use jiter::{Jiter, JiterError, Peek};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tiktoken_rs::{CoreBPE, o200k_base_singleton};
@@ -15,6 +15,10 @@ use tiktoken_rs::{CoreBPE, o200k_base_singleton};
 /// Too little to be worth a filter.
 const SMALL: usize = 50;
 const LISTED: usize = 200;
+/// Nested fields listed for one large field, and for one that holds most of
+/// the input.
+const INSIDE: usize = 30;
+const DEEP: usize = 60;
 /// Names that usually say what a record is or how it went, most useful first.
 const COMMON: [&str; 26] = [
     "id",
@@ -50,8 +54,23 @@ const COMMON: [&str; 26] = [
 pub struct Field {
     pub name: String,
     pub tokens: usize,
-    /// How many records have it. A filter can only keep a field they all have.
+    /// How many records have it. If some lack it, --keep needs a ? after it.
     pub records: usize,
+    /// The largest fields inside this one, already part of its tokens. Each
+    /// name is a path that --keep accepts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inside: Vec<Self>,
+    /// How many more there are.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub inside_unlisted: usize,
+    /// The names inside are data, such as versions.
+    #[serde(skip)]
+    pub keyed: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // Serde passes a reference.
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A command and the size of exactly what it prints.
@@ -89,9 +108,7 @@ struct Seen<'a> {
 }
 
 pub fn costs(input: &str) -> Result<Costs, String> {
-    if input.len() > INPUT_LIMIT {
-        return Err("Input exceeds 2 MiB. Select a smaller page.".into());
-    }
+    check_size(input)?;
     let doc = Node::parse(input).map_err(|e| if by_line(input) { LINES.into() } else { e })?;
     let tokenizer = o200k_base_singleton();
     let ids = tokens(tokenizer, input)?;
@@ -120,7 +137,7 @@ pub fn costs(input: &str) -> Result<Costs, String> {
     };
     let lost = "Unable to measure the fields of this input.";
     let spans = spans(input, &path, keyed.is_some()).map_err(|_| lost)?;
-    let seen = measure(input, &spans, tokenizer, &ids).ok_or(lost)?;
+    let seen = measure(input, &spans, tokenizer, &ids, &data(&doc, &path)).ok_or(lost)?;
     out.rows = pointer(&path);
     out.records = records;
     out.field_count = seen.len();
@@ -203,16 +220,21 @@ fn subject(doc: &Node<'_>) -> Result<Subject, String> {
         Node::Object(fields) if fields.is_empty() => Err("This object is empty.".into()),
         Node::Object(_) => {
             let whole = size(doc)?;
-            let largest = record_lists(doc)
-                .into_iter()
-                .filter(|(path, items)| objects(items) == items.len() && !one_of_many(doc, path))
-                .map(|(path, items)| Ok((size(items)?, path, items.len())))
-                .collect::<Result<Vec<_>, String>>()?
+            let mut lists = Vec::new();
+            for (path, items) in record_lists(doc) {
+                let bytes = size(items)?;
+                // Checking a path is slow, so check only lists that can win.
+                if bytes * 2 >= whole
+                    && objects(items) == items.len()
+                    && !one_of_many(doc, &path)
+                {
+                    lists.push((bytes, path, items.len()));
+                }
+            }
+            let largest = lists
                 .into_iter()
                 .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
-            if let Some((bytes, path, records)) = largest
-                && bytes * 2 >= whole
-            {
+            if let Some((_, path, records)) = largest {
                 return Ok(list(path, records));
             }
             if let Some((path, entries)) = keyed(doc, whole)? {
@@ -222,14 +244,22 @@ fn subject(doc: &Node<'_>) -> Result<Subject, String> {
                     keyed: Some(spare_name(entries)),
                 });
             }
-            // Step through wrappers such as {"data": {...}}.
+            // Step through wrappers such as {"data": {...}}, also if they carry
+            // a little more, such as {"status": 1, "product": {...}}.
             let (mut path, mut node) = (Vec::new(), doc);
-            while let Node::Object(fields) = node
-                && fields.len() == 1
-                && let Some((key, inner @ Node::Object(next))) = fields.first_key_value()
-                && !next.is_empty()
-                && printable(key)
-            {
+            while let Node::Object(fields) = node {
+                let mut next = None;
+                for (key, inner) in fields {
+                    if let Node::Object(names) = inner
+                        && !names.is_empty()
+                        && printable(key)
+                        && (fields.len() == 1
+                            || !by_name(names) && size(inner)? * 10 >= size(node)? * 9)
+                    {
+                        next = Some((key, inner));
+                    }
+                }
+                let Some((key, inner)) = next else { break };
                 path.push(key.clone());
                 node = inner;
             }
@@ -263,8 +293,36 @@ fn keyed<'a>(
     Ok(None)
 }
 
+/// Whether the names inside look like data, such as versions or languages.
+fn by_name(entries: &Fields<'_>) -> bool {
+    let lists = |n: &Node<'_>| matches!(n, Node::Array(_));
+    alike(entries) || entries.len() >= 5 && entries.values().all(lists)
+}
+
+/// Fields of the records whose own names are data, so listing them says little.
+fn data<'a>(doc: &'a Node<'a>, path: &[String]) -> HashSet<&'a str> {
+    let records: Vec<_> = match doc.at(&pointer(path)) {
+        Some(Node::Array(items)) => items.iter().collect(),
+        // Entries keyed by name are records too, with the same fields.
+        Some(node @ Node::Object(fields)) => std::iter::once(node).chain(fields.values()).collect(),
+        _ => Vec::new(),
+    };
+    let mut out = HashSet::new();
+    for record in records {
+        let Node::Object(fields) = record else {
+            continue;
+        };
+        for (name, value) in fields {
+            if matches!(value, Node::Object(inner) if by_name(inner)) {
+                out.insert(name.as_str());
+            }
+        }
+    }
+    out
+}
+
 /// Tell a map of records from an object with a few sections of its own.
-fn alike(entries: &Fields<'_>) -> bool {
+pub(super) fn alike(entries: &Fields<'_>) -> bool {
     let mut uses: HashMap<&str, usize> = HashMap::new();
     let mut total = 0;
     for entry in entries.values() {
@@ -386,13 +444,22 @@ fn empty_list(doc: &Node<'_>) -> Option<String> {
         .map(|(k, _)| pointer(std::slice::from_ref(k)))
 }
 
-/// Byte ranges in the original text. Each starts where the previous value
-/// ended, so a field also pays for its own name, comma and indentation.
-fn spans(
-    input: &str,
-    path: &[String],
-    keyed: bool,
-) -> Result<Vec<(String, usize, usize)>, JiterError> {
+/// One field of one record, and the same for any objects directly inside it.
+struct Span {
+    name: String,
+    start: usize,
+    end: usize,
+    inside: Vec<Self>,
+    /// Objects directly in this value, whose fields are inside.
+    objects: usize,
+    /// It also holds something that has no fields, other than null.
+    plain: bool,
+}
+
+/// Byte ranges in the original text, for each record. Each starts where the
+/// previous value ended, so a field also pays for its own name, comma and
+/// indentation.
+fn spans(input: &str, path: &[String], keyed: bool) -> Result<Vec<Vec<Span>>, JiterError> {
     let mut parser = Jiter::new(input.as_bytes());
     for step in path {
         let mut found = parser.next_object()?.map(str::to_owned);
@@ -402,80 +469,187 @@ fn spans(
         }
     }
     let mut out = Vec::new();
-    if parser.peek()? == jiter::Peek::Array {
-        let mut next = parser.known_array()?;
+    let p = &mut parser;
+    let mut record = |p: &mut Jiter<'_>| -> Result<(), JiterError> {
+        let mut fields = Vec::new();
+        p.peek()?;
+        entries(p, 1, &mut fields)?;
+        out.push(fields);
+        Ok(())
+    };
+    if p.peek()? == Peek::Array {
+        let mut next = p.known_array()?;
         while next.is_some() {
-            record(&mut parser, &mut out)?;
-            next = parser.array_step()?;
+            record(p)?;
+            next = p.array_step()?;
         }
     } else if keyed {
-        let mut next = parser.known_object()?.is_some();
+        let mut next = p.known_object()?.is_some();
         while next {
-            record(&mut parser, &mut out)?;
-            next = parser.next_key()?.is_some();
+            record(p)?;
+            next = p.next_key()?.is_some();
         }
     } else {
-        record(&mut parser, &mut out)?;
+        record(p)?;
     }
     Ok(out)
 }
 
-fn record(p: &mut Jiter<'_>, out: &mut Vec<(String, usize, usize)>) -> Result<(), JiterError> {
-    p.peek()?;
+/// The fields of the object that starts here, with this many levels inside.
+fn entries(p: &mut Jiter<'_>, levels: usize, out: &mut Vec<Span>) -> Result<(), JiterError> {
     let mut start = p.current_index() + 1;
     let mut key = p.known_object()?.map(str::to_owned);
     while let Some(name) = key {
-        p.next_skip()?;
-        let end = p.current_index();
-        out.push((name, start, end));
-        start = end;
+        let mut span = Span {
+            name,
+            start,
+            end: 0,
+            inside: Vec::new(),
+            objects: 0,
+            plain: false,
+        };
+        let kind = p.peek()?;
+        if kind == Peek::Array && levels > 0 {
+            let mut next = p.known_array()?;
+            while let Some(kind) = next {
+                value(p, kind, levels, &mut span)?;
+                next = p.array_step()?;
+            }
+        } else {
+            value(p, kind, levels, &mut span)?;
+        }
+        span.end = p.current_index();
+        start = span.end;
+        out.push(span);
         key = p.next_key()?.map(str::to_owned);
     }
     Ok(())
+}
+
+fn value(p: &mut Jiter<'_>, kind: Peek, levels: usize, span: &mut Span) -> Result<(), JiterError> {
+    if kind == Peek::Object && levels > 0 {
+        span.objects += 1;
+        return entries(p, levels - 1, &mut span.inside);
+    }
+    span.plain |= kind != Peek::Null;
+    p.known_skip(kind)
 }
 
 /// Give each token of the original text to the field where it starts. Fields
 /// come back in the order they first appear.
 fn measure<'a>(
     input: &'a str,
-    spans: &[(String, usize, usize)],
+    records: &[Vec<Span>],
     tokenizer: &CoreBPE,
     ids: &[u32],
+    data: &HashSet<&str>,
 ) -> Option<Vec<Seen<'a>>> {
+    let mut starts = Vec::with_capacity(ids.len());
+    let mut offset = 0;
+    for id in ids {
+        starts.push(offset);
+        offset += tokenizer.decode_bytes(&[*id]).ok()?.len();
+    }
+    let before = |at: usize| starts.partition_point(|s| *s < at);
+    let cost = |span: &Span| before(span.end) - before(span.start);
     let mut seen: Vec<Seen<'a>> = Vec::new();
     let mut index: HashMap<&str, usize> = HashMap::new();
-    let mut ids = ids.iter();
-    let mut offset = 0;
-    for (name, start, end) in spans {
-        while offset < *start {
-            offset += tokenizer.decode_bytes(&[*ids.next()?]).ok()?.len();
-        }
-        let mut tokens = 0;
-        while offset < *end {
-            offset += tokenizer.decode_bytes(&[*ids.next()?]).ok()?.len();
-            tokens += 1;
-        }
+    for span in records.iter().flatten() {
         let value = input
-            .get(*start..*end)?
+            .get(span.start..span.end)?
             .trim_start_matches(|c: char| c == ',' || c.is_ascii_whitespace());
-        let slot = *index.entry(name).or_insert_with(|| {
+        let slot = *index.entry(&span.name).or_insert_with(|| {
             seen.push(Seen {
-                field: Field {
-                    name: name.clone(),
-                    tokens: 0,
-                    records: 0,
-                },
+                field: Field::new(&span.name),
                 value,
                 constant: true,
             });
             seen.len() - 1
         });
         let entry = &mut seen[slot];
-        entry.field.tokens += tokens;
+        entry.field.tokens += cost(span);
         entry.field.records += 1;
         entry.constant &= entry.value == value;
     }
+    let total = ids.len();
+    for entry in &mut seen {
+        if entry.field.tokens * 10 >= total {
+            let (mut found, count) = inside(records, &entry.field.name, &cost);
+            let most = if data.contains(entry.field.name.as_str()) {
+                entry.field.keyed = true;
+                found.retain(|f| f.tokens * 20 >= total);
+                3
+            } else if entry.field.tokens * 2 >= total {
+                DEEP
+            } else {
+                INSIDE
+            };
+            found.truncate(most);
+            entry.field.inside_unlisted = count - found.len();
+            entry.field.inside = found;
+        }
+    }
     Some(seen)
+}
+
+/// The largest fields inside one field, and how many names it has. Leave out
+/// those that very few records share, because they are more like data.
+fn inside(
+    records: &[Vec<Span>],
+    parent: &str,
+    cost: &impl Fn(&Span) -> usize,
+) -> (Vec<Field>, usize) {
+    #[derive(Default)]
+    struct Uses {
+        tokens: usize,
+        some: usize,
+        all: usize,
+    }
+    // Null and empty lists have nothing inside, but a path still reads them.
+    let (mut empty, mut full) = (0, 0);
+    let mut names: BTreeMap<&str, Uses> = BTreeMap::new();
+    for span in records.iter().flatten().filter(|s| s.name == parent) {
+        if span.objects == 0 {
+            empty += usize::from(!span.plain);
+            continue;
+        }
+        full += 1;
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for child in &span.inside {
+            names.entry(&child.name).or_default().tokens += cost(child);
+            *counts.entry(&child.name).or_default() += 1;
+        }
+        for (name, count) in counts {
+            let uses = names.entry(name).or_default();
+            uses.some += 1;
+            uses.all += usize::from(count == span.objects && !span.plain);
+        }
+    }
+    let count = names.len();
+    let mut out: Vec<_> = names
+        .into_iter()
+        .filter(|(name, u)| u.some * 20 > full && printable(name))
+        .map(|(name, u)| Field {
+            tokens: u.tokens,
+            records: u.all + empty,
+            ..Field::new(&format!("{parent}.{name}"))
+        })
+        .collect();
+    out.sort_by_key(|f| std::cmp::Reverse(f.tokens));
+    (out, count)
+}
+
+impl Field {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            tokens: 0,
+            records: 0,
+            inside: Vec::new(),
+            inside_unlisted: 0,
+            keyed: false,
+        }
+    }
 }
 
 /// Pick by size and common names. This cannot know which fields matter, so
@@ -493,9 +667,10 @@ fn pick(
     let mut usable: Vec<_> = seen
         .iter()
         .enumerate()
-        // --keep splits on commas and needs the field in every record.
+        // --keep splits on commas. An unusual field that some records lack
+        // says little about the others.
         .filter(|(_, s)| {
-            s.field.records == records
+            (s.field.records == records || rank(s).is_some())
                 && printable(&s.field.name)
                 && !s.field.name.contains(',')
                 && !withheld.contains(s.field.name.as_str())
@@ -508,11 +683,18 @@ fn pick(
             // What differs tells records apart, so it goes first.
             records > 1 && s.constant,
             common,
-            s.field.tokens,
+            // One record has no rows to tell apart, and its smallest fields
+            // are often a count or an empty list.
+            if records > 1 {
+                s.field.tokens
+            } else {
+                usize::MAX - s.field.tokens
+            },
             *i,
         )
     });
-    let mut room = (input_tokens / 4).max(SMALL);
+    let most = if records > 1 { usize::MAX } else { 5000 };
+    let mut room = (input_tokens / 4).clamp(SMALL, most);
     let mut chosen = Vec::new();
     for (i, s) in &usable {
         // A value every record repeats, under an unusual name, says little.
@@ -538,7 +720,10 @@ fn pick(
     chosen.sort_unstable();
     chosen
         .into_iter()
-        .map(|i| seen[i].field.name.clone())
+        .map(|i| match &seen[i].field {
+            f if f.records == records => f.name.clone(),
+            f => format!("{}?", f.name),
+        })
         .collect()
 }
 
@@ -576,8 +761,11 @@ fn suggest(
             ..Profile::default()
         };
         validate(&profile)?;
-        let output_tokens = request.render_for(&profile, false)?.output_tokens;
-        if worthwhile(output_tokens) {
+        // A view that is too large to print is not worth suggesting.
+        if let Ok(view) = request.render_for(&profile, false)
+            && worthwhile(view.output_tokens)
+        {
+            let output_tokens = view.output_tokens;
             let mut argv = vec!["lyot".to_owned(), "--stats".into()];
             if !rows.is_empty() {
                 argv.extend(["--rows".into(), rows.into()]);
@@ -606,10 +794,11 @@ fn suggest(
         format: "compact".into(),
         ..Profile::default()
     };
-    let output_tokens = request.render_for(&compact, false)?.output_tokens;
+    let view = request.render_for(&compact, false).ok();
     let argv = ["lyot", "--stats", "--format", "compact"].map(str::to_owned);
     Ok((
-        worthwhile(output_tokens).then(|| Suggestion::new(argv.into(), Vec::new(), output_tokens)),
+        view.filter(|v| worthwhile(v.output_tokens))
+            .map(|v| Suggestion::new(argv.into(), Vec::new(), v.output_tokens)),
         Some(reason.into()),
     ))
 }
@@ -654,6 +843,42 @@ mod tests {
     }
 
     #[test]
+    fn a_large_object_shows_the_names_inside_it() {
+        let names = |n: usize| {
+            let field = |i| format!(r#""f{i}":"some words {i}""#);
+            (0..n).map(field).collect::<Vec<_>>().join(",")
+        };
+        // GeoJSON keeps what matters one level down.
+        let row = |i| {
+            format!(
+                r#"{{"id":{i},"properties":{{{},"tsunami":{i}}}}}"#,
+                names(9)
+            )
+        };
+        let c = costs(&format!("[{},{}]", row(1), row(2))).unwrap();
+        let inside = &c.fields[0].inside;
+        assert_eq!((inside.len(), c.fields[0].inside_unlisted), (10, 0));
+        assert!(inside.iter().any(|f| f.name == "properties.tsunami"));
+        // One record in a wrapper that also carries a status.
+        let c = costs(&format!(r#"{{"status":1,"product":{{{}}}}}"#, names(80))).unwrap();
+        assert_eq!((c.rows.as_str(), c.field_count), ("/product", 80));
+        assert_eq!(total(&c), c.input_tokens);
+        // Versions and languages are data, not field names.
+        let list = |i| format!(r#""1.{i}":[{{"file":"some words {i}"}}]"#);
+        let lists: Vec<_> = (0..90).map(list).collect();
+        let c = costs(&format!(
+            r#"{{"info":1,"releases":{{{}}}}}"#,
+            lists.join(",")
+        ))
+        .unwrap();
+        assert_eq!((c.rows.as_str(), c.field_count), ("", 2));
+        assert_eq!(
+            (c.fields[0].inside.len(), c.fields[0].inside_unlisted),
+            (0, 90)
+        );
+    }
+
+    #[test]
     fn whitespace_unicode_and_escapes_still_add_up() {
         let text = "\n [ { \"id\" : 1 , \"\\u00e9té\" : \"😀 \\\"x\\\" ,}\" }\t,{\"id\":2,\"\\u00e9té\":[1,{\"id\":[]}]} ]\n\n";
         let c = costs(text).unwrap();
@@ -695,9 +920,9 @@ mod tests {
         assert!(c.fields.iter().all(|f| f.name != "\u{1b}[31m"));
         assert!(c.unlisted_tokens > 0);
         let s = c.suggestion.unwrap();
-        assert_eq!(s.keep, ["-x", "$(id) 'q'"]);
+        assert_eq!(s.keep, ["-x", "$(id) 'q'", "id?"]);
         assert!(
-            s.command.ends_with(r"'--keep=-x,$(id) '\''q'\'''"),
+            s.command.ends_with(r"'--keep=-x,$(id) '\''q'\'',id?'"),
             "{}",
             s.command
         );

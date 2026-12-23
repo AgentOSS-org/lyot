@@ -70,6 +70,9 @@ pub fn apply(opts: &Cli, mut p: Profile) -> Result<Profile, String> {
     if let Some(rows) = &opts.rows {
         p.rows.clone_from(rows);
     }
+    if let Some(wheres) = &opts.wheres {
+        p.wheres.clone_from(wheres);
+    }
     engine::validate(&p)?;
     Ok(p)
 }
@@ -173,9 +176,13 @@ pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
             if p.format == "chat" && p.keep.is_empty() {
                 p.keep = vec!["from".into(), "body".into()];
             }
-            let was_removed = p.remove.contains(field);
-            p.remove.retain(|k| k != field);
-            if !p.keep.contains(field) && (!was_removed || !p.keep.is_empty()) {
+            let same = |k: &String| engine::bare(k) == engine::bare(field);
+            let was_removed = p.remove.iter().any(same);
+            p.remove.retain(|k| !same(k));
+            if let Some(kept) = p.keep.iter_mut().find(|k| same(k)) {
+                // Adding it again with or without ? changes whether it is optional.
+                kept.clone_from(field);
+            } else if !was_removed || !p.keep.is_empty() {
                 if p.keep.is_empty() {
                     return Err("This profile includes all other fields. Use profile update with --keep to switch modes.".into());
                 }
@@ -186,8 +193,9 @@ pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
             if p.format == "chat" && (p.keep.is_empty() || field == "from" || field == "body") {
                 return Err("Chat always includes from and body. Use a custom projection to select different fields.".into());
             }
+            let same = |k: &String| engine::bare(k) == engine::bare(field);
             if !p.keep.is_empty() {
-                if !p.keep.contains(field) {
+                if !p.keep.iter().any(same) {
                     return Err("The field is already excluded.".into());
                 }
                 if p.keep.len() == 1 {
@@ -196,21 +204,92 @@ pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
                             .into(),
                     );
                 }
-                p.keep.retain(|k| k != field);
-            } else if !p.remove.contains(field) {
+                p.keep.retain(|k| !same(k));
+            } else if !p.remove.iter().any(same) {
                 p.remove.push(field.clone());
             }
-            p.rename.remove(field);
-            p.transform.remove(field);
+            p.rename.retain(|k, _| !same(k));
+            p.transform.retain(|k, _| !same(k));
         }
         Action::Rename { field, to, .. } => {
+            p.rename
+                .retain(|k, _| engine::bare(k) != engine::bare(field));
             p.rename.insert(field.clone(), to.clone());
         }
         Action::Transform { field, op, .. } => {
+            p.transform
+                .retain(|k, _| engine::bare(k) != engine::bare(field));
             p.transform.insert(field.clone(), op.clone());
         }
         _ => return Err("Choose a profile edit.".into()),
     }
     engine::validate(&p)?;
     db.save_with(name, &p, Some(expected), note(attribution)?)
+}
+
+/// The rules as options, so one line shows a filter and can recreate most of it.
+fn options(p: &Profile) -> String {
+    let mut out = Vec::new();
+    let mut add = |name: &str, value: String| {
+        if !value.is_empty() {
+            out.push(format!("{name} {}", engine::shell(&value)));
+        }
+    };
+    add("--rows", p.rows.clone());
+    add("--keep", p.keep.join(","));
+    add("--exclude", p.remove.join(","));
+    add("--retain", p.retain.join(","));
+    if p.format != "auto" {
+        add("--format", p.format.clone());
+    }
+    if p.tokenizer != Profile::default().tokenizer {
+        add("--tokenizer", p.tokenizer.clone());
+    }
+    add(
+        "--max-tokens",
+        p.max_tokens.map(|n| n.to_string()).unwrap_or_default(),
+    );
+    for (word, rules) in [("renames", &p.rename), ("transforms", &p.transform)] {
+        for (field, to) in rules {
+            out.push(format!(
+                "{word} {} to {}",
+                engine::shell(field),
+                engine::shell(to)
+            ));
+        }
+    }
+    if out.is_empty() {
+        "default view, every field".into()
+    } else {
+        out.join(" ")
+    }
+}
+
+/// What changed, for a person or an agent. --json has the complete record.
+pub fn saved(n: &Named) -> String {
+    let mut text = format!(
+        "Saved {} as version {}: {}",
+        n.source,
+        n.version,
+        options(&n.profile)
+    );
+    // Undoing the first edit leaves a name that prints everything.
+    if n.profile == Profile::default() {
+        text.push_str(". Nothing is left out until you keep fields again.");
+    }
+    text
+}
+
+pub fn versions(list: &[Named]) -> String {
+    let line = |n: &Named| {
+        let note = n.provenance.as_ref();
+        let text = |key: &str| note.and_then(|v| v[key].as_str());
+        let why = match (text("agent"), text("reason")) {
+            (Some(agent), Some(reason)) => format!(" ({agent}: {reason})"),
+            (None, Some(reason)) => format!(" ({reason})"),
+            _ => String::new(),
+        };
+        format!("{}  {}{why}", n.version, options(&n.profile))
+    };
+    list.iter().map(line).collect::<Vec<_>>().join("\n")
 }

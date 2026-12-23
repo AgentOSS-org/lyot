@@ -1,6 +1,6 @@
 //! A closed, local, observed input shape. Array entries share an item path.
 //! Requiredness is relative to the parent object, never to the entire document.
-use super::{INPUT_LIMIT, Profile, document::Node, unsafe_char};
+use super::{Profile, check_size, document::Node, unsafe_char};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -127,9 +127,7 @@ pub struct Drift<'a> {
 
 impl Shape {
     pub fn inspect(input: &str) -> Result<Self, String> {
-        if input.len() > INPUT_LIMIT {
-            return Err("Input exceeds 2 MiB.".into());
-        }
+        check_size(input)?;
         Self::of(&Node::parse(input)?)
     }
 

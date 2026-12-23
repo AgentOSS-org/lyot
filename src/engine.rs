@@ -9,22 +9,26 @@ mod private;
 mod profile;
 mod rows;
 mod schema;
+mod select;
 
-pub use costs::{Costs, costs};
+pub use costs::{Costs, Field, costs};
 use document::Node;
-pub use guide::guide;
+pub use guide::{guide, nearest, shell};
 pub use profile::unsafe_char;
 pub use profile::{Profile, validate};
 use rows::Records;
 use schema::Schema;
+pub use select::bare;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fmt::Write, io};
 use tiktoken_rs::{CoreBPE, cl100k_base_singleton, o200k_base_singleton};
 
 /// The caller should enforce this limit before buffering a stream.
-pub const INPUT_LIMIT: usize = 2 * 1024 * 1024;
+pub const INPUT_LIMIT: usize = 64 * 1024 * 1024;
+pub const TOO_LARGE: &str = "Input exceeds 64 MiB. Ask for fewer records.";
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
-const OVERSIZE: &str = "Rendered view exceeds 4 MiB. Choose fewer fields or a smaller input page.";
+const OVERSIZE: &str =
+    "Rendered view exceeds 4 MiB. Choose fewer fields with --keep, or a smaller input page.";
 
 /// Exact token counts refer to input and text as UTF-8, with no tool envelope.
 #[derive(Clone, Serialize, Deserialize)]
@@ -36,6 +40,16 @@ pub struct Output {
     pub fields: Vec<String>,
     pub omitted: Vec<String>,
     pub notes: Vec<String>,
+    /// Notes that change how to read this one view, so callers must show them.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
+}
+
+fn check_size(input: &str) -> Result<(), String> {
+    if input.len() > INPUT_LIMIT {
+        return Err(TOO_LARGE.into());
+    }
+    Ok(())
 }
 
 // Cached views may contain the original payload and field names. Keep them
@@ -54,9 +68,7 @@ impl std::fmt::Debug for Output {
 /// Retrieve one exact JSON Pointer from a validated response. A missing
 /// field is distinct from a field whose value is JSON null.
 pub fn extract(input: &str, pointer: &str) -> Result<String, String> {
-    if input.len() > INPUT_LIMIT {
-        return Err("Input exceeds 2 MiB. Select a smaller page.".into());
-    }
+    check_size(input)?;
     profile::check_pointer(pointer)?;
     let doc = Node::parse(input)?;
     let item = doc.at(pointer).ok_or(
@@ -137,9 +149,7 @@ pub fn present(
 
 /// Refuse to infer a row contract from an empty result set.
 pub fn learn_shape(input: &str, p: &Profile) -> Result<contract::Shape, String> {
-    if input.len() > INPUT_LIMIT {
-        return Err("Input exceeds 2 MiB.".into());
-    }
+    check_size(input)?;
     let doc = Node::parse(input)?;
     if matches!(doc.at(&p.rows),Some(Node::Array(rows)) if rows.is_empty()) {
         return Err("Cannot learn from empty rows. Use a trusted sample with records.".into());
@@ -198,9 +208,7 @@ struct Request<'a> {
 impl<'a> Request<'a> {
     fn parse(input: &'a str, p: &Profile) -> Result<Self, String> {
         validate(p)?;
-        if input.len() > INPUT_LIMIT {
-            return Err("Input exceeds 2 MiB. Select a smaller page.".into());
-        }
+        check_size(input)?;
         let doc = Node::parse(input)?;
         let tokenizer = if p.tokenizer == "cl100k_base" {
             cl100k_base_singleton()
@@ -311,6 +319,14 @@ impl<'a> Request<'a> {
         if !schema.omitted.is_empty() && format != "chat" {
             notes.push("The selection omits source fields. Check pagination and warnings before using this view.".into());
         }
+        let mut warnings = Vec::new();
+        if let Some(records) = &projected {
+            if let Some((some, all)) = records.matched {
+                warnings.push(format!("{some} of {all} records match."));
+            }
+            warnings.extend(guide::unseen(&self.doc, p));
+        }
+        notes.extend_from_slice(&warnings);
         if schema.limited {
             notes.push("Field inventory reached its safety limit and is incomplete. The view itself was not truncated.".into());
         }
@@ -322,6 +338,7 @@ impl<'a> Request<'a> {
             fields: schema.fields.into_iter().collect(),
             omitted: schema.omitted.into_iter().collect(),
             notes,
+            warnings,
         })
     }
 }

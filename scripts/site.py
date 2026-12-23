@@ -125,14 +125,14 @@ change='add ci.release run --agent triage'
 restore='undo ci.release --agent triage'
 reasons=['Find release blockers','Locate failed runs','Resume summary view']
 with tempfile.TemporaryDirectory() as home:
-    edits=[json.loads(command(*setup.split(),'--reason',reasons[0],home=home))]
+    edits=[json.loads(command('--json',*setup.split(),'--reason',reasons[0],home=home))]
     assert command('ci.release',data=raw,home=home).rstrip()==summary['text']
-    edits.append(json.loads(command(*change.split(),'--reason',reasons[1],home=home)))
+    edits.append(json.loads(command('--json',*change.split(),'--reason',reasons[1],home=home)))
     assert command('ci.release',data=raw,home=home).rstrip()==logs['text']
     totals=command('usage',home=home).splitlines()[0]
     assert totals==f'2 calls · {2*original} original → {cost+extended} filtered · {2*original-cost-extended} saved'
     # Undo is a third recorded edit. Read the report again only after the totals above.
-    edits.append(json.loads(command(*restore.split(),'--reason',reasons[2],home=home)))
+    edits.append(json.loads(command('--json',*restore.split(),'--reason',reasons[2],home=home)))
     assert command('ci.release',data=raw,home=home).rstrip()==summary['text']
 agent=edits[0]['provenance']['agent']
 for number,(edit,reason) in enumerate(zip(edits,reasons),1):
@@ -306,7 +306,8 @@ page('/docs','Try Lyot with a sample build report','Try the filter in your brows
 <p>Run this command on x86-64 Linux. Then try <code>~/.local/bin/lyot demo</code> to see a build report filtered offline. Pipe your own JSON into <code>lyot try</code> to see what each field costs.</p>
 {install_example}
 <p>The shell script verifies the release signatures and checksums, then installs <code>lyot</code> and <code>lyot-server</code> in <code>~/.local/bin</code>. It leaves the server stopped.</p>
-<p>You’ll need glibc 2.34 or newer, libgcc_s, curl, Python 3.8 or newer and OpenSSH with <code>ssh-keygen -Y verify</code> support.</p>
+<p>To update later, run <code>lyot update</code>. Lyot never checks for updates on its own.</p>
+<p>You’ll need glibc 2.34 or newer, libgcc_s, curl, ca-certificates, Python 3.8 or newer and OpenSSH with <code>ssh-keygen -Y verify</code> support.</p>
 <p>If your shell can’t find <code>lyot</code>, add the install directory to your path for this session.</p>
 <pre>export PATH="$HOME/.local/bin:$PATH"</pre>
 <p>For instructions your agent can read, open <a href="/llms.txt">llms.txt</a>.</p>
@@ -343,7 +344,7 @@ lyot --stateless benchmark &lt; examples/inbox.json</pre>
 <pre>export LYOT_WORKSPACE="practice-$(date +%s)"
 lyot profile update checks --rows /checks --include name,result --format table
 lyot checks &lt; examples/checks.json</pre>
-<h2>Inspect a missing field</h2><p>If a selected column disappears, the filter stops before emitting output. Inspect the saved file with all fields, then correct or undo the rule.</p>
+<h2>Inspect a missing field</h2><p>If a selected column disappears, the filter stops before emitting output and names the fields that exist. Inspect the saved file with all fields, then correct or undo the rule.</p>
 <pre>lyot --stateless --format compact &lt; examples/checks.json
 lyot undo checks</pre>
 <h2 id="agents">Give an agent control of its view</h2>
@@ -389,7 +390,7 @@ page('/security','Security boundaries','Review input handling, command execution
 <h2>Local access</h2><p>The read-only local usage view listens on IPv4 loopback. Keep the printed one-time link private. Use a trusted browser on a trusted local account. Other processes under the same account can access your files. Never forward the port.</p>
 <h2>Review shared profiles</h2><p>Check the rule and test it on representative data before adopting it. An edited profile can hide error details or include sensitive values. Protect team credentials and limit access to the team daemon.</p>
 <p><a href="/privacy">Check which names, paths and counts leave your computer</a></p><h2>Report safely</h2><p>Contact the project maintainer privately before disclosing a sensitive issue. Use a synthetic input and the version number. Never send raw history, session links or credentials.</p><p><a href="/privacy">Review storage controls</a></p></article>''')
-page('/privacy','Privacy and retention','Understand which local records survive a run and how to delete them.','''<article><h1>What stays on your machine?</h1><p>Filtering runs locally without an API key. Commands you launch can make their own network requests. If you opt into a team, the daemon receives the profile information you submit. Review source names, field names and paths for sensitive details before sharing.</p>
+page('/privacy','Privacy and retention','Understand which local records survive a run and how to delete them.','''<article><h1>What stays on your machine?</h1><p>Filtering runs locally without an API key. <code>lyot update</code> contacts get.lyot.dev, and only when you run it. Commands you launch can make their own network requests. If you opt into a team, the daemon receives the profile information you submit. Review source names, field names and paths for sensitive details before sharing.</p>
 <h2>Choose what survives</h2><p>By default, history keeps labels, time, output format and counts. Profile history can include previous fields, agent labels, reasons and team reviewers. An agent label is self-reported. Your team account identifies the submitter. Keep names and reasons free of secrets. Use <code>--stateless</code> to skip the workspace database.</p>
 <p>Opting into caching stores the original JSON, view, selected profile, search index and any field lookup paths in a private local SQLite database. These are plaintext. Expired entries are pruned on access. Deleting a run removes it from active history, but backups and disk remnants may survive.</p>
 <p>Check retention with <code>lyot settings</code>. To delete one entry, replace <code>RUN_ID</code> in <code>lyot delete RUN_ID</code> with that entry’s identifier.</p>

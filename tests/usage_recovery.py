@@ -66,13 +66,13 @@ class Recovery(unittest.TestCase):
     def test_older_server_selection_daily_backfill_and_reset(self):
         run = self.run_as
         with self.host():
-            run("bob", "ci.checks", data=CHECKS)  # Same label before enrollment stays private.
+            run("bob", "--source", "ci.checks", data=CHECKS)  # Same label before enrollment stays private.
             self.lab.join_reader()
             identity = run("bob", "team", "state")["project_id"]
         self.snapshot("backup", "server")
         with self.host():
             for _ in range(2):
-                run("bob", "ci.checks", data=CHECKS)
+                run("bob", "--source", "ci.checks", data=CHECKS)
             self.assertEqual(self.report()["added_calls"], 2)
             # Date fixtures exercise missing clean days and expiry without a clock override.
             today = int(time.time()) // 86400 * 86400
@@ -81,7 +81,7 @@ class Recovery(unittest.TestCase):
                     VALUES(?,'dated',?,'compact',137,23)""",
                     [(f"{age:016x}", today-age*86400) for age in (91, 70, 1)])
             self.assertEqual(self.report()["added_calls"], 3)
-            run("bob", "other", data=CHECKS)  # Not yet shared.
+            run("bob", "--source", "other", data=CHECKS)  # Not yet shared.
         self.snapshot("restore", "restored")
         with self.host("restored"):
             self.assertEqual(run("bob", "team", "state")["project_id"], identity)
@@ -98,7 +98,7 @@ class Recovery(unittest.TestCase):
             self.assertEqual(self.total(), 2)
             self.assertEqual(self.report("ci.checks", "--reconcile")["added_calls"], 0)
             print("Snapshot rewind: 2 acknowledged, 0 retained remotely, 2 restored, 0 duplicated.")
-            run("bob", "dated", data=CHECKS)
+            run("bob", "--source", "dated", data=CHECKS)
             self.assertEqual(self.report("dated")["added_calls"], 4)
             trend = ("riley", "team", "usage", "--trend", "dated", "--days", "90")
             self.assertEqual(sum(p["calls"] for p in run(*trend)["points"]), 1)
@@ -112,7 +112,7 @@ class Recovery(unittest.TestCase):
             self.assertEqual(self.report("--reconcile-all")["added_daily_calls"], 0)
             run("bob", "reset-usage", "--yes")
             self.assertEqual(self.report("--reconcile-all")["sources"], 0)
-            run("bob", "ci.checks", data=CHECKS)
+            run("bob", "--source", "ci.checks", data=CHECKS)
             self.assertEqual(self.report("--reconcile-all")["added_calls"], 1)
             self.assertEqual(self.total(), 8)
 
@@ -120,7 +120,7 @@ class Recovery(unittest.TestCase):
         with self.host():
             self.lab.join_reader()
             for _ in range(2):
-                self.run_as("bob", "ci", data=CHECKS)
+                self.run_as("bob", "--source", "ci", data=CHECKS)
             args = ("ci", "--reconcile")
             with closing(sqlite3.connect(self.remote)) as server:
                 server.execute("BEGIN IMMEDIATE")
@@ -146,7 +146,7 @@ class Recovery(unittest.TestCase):
     def test_failed_acknowledgment_restart_and_busy_databases(self):
         with self.host() as proc:
             self.lab.join_reader()
-            self.run_as("bob", "ci", data=CHECKS)
+            self.run_as("bob", "--source", "ci", data=CHECKS)
             with closing(sqlite3.connect(self.local)) as db:
                 db.execute("BEGIN IMMEDIATE")
                 with closing(sqlite3.connect(self.remote)) as server:
@@ -164,7 +164,7 @@ class Recovery(unittest.TestCase):
             with closing(sqlite3.connect(self.local)) as db:
                 db.execute("DROP TRIGGER stop_ack")
             self.assertEqual(self.report("--reconcile-all")["added_calls"], 0)
-            self.run_as("bob", "ci", data=CHECKS)
+            self.run_as("bob", "--source", "ci", data=CHECKS)
             self.assertEqual(self.report()["added_calls"], 1)
             proc.kill()
             proc.wait(timeout=5)
@@ -177,7 +177,7 @@ class Recovery(unittest.TestCase):
 
     def test_uncommitted_wal_then_corrupt_copy(self):
         run = self.run_as
-        run("bob", "ci", data=CHECKS)
+        run("bob", "--source", "ci", data=CHECKS)
         # Force dirty pages into WAL before killing the writer without a commit.
         script = """
 import sqlite3,sys

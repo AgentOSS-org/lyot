@@ -157,6 +157,17 @@ impl Store {
             .checked()
     }
 
+    /// Names of saved filters, for suggesting one.
+    pub fn names(&self) -> Result<Vec<String>> {
+        self.db
+            .prepare("SELECT DISTINCT source FROM revisions ORDER BY source LIMIT 1000")
+            .checked()?
+            .query_map([], |row| row.get(0))
+            .checked()?
+            .collect::<rusqlite::Result<_>>()
+            .checked()
+    }
+
     /// Save unconditionally with None, create only with Some(0), or update
     /// only if the editor has observed the supplied version.
     pub fn save(&self, source: &str, p: &Profile, expected: Option<i64>) -> Result<Named> {

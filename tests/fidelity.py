@@ -193,10 +193,14 @@ class Fidelity(unittest.TestCase):
     def test_null_missing_and_bad_input_are_distinct(self):
         data = encode([{"id": 1, PRIVATE: None}, {"id": 2, PRIVATE: False}])
         args = ("--keep", "id," + PRIVATE, "--format", "compact")
-        missing = encode([{"id": 1, PRIVATE: PRIVATE}, {"id": 2}])
+        missing = encode([{"id": 1, "note": PRIVATE}, {"id": 2}])
         for command in [(), ("benchmark",)]:
-            error = self.cli(*command, *args, data=missing, status=2)
+            error = self.cli(*command, "--keep", "id,note", "--format", "compact", data=missing, status=2)
             self.assertIn("row 2", error)
+            # Only the ? says that a record may lack it, and null says which one did.
+            view = self.cli("--stateless", *command, "--keep", "id,note?", "--format", "compact", data=missing)
+            view = view[0] if command else view["output"]
+            self.assertEqual(exact(view["text"])[1], exact(b'{"id":2,"note":null}'))
         for bad in [b'{"a":1,"\\u0061":null}', b'{"v":1e+}', b'{"v":"\\ud800"}',
                     b'{"v":true}{}', b'{"v":"\xff"}']:
             self.cli(data=bad, status=2)

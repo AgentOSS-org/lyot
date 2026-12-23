@@ -1,5 +1,28 @@
 # Changes
 
+## 0.1.2 · 23 December 2026
+
+Most of this release comes from watching an AI agent use 0.1.1 on real files.
+
+**`lyot try` tells you more.** It lists every field instead of the top six, and names what is inside the largest ones. It reads files up to 64 MiB, up from 2 MiB, as filters now do too. A suggested filter can include a field that only some records have.
+
+**A missing field is easier to fix.** The error now names the fields that exist when a script or an agent runs Lyot, not only on a terminal. It also reaches `--json` errors and saved filters. Errors never print values. If your field names are private, keep stderr out of shared logs.
+
+**Filters answer more questions.** `--keep user.login` reads a nested value. `--keep 'note?'` allows a field that some records lack and shows null for them. `--where 'state!=success'` keeps only matching records, for one command at a time, and stops if that field is missing. `note!=null` keeps the records that have a note. Numbers match by value, so `23` finds `23.0`, and long IDs are never rounded. Lyot 0.1.1 and older stop with a missing-field error if they receive a shared filter that uses dots or `?`. Update them with the rest of your team.
+
+**A mistyped filter name now stops.** `lyot ci.runz` used to print the whole input. It now exits with code 4 and suggests `ci.runs`. If you use a name only as a label, write `--source NAME` instead.
+
+Added `lyot update`. It installs the newest signed release over a copy that came from the installer, checks the signature first and keeps your filters and history. `lyot update --check` only reports whether a newer version exists. Lyot contacts get.lyot.dev only when you run one of these. Copies you built yourself are left alone. Use `--source update` or `--source upgrade` for existing stdin sources with those names.
+
+Smaller changes:
+
+- `lyot demo` shows the same comparison when its output is captured. `--stats`, `--json` and view options still filter the sample inbox.
+- Edits such as `lyot add` and `lyot undo` reply with one line, and `lyot profile versions` with one per version. Use `--json` for the complete records.
+- Uninstalling now names an agent guide or a running server that it leaves behind.
+- Undoing the first version of a filter says that it now leaves nothing out.
+- A mistyped option suggests the closest real one.
+- The installer names the file it could not download or verify, and stops waiting for a connection after 20 seconds.
+
 ## 0.1.1 · 23 December 2026
 
 Added `lyot try`. Pipe in JSON you don't know yet and it shows what each field costs, then gives you a filter to start from with its measured token count. It prints field names, never values, and saves nothing. It never picks a field whose name looks secret, and for objects keyed by name it shows how to make a list first. Use `--source try` for existing stdin sources with that name.

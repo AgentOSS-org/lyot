@@ -115,7 +115,7 @@ class Split(unittest.TestCase):
         self.call(server, "team", "revoke", "bob")
         revoked = self.call(client, "team", "state", failure=True)
         self.assertIn("401", revoked["message"])
-        self.assertEqual(self.call(client, "ci.checks", data=SAMPLE)["output"]["input_tokens"], 53)
+        self.assertEqual(self.call(client, "--source", "ci.checks", data=SAMPLE)["output"]["input_tokens"], 53)
 
 
 if __name__ == "__main__":
