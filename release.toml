@@ -1,0 +1,45 @@
+# Signed Linux distribution settings.
+schema = 1
+
+[project]
+slug = "lyot"
+name = "Lyot"
+summary = "Let agents filter large JSON responses, measure token costs and share reviewed rules."
+repo = "AgentOSS-org/lyot"
+domain = "lyot.dev"
+download_host = "get.lyot.dev"
+r2_bucket = "lyot-releases"
+archetype = "cli-daemon"
+
+[capabilities]
+mcp = false
+storage = true
+concurrent = true
+console = true
+site = true
+feedback = false
+leads = false
+
+[artifacts]
+macos_targets = []
+windows_targets = []
+macos_bins = []
+windows_bins = []
+linux_targets = ["x86_64-unknown-linux-gnu"]
+linux_bins = ["lyot", "lyot-server"]
+cargo_packages = ["lyot"]
+demo_cmd = "lyot demo"
+
+[channels]
+r2 = true
+github_release = true
+homebrew = false
+crates_io = false
+npm = false
+docker = false
+scoop = false
+nix = false
+pypi = false
+winget = false
+deb_rpm = false
+mcp_registry = false

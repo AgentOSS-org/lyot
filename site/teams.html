@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shared profiles and team usage · Lyot</title><meta name="description" content="Simulate a rule review. Share approved profiles and compare opt-in token counts by source and developer.">
+<meta property="og:site_name" content="Lyot"><meta property="og:type" content="website"><meta property="og:url" content="https://lyot.dev/teams">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:description" content="Simulate a rule review. Share approved profiles and compare opt-in token counts by source and developer."><meta property="og:image:alt" content="Lyot filters a synthetic build report from 8,826 to 30 tokens, keeping job names and errors."><meta property="og:title" content="Shared profiles and team usage · Lyot"><meta property="og:image" content="https://lyot.dev/brand/og-card.png"><meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://lyot.dev/teams"><link rel="icon" href="/brand/mark.svg">
+<link rel="stylesheet" href="/assets/site-6723d32890.css"><script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "name": "Shared profiles and team usage", "description": "Simulate a rule review. Share approved profiles and compare opt-in token counts by source and developer.", "url": "https://lyot.dev/teams"}</script><script defer src="/assets/demo-99eba6484d.js"></script>
+</head><body><a class="skip" href="#main">Skip to content</a><header><a href="/" class="brand"><picture><source media="(prefers-color-scheme:dark)" srcset="/brand/logo.reverse.svg"><img src="/brand/logo.svg" width="108" height="36" alt="Lyot"></picture></a>
+<nav aria-label="Main"><a href="/features">Features</a><a href="/agents">Agents</a><a href="/teams" aria-current="page">Teams</a><a href="/docs">Docs</a><a href="/security">Security</a></nav>
+<a class="guide" href="/#compare">Try the filter <span aria-hidden="true">→</span></a></header>
+<main id="main">
+<section class="team" id="team-demo"><div><h1>Share a filter without sharing your data.</h1>
+<p>Alice’s agent reads three errors from the <a href="/#compare">8,826-token report</a>. To open the deployment logs it needs the run ID. It adds <code>run</code> and proposes the change with a reason and token counts.</p>
+<p>After a separate reviewer approves, Bob’s CLI can pick up the rule automatically with <code>lyot team watch</code> or once with <code>lyot team sync</code>. His agent gets the ID on its next check.</p>
+<p>Personal edits and pins stay in place. The team shares rules and their history. Raw command output stays local.</p>
+<a class="cta" href="/docs#team">Try a local team review <span aria-hidden="true">→</span></a></div>
+<div class="shared"><h2>Review <code>ci.release</code></h2>
+<p class="proposal-by">Alice · Agent <strong>triage</strong> (self-reported) · Base v1</p>
+<p class="schema"><code>job, error, <mark>+ run</mark></code></p>
+<p>Open the logs for each failed job.</p>
+<p class="cost">30 → 41 tokens <strong>+11</strong> · 5,862 minified</p>
+<div class="decision" role="group" aria-label="Simulate a review of Alice’s rule" hidden>
+<button type="button" data-review="approve" aria-pressed="true">Approve &amp; sync</button>
+<button type="button" data-review="reject" aria-pressed="false">Reject</button></div>
+<h2>Bob’s failures <span id="review-title">after sync</span></h2>
+<table class="jobs" aria-label="Failed jobs"><thead><tr><th scope="col">Job</th><th scope="col">Error</th><th scope="col" class="run-id">Run ID</th></tr></thead><tbody><tr><td>checkout</td><td>Payment timeout</td><td class="run-id"><mark>7841</mark></td></tr><tr><td>search</td><td>Index missing</td><td class="run-id"><mark>7842</mark></td></tr><tr><td>deploy</td><td>Health check failed</td><td class="run-id"><mark>7843</mark></td></tr></tbody></table>
+<p role="status" id="decision-result">After approval and sync, Bob can look up failed run 7843.</p><small>Simulation only. No team data changes.</small></div></section>
+<section class="walk"><div><h2>Count the work across machines.</h2><p>Each developer filters locally. Reporting is optional. For every source in your current enrollment, the project receives its name, call and token counts, and daily totals for the current UTC day and the previous 89 days. Reports identify your account. Per-call timestamps, command arguments and payloads stay local.</p><a href="/docs#reporting">Configure reporting →</a></div><div class="steps"><h3>Compare submitted totals</h3><pre>lyot team usage <span class="word">--group</span> developer
+lyot team usage <span class="word">--developer</span> alice <span class="word">--sort</span> saved</pre><p>Use a joined workspace. Start with calls per developer, then find the commands where Alice saves the most tokens. Totals cover submitted runs only.</p><h3>Check a source over time</h3><p>Compare local activity with submitted team totals for the same 30 UTC days. Replace <code>ci.checks</code> with the exact source name you want to inspect.</p><pre>lyot usage <span class="word">--trend</span> ci.checks <span class="word">--days</span> 30
+lyot team usage <span class="word">--trend</span> ci.checks <span class="word">--days</span> 30</pre></div></section>
+<section class="walk"><div><h2>Keep control after approval.</h2><p>Pin a known version while investigating a change. A reviewer can publish an older rule as a new revision. Teammates get it on their next sync unless a pin or local edit protects their copy.</p></div>
+<div class="steps"><h3>Check the source before you sync</h3><pre>lyot team state
+lyot profile show ci.release</pre><p>Compare the published version with the local one. A reviewer should check the exact fields and try representative data before deciding. The account identifies the submitter. The agent label is self-reported.</p><a href="/security">Review security boundaries →</a></div></section></main>
+<footer>
+<nav aria-label="Footer"><a href="/#compare">Try the filter</a><a href="https://get.lyot.dev/">Sample files</a><a href="/docs">Guide</a><a href="/privacy">Privacy</a></nav>
+<div class="ownership"><div class="credit"><a href="/"><picture><source media="(prefers-color-scheme:dark)" srcset="/brand/logo.reverse.svg"><img src="/brand/logo.svg" width="108" height="36" alt="Lyot"></picture></a><span>Apache 2.0 + CLA</span></div>
+<a class="powered" href="https://agentoss.org/" rel="noreferrer">Powered by <span><img src="/brand/agentoss.svg" width="22" height="22" alt="">AgentOSS</span></a></div>
+</footer>
+</body></html>

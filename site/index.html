@@ -1,0 +1,1178 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Filter JSON before it reaches your AI agent · Lyot</title><meta name="description" content="Lyot filters tool output on your machine. See how three errors from a sample build report fit in 30 tokens instead of 8,826.">
+<meta property="og:site_name" content="Lyot"><meta property="og:type" content="website"><meta property="og:url" content="https://lyot.dev/">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:description" content="Lyot filters tool output on your machine. See how three errors from a sample build report fit in 30 tokens instead of 8,826."><meta property="og:image:alt" content="Lyot filters a synthetic build report from 8,826 to 30 tokens, keeping job names and errors."><meta property="og:title" content="Filter JSON before it reaches your AI agent · Lyot"><meta property="og:image" content="https://lyot.dev/brand/og-card.png"><meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://lyot.dev/"><link rel="icon" href="/brand/mark.svg">
+<link rel="stylesheet" href="/assets/site-6723d32890.css"><script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Lyot", "description": "Lyot filters tool output on your machine. See how three errors from a sample build report fit in 30 tokens instead of 8,826.", "url": "https://lyot.dev/", "applicationCategory": "DeveloperApplication", "operatingSystem": "Linux"}</script><script defer src="/assets/demo-99eba6484d.js"></script>
+</head><body><a class="skip" href="#main">Skip to content</a><header><a href="/" class="brand"><picture><source media="(prefers-color-scheme:dark)" srcset="/brand/logo.reverse.svg"><img src="/brand/logo.svg" width="108" height="36" alt="Lyot"></picture></a>
+<nav aria-label="Main"><a href="/features">Features</a><a href="/agents">Agents</a><a href="/teams">Teams</a><a href="/docs">Docs</a><a href="/security">Security</a></nav>
+<a class="guide" href="#compare">Try the filter <span aria-hidden="true">→</span></a></header>
+<main id="main">
+<div class="hero">
+<div class="lead"><h1>Give your AI agent <span>just the JSON it needs.</span></h1>
+<p>Lyot filters JSON on your computer before your agent reads it. Here, all three build errors fit in <strong>30 tokens</strong> instead of <strong>8,826</strong>.</p></div>
+<section id="compare" aria-label="Filter a sample build report" tabindex="-1">
+<div class="input">
+<div class="bar"><strong>Sample build report</strong>
+<div class="switch" role="group" aria-label="JSON input" hidden>
+<button type="button" data-input="raw" data-tokens="8826" aria-pressed="true">Original</button>
+<button type="button" data-input="compact" data-tokens="5862" aria-pressed="false">Minified</button>
+</div></div>
+<div class="numbers"><strong id="before">8,826</strong> tokens <span id="size">1,119 lines</span></div>
+<a class="skip" href="#filtered">Skip to filtered output</a>
+<div class="source"><pre id="raw" tabindex="0" aria-label="Original build report">{
+  "workflow": "storefront / release",
+  "status": "blocked",
+  "failures": [
+    {
+      <b class="key-job">"job": "checkout"</b>,
+      <b class="key-error">"error": "Payment timeout"</b>,
+      <b class="key-run">"run": 7841</b>,
+      "status": "failed",
+      "attempt": 1,
+      "branch": "release/august",
+      "trigger": {
+        "event": "push",
+        "actor": "release-bot",
+        "repository": "demo/storefront",
+        "revision": "b713dc9"
+      },
+      "worker": {
+        "pool": "linux-x64",
+        "image": "ubuntu-24.04",
+        "region": "eu-central",
+        "toolchain": "node-22",
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192
+        }
+      },
+      "steps": [
+        {
+          "number": 1,
+          "name": "Allocate worker",
+          "status": "passed",
+          "started_at": "2026-08-19T10:10:12Z",
+          "completed_at": "2026-08-19T10:10:14Z",
+          "duration_ms": 2000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 702,
+            "max_rss_kib": 34816,
+            "network": {
+              "bytes_received": 16474,
+              "bytes_sent": 1479
+            }
+          },
+          "log": {
+            "path": "/jobs/7841/steps/1/log",
+            "lines": 12,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 2,
+          "name": "Check out revision",
+          "status": "passed",
+          "started_at": "2026-08-19T10:10:14Z",
+          "completed_at": "2026-08-19T10:10:27Z",
+          "duration_ms": 13000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 5824,
+            "max_rss_kib": 53248,
+            "network": {
+              "bytes_received": 24711,
+              "bytes_sent": 1479
+            }
+          },
+          "log": {
+            "path": "/jobs/7841/steps/2/log",
+            "lines": 17,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 3,
+          "name": "Resolve toolchain",
+          "status": "passed",
+          "started_at": "2026-08-19T10:10:27Z",
+          "completed_at": "2026-08-19T10:10:51Z",
+          "duration_ms": 24000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 13080,
+            "max_rss_kib": 71680,
+            "network": {
+              "bytes_received": 32948,
+              "bytes_sent": 1479
+            }
+          },
+          "log": {
+            "path": "/jobs/7841/steps/3/log",
+            "lines": 22,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 4,
+          "name": "Restore dependency cache",
+          "status": "passed",
+          "started_at": "2026-08-19T10:10:51Z",
+          "completed_at": "2026-08-19T10:11:26Z",
+          "duration_ms": 35000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 22470,
+            "max_rss_kib": 90112,
+            "network": {
+              "bytes_received": 41185,
+              "bytes_sent": 1479
+            }
+          },
+          "log": {
+            "path": "/jobs/7841/steps/4/log",
+            "lines": 27,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 5,
+          "name": "Install dependencies",
+          "status": "passed",
+          "started_at": "2026-08-19T10:11:26Z",
+          "completed_at": "2026-08-19T10:12:12Z",
+          "duration_ms": 46000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 33994,
+            "max_rss_kib": 108544,
+            "network": {
+              "bytes_received": 49422,
+              "bytes_sent": 1479
+            }
+          },
+          "log": {
+            "path": "/jobs/7841/steps/5/log",
+            "lines": 32,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 6,
+          "name": "Check generated files",
+          "status": "passed",
+          "started_at": "2026-08-19T10:12:12Z",
+          "completed_at": "2026-08-19T10:12:24Z",
+          "duration_ms": 12000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 10032,
+            "max_rss_kib": 126976,
+            "network": {
+              "bytes_received": 57659,
+              "bytes_sent": 1479
+            }
+          },
+          "log": {
+            "path": "/jobs/7841/steps/6/log",
+            "lines": 37,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 7,
+          "name": "Build application",
+          "status": "passed",
+          "started_at": "2026-08-19T10:12:24Z",
+          "completed_at": "2026-08-19T10:12:47Z",
+          "duration_ms": 23000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 21459,
+            "max_rss_kib": 145408,
+            "network": {
+              "bytes_received": 65896,
+              "bytes_sent": 1479
+            }
+          },
+          "log": {
+            "path": "/jobs/7841/steps/7/log",
+            "lines": 42,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 8,
+          "name": "Prepare test data",
+          "status": "passed",
+          "started_at": "2026-08-19T10:12:47Z",
+          "completed_at": "2026-08-19T10:13:21Z",
+          "duration_ms": 34000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 35020,
+            "max_rss_kib": 163840,
+            "network": {
+              "bytes_received": 74133,
+              "bytes_sent": 1479
+            }
+          },
+          "log": {
+            "path": "/jobs/7841/steps/8/log",
+            "lines": 47,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 9,
+          "name": "Start local services",
+          "status": "passed",
+          "started_at": "2026-08-19T10:13:21Z",
+          "completed_at": "2026-08-19T10:14:06Z",
+          "duration_ms": 45000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 50715,
+            "max_rss_kib": 182272,
+            "network": {
+              "bytes_received": 82370,
+              "bytes_sent": 1479
+            }
+          },
+          "log": {
+            "path": "/jobs/7841/steps/9/log",
+            "lines": 52,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 10,
+          "name": "Run smoke tests",
+          "status": "passed",
+          "started_at": "2026-08-19T10:14:06Z",
+          "completed_at": "2026-08-19T10:14:17Z",
+          "duration_ms": 11000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 13464,
+            "max_rss_kib": 200704,
+            "network": {
+              "bytes_received": 90607,
+              "bytes_sent": 1479
+            }
+          },
+          "log": {
+            "path": "/jobs/7841/steps/10/log",
+            "lines": 57,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 11,
+          "name": "browser suite",
+          "status": "failed",
+          "started_at": "2026-08-19T10:14:17Z",
+          "completed_at": "2026-08-19T10:14:39Z",
+          "duration_ms": 22000,
+          "exit_code": 1,
+          "resources": {
+            "cpu_ms": 29062,
+            "max_rss_kib": 219136,
+            "network": {
+              "bytes_received": 98844,
+              "bytes_sent": 1479
+            }
+          },
+          "log": {
+            "path": "/jobs/7841/steps/11/log",
+            "lines": 62,
+            "retained_days": 14,
+            "tail": [
+              "Cart total matched invoice",
+              "Test gateway accepted request",
+              "Timed out waiting for receipt after 20000 ms"
+            ]
+          }
+        },
+        {
+          "number": 12,
+          "name": "Collect diagnostics",
+          "status": "passed",
+          "started_at": "2026-08-19T10:14:39Z",
+          "completed_at": "2026-08-19T10:15:12Z",
+          "duration_ms": 33000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 46794,
+            "max_rss_kib": 237568,
+            "network": {
+              "bytes_received": 107081,
+              "bytes_sent": 1479
+            }
+          },
+          "log": {
+            "path": "/jobs/7841/steps/12/log",
+            "lines": 67,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 13,
+          "name": "Publish artifacts",
+          "status": "passed",
+          "started_at": "2026-08-19T10:15:12Z",
+          "completed_at": "2026-08-19T10:15:56Z",
+          "duration_ms": 44000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 66660,
+            "max_rss_kib": 256000,
+            "network": {
+              "bytes_received": 115318,
+              "bytes_sent": 1479
+            }
+          },
+          "log": {
+            "path": "/jobs/7841/steps/13/log",
+            "lines": 72,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 14,
+          "name": "Clean workspace",
+          "status": "passed",
+          "started_at": "2026-08-19T10:15:56Z",
+          "completed_at": "2026-08-19T10:16:06Z",
+          "duration_ms": 10000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 16120,
+            "max_rss_kib": 274432,
+            "network": {
+              "bytes_received": 123555,
+              "bytes_sent": 1479
+            }
+          },
+          "log": {
+            "path": "/jobs/7841/steps/14/log",
+            "lines": 77,
+            "retained_days": 14
+          }
+        }
+      ],
+      "artifacts": [
+        {
+          "name": "test-results.xml",
+          "bytes": 396824,
+          "stored_at": "2026-08-19T10:16:06Z",
+          "retained_days": 7,
+          "path": "/jobs/7841/artifacts/test-results.xml"
+        },
+        {
+          "name": "worker.log",
+          "bytes": 595236,
+          "stored_at": "2026-08-19T10:16:06Z",
+          "retained_days": 7,
+          "path": "/jobs/7841/artifacts/worker.log"
+        },
+        {
+          "name": "coverage.json",
+          "bytes": 793648,
+          "stored_at": "2026-08-19T10:16:06Z",
+          "retained_days": 7,
+          "path": "/jobs/7841/artifacts/coverage.json"
+        },
+        {
+          "name": "diagnostics.tar.gz",
+          "bytes": 992060,
+          "stored_at": "2026-08-19T10:16:06Z",
+          "retained_days": 7,
+          "path": "/jobs/7841/artifacts/diagnostics.tar.gz"
+        }
+      ]
+    },
+    {
+      <b class="key-job">"job": "search"</b>,
+      <b class="key-error">"error": "Index missing"</b>,
+      <b class="key-run">"run": 7842</b>,
+      "status": "failed",
+      "attempt": 1,
+      "branch": "release/august",
+      "trigger": {
+        "event": "push",
+        "actor": "release-bot",
+        "repository": "demo/storefront",
+        "revision": "b713dc9"
+      },
+      "worker": {
+        "pool": "linux-x64",
+        "image": "ubuntu-24.04",
+        "region": "eu-central",
+        "toolchain": "python-3.12",
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192
+        }
+      },
+      "steps": [
+        {
+          "number": 1,
+          "name": "Allocate worker",
+          "status": "passed",
+          "started_at": "2026-08-19T10:11:12Z",
+          "completed_at": "2026-08-19T10:11:21Z",
+          "duration_ms": 9000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 3159,
+            "max_rss_kib": 37888,
+            "network": {
+              "bytes_received": 16474,
+              "bytes_sent": 2958
+            }
+          },
+          "log": {
+            "path": "/jobs/7842/steps/1/log",
+            "lines": 13,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 2,
+          "name": "Check out revision",
+          "status": "passed",
+          "started_at": "2026-08-19T10:11:21Z",
+          "completed_at": "2026-08-19T10:11:41Z",
+          "duration_ms": 20000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 8960,
+            "max_rss_kib": 56320,
+            "network": {
+              "bytes_received": 24711,
+              "bytes_sent": 2958
+            }
+          },
+          "log": {
+            "path": "/jobs/7842/steps/2/log",
+            "lines": 18,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 3,
+          "name": "Resolve toolchain",
+          "status": "passed",
+          "started_at": "2026-08-19T10:11:41Z",
+          "completed_at": "2026-08-19T10:12:12Z",
+          "duration_ms": 31000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 16895,
+            "max_rss_kib": 74752,
+            "network": {
+              "bytes_received": 32948,
+              "bytes_sent": 2958
+            }
+          },
+          "log": {
+            "path": "/jobs/7842/steps/3/log",
+            "lines": 23,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 4,
+          "name": "Restore dependency cache",
+          "status": "passed",
+          "started_at": "2026-08-19T10:12:12Z",
+          "completed_at": "2026-08-19T10:12:54Z",
+          "duration_ms": 42000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 26964,
+            "max_rss_kib": 93184,
+            "network": {
+              "bytes_received": 41185,
+              "bytes_sent": 2958
+            }
+          },
+          "log": {
+            "path": "/jobs/7842/steps/4/log",
+            "lines": 28,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 5,
+          "name": "Install dependencies",
+          "status": "passed",
+          "started_at": "2026-08-19T10:12:54Z",
+          "completed_at": "2026-08-19T10:13:02Z",
+          "duration_ms": 8000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 5912,
+            "max_rss_kib": 111616,
+            "network": {
+              "bytes_received": 49422,
+              "bytes_sent": 2958
+            }
+          },
+          "log": {
+            "path": "/jobs/7842/steps/5/log",
+            "lines": 33,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 6,
+          "name": "Check generated files",
+          "status": "passed",
+          "started_at": "2026-08-19T10:13:02Z",
+          "completed_at": "2026-08-19T10:13:21Z",
+          "duration_ms": 19000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 15884,
+            "max_rss_kib": 130048,
+            "network": {
+              "bytes_received": 57659,
+              "bytes_sent": 2958
+            }
+          },
+          "log": {
+            "path": "/jobs/7842/steps/6/log",
+            "lines": 38,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 7,
+          "name": "Build application",
+          "status": "passed",
+          "started_at": "2026-08-19T10:13:21Z",
+          "completed_at": "2026-08-19T10:13:51Z",
+          "duration_ms": 30000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 27990,
+            "max_rss_kib": 148480,
+            "network": {
+              "bytes_received": 65896,
+              "bytes_sent": 2958
+            }
+          },
+          "log": {
+            "path": "/jobs/7842/steps/7/log",
+            "lines": 43,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 8,
+          "name": "Prepare test data",
+          "status": "passed",
+          "started_at": "2026-08-19T10:13:51Z",
+          "completed_at": "2026-08-19T10:14:32Z",
+          "duration_ms": 41000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 42230,
+            "max_rss_kib": 166912,
+            "network": {
+              "bytes_received": 74133,
+              "bytes_sent": 2958
+            }
+          },
+          "log": {
+            "path": "/jobs/7842/steps/8/log",
+            "lines": 48,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 9,
+          "name": "Start local services",
+          "status": "passed",
+          "started_at": "2026-08-19T10:14:32Z",
+          "completed_at": "2026-08-19T10:14:39Z",
+          "duration_ms": 7000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 7889,
+            "max_rss_kib": 185344,
+            "network": {
+              "bytes_received": 82370,
+              "bytes_sent": 2958
+            }
+          },
+          "log": {
+            "path": "/jobs/7842/steps/9/log",
+            "lines": 53,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 10,
+          "name": "Run smoke tests",
+          "status": "passed",
+          "started_at": "2026-08-19T10:14:39Z",
+          "completed_at": "2026-08-19T10:14:57Z",
+          "duration_ms": 18000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 22032,
+            "max_rss_kib": 203776,
+            "network": {
+              "bytes_received": 90607,
+              "bytes_sent": 2958
+            }
+          },
+          "log": {
+            "path": "/jobs/7842/steps/10/log",
+            "lines": 58,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 11,
+          "name": "integration tests",
+          "status": "failed",
+          "started_at": "2026-08-19T10:14:57Z",
+          "completed_at": "2026-08-19T10:15:26Z",
+          "duration_ms": 29000,
+          "exit_code": 1,
+          "resources": {
+            "cpu_ms": 38309,
+            "max_rss_kib": 222208,
+            "network": {
+              "bytes_received": 98844,
+              "bytes_sent": 2958
+            }
+          },
+          "log": {
+            "path": "/jobs/7842/steps/11/log",
+            "lines": 63,
+            "retained_days": 14,
+            "tail": [
+              "Loaded 482 product fixtures",
+              "Connected to search service",
+              "Missing catalog_v2 index"
+            ]
+          }
+        },
+        {
+          "number": 12,
+          "name": "Collect diagnostics",
+          "status": "passed",
+          "started_at": "2026-08-19T10:15:26Z",
+          "completed_at": "2026-08-19T10:16:06Z",
+          "duration_ms": 40000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 56720,
+            "max_rss_kib": 240640,
+            "network": {
+              "bytes_received": 107081,
+              "bytes_sent": 2958
+            }
+          },
+          "log": {
+            "path": "/jobs/7842/steps/12/log",
+            "lines": 68,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 13,
+          "name": "Publish artifacts",
+          "status": "passed",
+          "started_at": "2026-08-19T10:16:06Z",
+          "completed_at": "2026-08-19T10:16:12Z",
+          "duration_ms": 6000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 9090,
+            "max_rss_kib": 259072,
+            "network": {
+              "bytes_received": 115318,
+              "bytes_sent": 2958
+            }
+          },
+          "log": {
+            "path": "/jobs/7842/steps/13/log",
+            "lines": 73,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 14,
+          "name": "Clean workspace",
+          "status": "passed",
+          "started_at": "2026-08-19T10:16:12Z",
+          "completed_at": "2026-08-19T10:16:29Z",
+          "duration_ms": 17000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 27404,
+            "max_rss_kib": 277504,
+            "network": {
+              "bytes_received": 123555,
+              "bytes_sent": 2958
+            }
+          },
+          "log": {
+            "path": "/jobs/7842/steps/14/log",
+            "lines": 78,
+            "retained_days": 14
+          }
+        }
+      ],
+      "artifacts": [
+        {
+          "name": "test-results.xml",
+          "bytes": 793648,
+          "stored_at": "2026-08-19T10:16:29Z",
+          "retained_days": 7,
+          "path": "/jobs/7842/artifacts/test-results.xml"
+        },
+        {
+          "name": "worker.log",
+          "bytes": 1190472,
+          "stored_at": "2026-08-19T10:16:29Z",
+          "retained_days": 7,
+          "path": "/jobs/7842/artifacts/worker.log"
+        },
+        {
+          "name": "coverage.json",
+          "bytes": 1587296,
+          "stored_at": "2026-08-19T10:16:29Z",
+          "retained_days": 7,
+          "path": "/jobs/7842/artifacts/coverage.json"
+        },
+        {
+          "name": "diagnostics.tar.gz",
+          "bytes": 1984120,
+          "stored_at": "2026-08-19T10:16:29Z",
+          "retained_days": 7,
+          "path": "/jobs/7842/artifacts/diagnostics.tar.gz"
+        }
+      ]
+    },
+    {
+      <b class="key-job">"job": "deploy"</b>,
+      <b class="key-error">"error": "Health check failed"</b>,
+      <b class="key-run">"run": 7843</b>,
+      "status": "failed",
+      "attempt": 1,
+      "branch": "release/august",
+      "trigger": {
+        "event": "push",
+        "actor": "release-bot",
+        "repository": "demo/storefront",
+        "revision": "b713dc9"
+      },
+      "worker": {
+        "pool": "linux-x64",
+        "image": "ubuntu-24.04",
+        "region": "eu-central",
+        "toolchain": "go-1.24",
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192
+        }
+      },
+      "steps": [
+        {
+          "number": 1,
+          "name": "Allocate worker",
+          "status": "passed",
+          "started_at": "2026-08-19T10:12:12Z",
+          "completed_at": "2026-08-19T10:12:28Z",
+          "duration_ms": 16000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 5616,
+            "max_rss_kib": 40960,
+            "network": {
+              "bytes_received": 16474,
+              "bytes_sent": 4437
+            }
+          },
+          "log": {
+            "path": "/jobs/7843/steps/1/log",
+            "lines": 14,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 2,
+          "name": "Check out revision",
+          "status": "passed",
+          "started_at": "2026-08-19T10:12:28Z",
+          "completed_at": "2026-08-19T10:12:55Z",
+          "duration_ms": 27000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 12096,
+            "max_rss_kib": 59392,
+            "network": {
+              "bytes_received": 24711,
+              "bytes_sent": 4437
+            }
+          },
+          "log": {
+            "path": "/jobs/7843/steps/2/log",
+            "lines": 19,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 3,
+          "name": "Resolve toolchain",
+          "status": "passed",
+          "started_at": "2026-08-19T10:12:55Z",
+          "completed_at": "2026-08-19T10:13:33Z",
+          "duration_ms": 38000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 20710,
+            "max_rss_kib": 77824,
+            "network": {
+              "bytes_received": 32948,
+              "bytes_sent": 4437
+            }
+          },
+          "log": {
+            "path": "/jobs/7843/steps/3/log",
+            "lines": 24,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 4,
+          "name": "Restore dependency cache",
+          "status": "passed",
+          "started_at": "2026-08-19T10:13:33Z",
+          "completed_at": "2026-08-19T10:13:37Z",
+          "duration_ms": 4000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 2568,
+            "max_rss_kib": 96256,
+            "network": {
+              "bytes_received": 41185,
+              "bytes_sent": 4437
+            }
+          },
+          "log": {
+            "path": "/jobs/7843/steps/4/log",
+            "lines": 29,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 5,
+          "name": "Install dependencies",
+          "status": "passed",
+          "started_at": "2026-08-19T10:13:37Z",
+          "completed_at": "2026-08-19T10:13:52Z",
+          "duration_ms": 15000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 11085,
+            "max_rss_kib": 114688,
+            "network": {
+              "bytes_received": 49422,
+              "bytes_sent": 4437
+            }
+          },
+          "log": {
+            "path": "/jobs/7843/steps/5/log",
+            "lines": 34,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 6,
+          "name": "Check generated files",
+          "status": "passed",
+          "started_at": "2026-08-19T10:13:52Z",
+          "completed_at": "2026-08-19T10:14:18Z",
+          "duration_ms": 26000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 21736,
+            "max_rss_kib": 133120,
+            "network": {
+              "bytes_received": 57659,
+              "bytes_sent": 4437
+            }
+          },
+          "log": {
+            "path": "/jobs/7843/steps/6/log",
+            "lines": 39,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 7,
+          "name": "Build application",
+          "status": "passed",
+          "started_at": "2026-08-19T10:14:18Z",
+          "completed_at": "2026-08-19T10:14:55Z",
+          "duration_ms": 37000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 34521,
+            "max_rss_kib": 151552,
+            "network": {
+              "bytes_received": 65896,
+              "bytes_sent": 4437
+            }
+          },
+          "log": {
+            "path": "/jobs/7843/steps/7/log",
+            "lines": 44,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 8,
+          "name": "Prepare test data",
+          "status": "passed",
+          "started_at": "2026-08-19T10:14:55Z",
+          "completed_at": "2026-08-19T10:14:58Z",
+          "duration_ms": 3000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 3090,
+            "max_rss_kib": 169984,
+            "network": {
+              "bytes_received": 74133,
+              "bytes_sent": 4437
+            }
+          },
+          "log": {
+            "path": "/jobs/7843/steps/8/log",
+            "lines": 49,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 9,
+          "name": "Start local services",
+          "status": "passed",
+          "started_at": "2026-08-19T10:14:58Z",
+          "completed_at": "2026-08-19T10:15:12Z",
+          "duration_ms": 14000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 15778,
+            "max_rss_kib": 188416,
+            "network": {
+              "bytes_received": 82370,
+              "bytes_sent": 4437
+            }
+          },
+          "log": {
+            "path": "/jobs/7843/steps/9/log",
+            "lines": 54,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 10,
+          "name": "Run smoke tests",
+          "status": "passed",
+          "started_at": "2026-08-19T10:15:12Z",
+          "completed_at": "2026-08-19T10:15:37Z",
+          "duration_ms": 25000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 30600,
+            "max_rss_kib": 206848,
+            "network": {
+              "bytes_received": 90607,
+              "bytes_sent": 4437
+            }
+          },
+          "log": {
+            "path": "/jobs/7843/steps/10/log",
+            "lines": 59,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 11,
+          "name": "staging rollout",
+          "status": "failed",
+          "started_at": "2026-08-19T10:15:37Z",
+          "completed_at": "2026-08-19T10:16:13Z",
+          "duration_ms": 36000,
+          "exit_code": 1,
+          "resources": {
+            "cpu_ms": 47556,
+            "max_rss_kib": 225280,
+            "network": {
+              "bytes_received": 98844,
+              "bytes_sent": 4437
+            }
+          },
+          "log": {
+            "path": "/jobs/7843/steps/11/log",
+            "lines": 64,
+            "retained_days": 14,
+            "tail": [
+              "Updated staging deployment",
+              "Waiting for 3 replicas",
+              "Health probe returned HTTP 503"
+            ]
+          }
+        },
+        {
+          "number": 12,
+          "name": "Collect diagnostics",
+          "status": "passed",
+          "started_at": "2026-08-19T10:16:13Z",
+          "completed_at": "2026-08-19T10:16:15Z",
+          "duration_ms": 2000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 2836,
+            "max_rss_kib": 243712,
+            "network": {
+              "bytes_received": 107081,
+              "bytes_sent": 4437
+            }
+          },
+          "log": {
+            "path": "/jobs/7843/steps/12/log",
+            "lines": 69,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 13,
+          "name": "Publish artifacts",
+          "status": "passed",
+          "started_at": "2026-08-19T10:16:15Z",
+          "completed_at": "2026-08-19T10:16:28Z",
+          "duration_ms": 13000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 19695,
+            "max_rss_kib": 262144,
+            "network": {
+              "bytes_received": 115318,
+              "bytes_sent": 4437
+            }
+          },
+          "log": {
+            "path": "/jobs/7843/steps/13/log",
+            "lines": 74,
+            "retained_days": 14
+          }
+        },
+        {
+          "number": 14,
+          "name": "Clean workspace",
+          "status": "passed",
+          "started_at": "2026-08-19T10:16:28Z",
+          "completed_at": "2026-08-19T10:16:52Z",
+          "duration_ms": 24000,
+          "exit_code": 0,
+          "resources": {
+            "cpu_ms": 38688,
+            "max_rss_kib": 280576,
+            "network": {
+              "bytes_received": 123555,
+              "bytes_sent": 4437
+            }
+          },
+          "log": {
+            "path": "/jobs/7843/steps/14/log",
+            "lines": 79,
+            "retained_days": 14
+          }
+        }
+      ],
+      "artifacts": [
+        {
+          "name": "test-results.xml",
+          "bytes": 1190472,
+          "stored_at": "2026-08-19T10:16:52Z",
+          "retained_days": 7,
+          "path": "/jobs/7843/artifacts/test-results.xml"
+        },
+        {
+          "name": "worker.log",
+          "bytes": 1785708,
+          "stored_at": "2026-08-19T10:16:52Z",
+          "retained_days": 7,
+          "path": "/jobs/7843/artifacts/worker.log"
+        },
+        {
+          "name": "coverage.json",
+          "bytes": 2380944,
+          "stored_at": "2026-08-19T10:16:52Z",
+          "retained_days": 7,
+          "path": "/jobs/7843/artifacts/coverage.json"
+        },
+        {
+          "name": "diagnostics.tar.gz",
+          "bytes": 2976180,
+          "stored_at": "2026-08-19T10:16:52Z",
+          "retained_days": 7,
+          "path": "/jobs/7843/artifacts/diagnostics.tar.gz"
+        }
+      ]
+    }
+  ],
+  "metadata": {
+    "total_failures": 3,
+    "page": 1,
+    "next_page": null,
+    "generated_at": "2026-08-19T10:28:52Z"
+  }
+}
+</pre><div class="map" aria-hidden="true"><svg viewBox="0 0 78 1119" preserveAspectRatio="none"><path stroke-width="3" d="M0 0H37M6 6H33M6 12H40M8 18H32M6 24H28M10 30H49M10 36H38M10 42H45M8 48H39M10 54H49M10 60H38M8 66H45M8 72H49M10 78H33M10 84H45M8 90H31M10 96H49M10 102H38M10 108H45M8 114H41M10 120H49M10 126H38M8 132H45M8 138H49M10 144H34M10 150H45M8 156H31M10 162H49M10 168H38M10 174H45M8 180H38M10 186H49M10 192H38M8 198H45M8 204H49M10 210H34M10 216H45M8 222H31M10 228H49M10 234H38M10 240H46M8 246H34M10 252H49M10 258H38M10 264H46M8 270H60M10 276H49M10 282H39M10 288H46M8 294H38M10 300H49M12 306H39M10 312H46M8 318H47M10 324H49M10 330H39M6 336H46M6 342H46M8 348H57M8 354H51M8 360H54M6 366H59M4 372H31M6 378H40M6 384H32M6 390H35M6 396H47M10 402H49M10 408H38M8 414H45M10 420H49M10 426H38M10 432H45M8 438H38M10 444H49M12 450H38M10 456H45M8 462H47M10 468H49M10 474H38M8 480H45M10 486H49M10 492H38M10 498H45M8 504H42M10 510H49M12 516H38M10 522H45M8 528H47M10 534H49M10 540H38M8 546H45M10 552H49M10 558H38M10 564H45M8 570H41M10 576H49M12 582H38M10 588H45M8 594H47M10 600H49M10 606H38M8 612H46M10 618H49M10 624H38M10 630H46M12 636H44M8 642H40M10 648H49M10 654H39M8 660H46M8 666H49M10 672H34M10 678H46M8 684H31M10 690H49M10 696H39M10 702H46M6 708H37M8 714H57M8 720H51M8 726H54M8 732H46M4 738H59M6 744H37M6 750H40M8 756H32M6 762H28M10 768H49M10 774H38M10 780H45M8 786H39M10 792H49M10 798H38M8 804H45M8 810H49M10 816H33M10 822H45M8 828H31M10 834H49M10 840H38M10 846H45M8 852H41M10 858H49M10 864H38M8 870H45M8 876H49M10 882H34M10 888H45M8 894H31M10 900H49M10 906H38M10 912H45M8 918H38M10 924H49M10 930H38M8 936H45M8 942H49M10 948H34M10 954H45M8 960H31M10 966H49M10 972H38M10 978H46M8 984H36M10 990H49M10 996H38M10 1002H46M8 1008H46M10 1014H49M10 1020H39M10 1026H46M8 1032H38M10 1038H49M12 1044H39M10 1050H46M8 1056H47M10 1062H49M10 1068H39M6 1074H46M6 1080H46M8 1086H57M8 1092H51M8 1098H54M6 1104H59M2 1110H24M0 1116H42"/><path class="hits" stroke-width="15" d="M0 5H78M0 374H78M0 743H78"/></svg><i></i></div></div>
+<details id="minified"><summary>Minified · 5,862 tokens</summary><pre id="compact" tabindex="0" aria-label="Minified build report">{"failures":[{"artifacts":[{"bytes":396824,"name":"test-results.xml","path":"/jobs/7841/artifacts/test-results.xml","retained_days":7,"stored_at":"2026-08-19T10:16:06Z"},{"bytes":595236,"name":"worker.log","path":"/jobs/7841/artifacts/worker.log","retained_days":7,"stored_at":"2026-08-19T10:16:06Z"},{"bytes":793648,"name":"coverage.json","path":"/jobs/7841/artifacts/coverage.json","retained_days":7,"stored_at":"2026-08-19T10:16:06Z"},{"bytes":992060,"name":"diagnostics.tar.gz","path":"/jobs/7841/artifacts/diagnostics.tar.gz","retained_days":7,"stored_at":"2026-08-19T10:16:06Z"}],"attempt":1,"branch":"release/august",<b class="key-error">"error":"Payment timeout"</b>,<b class="key-job">"job":"checkout"</b>,<b class="key-run">"run":7841</b>,"status":"failed","steps":[{"completed_at":"2026-08-19T10:10:14Z","duration_ms":2000,"exit_code":0,"log":{"lines":12,"path":"/jobs/7841/steps/1/log","retained_days":14},"name":"Allocate worker","number":1,"resources":{"cpu_ms":702,"max_rss_kib":34816,"network":{"bytes_received":16474,"bytes_sent":1479}},"started_at":"2026-08-19T10:10:12Z","status":"passed"},{"completed_at":"2026-08-19T10:10:27Z","duration_ms":13000,"exit_code":0,"log":{"lines":17,"path":"/jobs/7841/steps/2/log","retained_days":14},"name":"Check out revision","number":2,"resources":{"cpu_ms":5824,"max_rss_kib":53248,"network":{"bytes_received":24711,"bytes_sent":1479}},"started_at":"2026-08-19T10:10:14Z","status":"passed"},{"completed_at":"2026-08-19T10:10:51Z","duration_ms":24000,"exit_code":0,"log":{"lines":22,"path":"/jobs/7841/steps/3/log","retained_days":14},"name":"Resolve toolchain","number":3,"resources":{"cpu_ms":13080,"max_rss_kib":71680,"network":{"bytes_received":32948,"bytes_sent":1479}},"started_at":"2026-08-19T10:10:27Z","status":"passed"},{"completed_at":"2026-08-19T10:11:26Z","duration_ms":35000,"exit_code":0,"log":{"lines":27,"path":"/jobs/7841/steps/4/log","retained_days":14},"name":"Restore dependency cache","number":4,"resources":{"cpu_ms":22470,"max_rss_kib":90112,"network":{"bytes_received":41185,"bytes_sent":1479}},"started_at":"2026-08-19T10:10:51Z","status":"passed"},{"completed_at":"2026-08-19T10:12:12Z","duration_ms":46000,"exit_code":0,"log":{"lines":32,"path":"/jobs/7841/steps/5/log","retained_days":14},"name":"Install dependencies","number":5,"resources":{"cpu_ms":33994,"max_rss_kib":108544,"network":{"bytes_received":49422,"bytes_sent":1479}},"started_at":"2026-08-19T10:11:26Z","status":"passed"},{"completed_at":"2026-08-19T10:12:24Z","duration_ms":12000,"exit_code":0,"log":{"lines":37,"path":"/jobs/7841/steps/6/log","retained_days":14},"name":"Check generated files","number":6,"resources":{"cpu_ms":10032,"max_rss_kib":126976,"network":{"bytes_received":57659,"bytes_sent":1479}},"started_at":"2026-08-19T10:12:12Z","status":"passed"},{"completed_at":"2026-08-19T10:12:47Z","duration_ms":23000,"exit_code":0,"log":{"lines":42,"path":"/jobs/7841/steps/7/log","retained_days":14},"name":"Build application","number":7,"resources":{"cpu_ms":21459,"max_rss_kib":145408,"network":{"bytes_received":65896,"bytes_sent":1479}},"started_at":"2026-08-19T10:12:24Z","status":"passed"},{"completed_at":"2026-08-19T10:13:21Z","duration_ms":34000,"exit_code":0,"log":{"lines":47,"path":"/jobs/7841/steps/8/log","retained_days":14},"name":"Prepare test data","number":8,"resources":{"cpu_ms":35020,"max_rss_kib":163840,"network":{"bytes_received":74133,"bytes_sent":1479}},"started_at":"2026-08-19T10:12:47Z","status":"passed"},{"completed_at":"2026-08-19T10:14:06Z","duration_ms":45000,"exit_code":0,"log":{"lines":52,"path":"/jobs/7841/steps/9/log","retained_days":14},"name":"Start local services","number":9,"resources":{"cpu_ms":50715,"max_rss_kib":182272,"network":{"bytes_received":82370,"bytes_sent":1479}},"started_at":"2026-08-19T10:13:21Z","status":"passed"},{"completed_at":"2026-08-19T10:14:17Z","duration_ms":11000,"exit_code":0,"log":{"lines":57,"path":"/jobs/7841/steps/10/log","retained_days":14},"name":"Run smoke tests","number":10,"resources":{"cpu_ms":13464,"max_rss_kib":200704,"network":{"bytes_received":90607,"bytes_sent":1479}},"started_at":"2026-08-19T10:14:06Z","status":"passed"},{"completed_at":"2026-08-19T10:14:39Z","duration_ms":22000,"exit_code":1,"log":{"lines":62,"path":"/jobs/7841/steps/11/log","retained_days":14,"tail":["Cart total matched invoice","Test gateway accepted request","Timed out waiting for receipt after 20000 ms"]},"name":"browser suite","number":11,"resources":{"cpu_ms":29062,"max_rss_kib":219136,"network":{"bytes_received":98844,"bytes_sent":1479}},"started_at":"2026-08-19T10:14:17Z","status":"failed"},{"completed_at":"2026-08-19T10:15:12Z","duration_ms":33000,"exit_code":0,"log":{"lines":67,"path":"/jobs/7841/steps/12/log","retained_days":14},"name":"Collect diagnostics","number":12,"resources":{"cpu_ms":46794,"max_rss_kib":237568,"network":{"bytes_received":107081,"bytes_sent":1479}},"started_at":"2026-08-19T10:14:39Z","status":"passed"},{"completed_at":"2026-08-19T10:15:56Z","duration_ms":44000,"exit_code":0,"log":{"lines":72,"path":"/jobs/7841/steps/13/log","retained_days":14},"name":"Publish artifacts","number":13,"resources":{"cpu_ms":66660,"max_rss_kib":256000,"network":{"bytes_received":115318,"bytes_sent":1479}},"started_at":"2026-08-19T10:15:12Z","status":"passed"},{"completed_at":"2026-08-19T10:16:06Z","duration_ms":10000,"exit_code":0,"log":{"lines":77,"path":"/jobs/7841/steps/14/log","retained_days":14},"name":"Clean workspace","number":14,"resources":{"cpu_ms":16120,"max_rss_kib":274432,"network":{"bytes_received":123555,"bytes_sent":1479}},"started_at":"2026-08-19T10:15:56Z","status":"passed"}],"trigger":{"actor":"release-bot","event":"push","repository":"demo/storefront","revision":"b713dc9"},"worker":{"image":"ubuntu-24.04","limits":{"cpu":4,"memory_mib":8192},"pool":"linux-x64","region":"eu-central","toolchain":"node-22"}},{"artifacts":[{"bytes":793648,"name":"test-results.xml","path":"/jobs/7842/artifacts/test-results.xml","retained_days":7,"stored_at":"2026-08-19T10:16:29Z"},{"bytes":1190472,"name":"worker.log","path":"/jobs/7842/artifacts/worker.log","retained_days":7,"stored_at":"2026-08-19T10:16:29Z"},{"bytes":1587296,"name":"coverage.json","path":"/jobs/7842/artifacts/coverage.json","retained_days":7,"stored_at":"2026-08-19T10:16:29Z"},{"bytes":1984120,"name":"diagnostics.tar.gz","path":"/jobs/7842/artifacts/diagnostics.tar.gz","retained_days":7,"stored_at":"2026-08-19T10:16:29Z"}],"attempt":1,"branch":"release/august",<b class="key-error">"error":"Index missing"</b>,<b class="key-job">"job":"search"</b>,<b class="key-run">"run":7842</b>,"status":"failed","steps":[{"completed_at":"2026-08-19T10:11:21Z","duration_ms":9000,"exit_code":0,"log":{"lines":13,"path":"/jobs/7842/steps/1/log","retained_days":14},"name":"Allocate worker","number":1,"resources":{"cpu_ms":3159,"max_rss_kib":37888,"network":{"bytes_received":16474,"bytes_sent":2958}},"started_at":"2026-08-19T10:11:12Z","status":"passed"},{"completed_at":"2026-08-19T10:11:41Z","duration_ms":20000,"exit_code":0,"log":{"lines":18,"path":"/jobs/7842/steps/2/log","retained_days":14},"name":"Check out revision","number":2,"resources":{"cpu_ms":8960,"max_rss_kib":56320,"network":{"bytes_received":24711,"bytes_sent":2958}},"started_at":"2026-08-19T10:11:21Z","status":"passed"},{"completed_at":"2026-08-19T10:12:12Z","duration_ms":31000,"exit_code":0,"log":{"lines":23,"path":"/jobs/7842/steps/3/log","retained_days":14},"name":"Resolve toolchain","number":3,"resources":{"cpu_ms":16895,"max_rss_kib":74752,"network":{"bytes_received":32948,"bytes_sent":2958}},"started_at":"2026-08-19T10:11:41Z","status":"passed"},{"completed_at":"2026-08-19T10:12:54Z","duration_ms":42000,"exit_code":0,"log":{"lines":28,"path":"/jobs/7842/steps/4/log","retained_days":14},"name":"Restore dependency cache","number":4,"resources":{"cpu_ms":26964,"max_rss_kib":93184,"network":{"bytes_received":41185,"bytes_sent":2958}},"started_at":"2026-08-19T10:12:12Z","status":"passed"},{"completed_at":"2026-08-19T10:13:02Z","duration_ms":8000,"exit_code":0,"log":{"lines":33,"path":"/jobs/7842/steps/5/log","retained_days":14},"name":"Install dependencies","number":5,"resources":{"cpu_ms":5912,"max_rss_kib":111616,"network":{"bytes_received":49422,"bytes_sent":2958}},"started_at":"2026-08-19T10:12:54Z","status":"passed"},{"completed_at":"2026-08-19T10:13:21Z","duration_ms":19000,"exit_code":0,"log":{"lines":38,"path":"/jobs/7842/steps/6/log","retained_days":14},"name":"Check generated files","number":6,"resources":{"cpu_ms":15884,"max_rss_kib":130048,"network":{"bytes_received":57659,"bytes_sent":2958}},"started_at":"2026-08-19T10:13:02Z","status":"passed"},{"completed_at":"2026-08-19T10:13:51Z","duration_ms":30000,"exit_code":0,"log":{"lines":43,"path":"/jobs/7842/steps/7/log","retained_days":14},"name":"Build application","number":7,"resources":{"cpu_ms":27990,"max_rss_kib":148480,"network":{"bytes_received":65896,"bytes_sent":2958}},"started_at":"2026-08-19T10:13:21Z","status":"passed"},{"completed_at":"2026-08-19T10:14:32Z","duration_ms":41000,"exit_code":0,"log":{"lines":48,"path":"/jobs/7842/steps/8/log","retained_days":14},"name":"Prepare test data","number":8,"resources":{"cpu_ms":42230,"max_rss_kib":166912,"network":{"bytes_received":74133,"bytes_sent":2958}},"started_at":"2026-08-19T10:13:51Z","status":"passed"},{"completed_at":"2026-08-19T10:14:39Z","duration_ms":7000,"exit_code":0,"log":{"lines":53,"path":"/jobs/7842/steps/9/log","retained_days":14},"name":"Start local services","number":9,"resources":{"cpu_ms":7889,"max_rss_kib":185344,"network":{"bytes_received":82370,"bytes_sent":2958}},"started_at":"2026-08-19T10:14:32Z","status":"passed"},{"completed_at":"2026-08-19T10:14:57Z","duration_ms":18000,"exit_code":0,"log":{"lines":58,"path":"/jobs/7842/steps/10/log","retained_days":14},"name":"Run smoke tests","number":10,"resources":{"cpu_ms":22032,"max_rss_kib":203776,"network":{"bytes_received":90607,"bytes_sent":2958}},"started_at":"2026-08-19T10:14:39Z","status":"passed"},{"completed_at":"2026-08-19T10:15:26Z","duration_ms":29000,"exit_code":1,"log":{"lines":63,"path":"/jobs/7842/steps/11/log","retained_days":14,"tail":["Loaded 482 product fixtures","Connected to search service","Missing catalog_v2 index"]},"name":"integration tests","number":11,"resources":{"cpu_ms":38309,"max_rss_kib":222208,"network":{"bytes_received":98844,"bytes_sent":2958}},"started_at":"2026-08-19T10:14:57Z","status":"failed"},{"completed_at":"2026-08-19T10:16:06Z","duration_ms":40000,"exit_code":0,"log":{"lines":68,"path":"/jobs/7842/steps/12/log","retained_days":14},"name":"Collect diagnostics","number":12,"resources":{"cpu_ms":56720,"max_rss_kib":240640,"network":{"bytes_received":107081,"bytes_sent":2958}},"started_at":"2026-08-19T10:15:26Z","status":"passed"},{"completed_at":"2026-08-19T10:16:12Z","duration_ms":6000,"exit_code":0,"log":{"lines":73,"path":"/jobs/7842/steps/13/log","retained_days":14},"name":"Publish artifacts","number":13,"resources":{"cpu_ms":9090,"max_rss_kib":259072,"network":{"bytes_received":115318,"bytes_sent":2958}},"started_at":"2026-08-19T10:16:06Z","status":"passed"},{"completed_at":"2026-08-19T10:16:29Z","duration_ms":17000,"exit_code":0,"log":{"lines":78,"path":"/jobs/7842/steps/14/log","retained_days":14},"name":"Clean workspace","number":14,"resources":{"cpu_ms":27404,"max_rss_kib":277504,"network":{"bytes_received":123555,"bytes_sent":2958}},"started_at":"2026-08-19T10:16:12Z","status":"passed"}],"trigger":{"actor":"release-bot","event":"push","repository":"demo/storefront","revision":"b713dc9"},"worker":{"image":"ubuntu-24.04","limits":{"cpu":4,"memory_mib":8192},"pool":"linux-x64","region":"eu-central","toolchain":"python-3.12"}},{"artifacts":[{"bytes":1190472,"name":"test-results.xml","path":"/jobs/7843/artifacts/test-results.xml","retained_days":7,"stored_at":"2026-08-19T10:16:52Z"},{"bytes":1785708,"name":"worker.log","path":"/jobs/7843/artifacts/worker.log","retained_days":7,"stored_at":"2026-08-19T10:16:52Z"},{"bytes":2380944,"name":"coverage.json","path":"/jobs/7843/artifacts/coverage.json","retained_days":7,"stored_at":"2026-08-19T10:16:52Z"},{"bytes":2976180,"name":"diagnostics.tar.gz","path":"/jobs/7843/artifacts/diagnostics.tar.gz","retained_days":7,"stored_at":"2026-08-19T10:16:52Z"}],"attempt":1,"branch":"release/august",<b class="key-error">"error":"Health check failed"</b>,<b class="key-job">"job":"deploy"</b>,<b class="key-run">"run":7843</b>,"status":"failed","steps":[{"completed_at":"2026-08-19T10:12:28Z","duration_ms":16000,"exit_code":0,"log":{"lines":14,"path":"/jobs/7843/steps/1/log","retained_days":14},"name":"Allocate worker","number":1,"resources":{"cpu_ms":5616,"max_rss_kib":40960,"network":{"bytes_received":16474,"bytes_sent":4437}},"started_at":"2026-08-19T10:12:12Z","status":"passed"},{"completed_at":"2026-08-19T10:12:55Z","duration_ms":27000,"exit_code":0,"log":{"lines":19,"path":"/jobs/7843/steps/2/log","retained_days":14},"name":"Check out revision","number":2,"resources":{"cpu_ms":12096,"max_rss_kib":59392,"network":{"bytes_received":24711,"bytes_sent":4437}},"started_at":"2026-08-19T10:12:28Z","status":"passed"},{"completed_at":"2026-08-19T10:13:33Z","duration_ms":38000,"exit_code":0,"log":{"lines":24,"path":"/jobs/7843/steps/3/log","retained_days":14},"name":"Resolve toolchain","number":3,"resources":{"cpu_ms":20710,"max_rss_kib":77824,"network":{"bytes_received":32948,"bytes_sent":4437}},"started_at":"2026-08-19T10:12:55Z","status":"passed"},{"completed_at":"2026-08-19T10:13:37Z","duration_ms":4000,"exit_code":0,"log":{"lines":29,"path":"/jobs/7843/steps/4/log","retained_days":14},"name":"Restore dependency cache","number":4,"resources":{"cpu_ms":2568,"max_rss_kib":96256,"network":{"bytes_received":41185,"bytes_sent":4437}},"started_at":"2026-08-19T10:13:33Z","status":"passed"},{"completed_at":"2026-08-19T10:13:52Z","duration_ms":15000,"exit_code":0,"log":{"lines":34,"path":"/jobs/7843/steps/5/log","retained_days":14},"name":"Install dependencies","number":5,"resources":{"cpu_ms":11085,"max_rss_kib":114688,"network":{"bytes_received":49422,"bytes_sent":4437}},"started_at":"2026-08-19T10:13:37Z","status":"passed"},{"completed_at":"2026-08-19T10:14:18Z","duration_ms":26000,"exit_code":0,"log":{"lines":39,"path":"/jobs/7843/steps/6/log","retained_days":14},"name":"Check generated files","number":6,"resources":{"cpu_ms":21736,"max_rss_kib":133120,"network":{"bytes_received":57659,"bytes_sent":4437}},"started_at":"2026-08-19T10:13:52Z","status":"passed"},{"completed_at":"2026-08-19T10:14:55Z","duration_ms":37000,"exit_code":0,"log":{"lines":44,"path":"/jobs/7843/steps/7/log","retained_days":14},"name":"Build application","number":7,"resources":{"cpu_ms":34521,"max_rss_kib":151552,"network":{"bytes_received":65896,"bytes_sent":4437}},"started_at":"2026-08-19T10:14:18Z","status":"passed"},{"completed_at":"2026-08-19T10:14:58Z","duration_ms":3000,"exit_code":0,"log":{"lines":49,"path":"/jobs/7843/steps/8/log","retained_days":14},"name":"Prepare test data","number":8,"resources":{"cpu_ms":3090,"max_rss_kib":169984,"network":{"bytes_received":74133,"bytes_sent":4437}},"started_at":"2026-08-19T10:14:55Z","status":"passed"},{"completed_at":"2026-08-19T10:15:12Z","duration_ms":14000,"exit_code":0,"log":{"lines":54,"path":"/jobs/7843/steps/9/log","retained_days":14},"name":"Start local services","number":9,"resources":{"cpu_ms":15778,"max_rss_kib":188416,"network":{"bytes_received":82370,"bytes_sent":4437}},"started_at":"2026-08-19T10:14:58Z","status":"passed"},{"completed_at":"2026-08-19T10:15:37Z","duration_ms":25000,"exit_code":0,"log":{"lines":59,"path":"/jobs/7843/steps/10/log","retained_days":14},"name":"Run smoke tests","number":10,"resources":{"cpu_ms":30600,"max_rss_kib":206848,"network":{"bytes_received":90607,"bytes_sent":4437}},"started_at":"2026-08-19T10:15:12Z","status":"passed"},{"completed_at":"2026-08-19T10:16:13Z","duration_ms":36000,"exit_code":1,"log":{"lines":64,"path":"/jobs/7843/steps/11/log","retained_days":14,"tail":["Updated staging deployment","Waiting for 3 replicas","Health probe returned HTTP 503"]},"name":"staging rollout","number":11,"resources":{"cpu_ms":47556,"max_rss_kib":225280,"network":{"bytes_received":98844,"bytes_sent":4437}},"started_at":"2026-08-19T10:15:37Z","status":"failed"},{"completed_at":"2026-08-19T10:16:15Z","duration_ms":2000,"exit_code":0,"log":{"lines":69,"path":"/jobs/7843/steps/12/log","retained_days":14},"name":"Collect diagnostics","number":12,"resources":{"cpu_ms":2836,"max_rss_kib":243712,"network":{"bytes_received":107081,"bytes_sent":4437}},"started_at":"2026-08-19T10:16:13Z","status":"passed"},{"completed_at":"2026-08-19T10:16:28Z","duration_ms":13000,"exit_code":0,"log":{"lines":74,"path":"/jobs/7843/steps/13/log","retained_days":14},"name":"Publish artifacts","number":13,"resources":{"cpu_ms":19695,"max_rss_kib":262144,"network":{"bytes_received":115318,"bytes_sent":4437}},"started_at":"2026-08-19T10:16:15Z","status":"passed"},{"completed_at":"2026-08-19T10:16:52Z","duration_ms":24000,"exit_code":0,"log":{"lines":79,"path":"/jobs/7843/steps/14/log","retained_days":14},"name":"Clean workspace","number":14,"resources":{"cpu_ms":38688,"max_rss_kib":280576,"network":{"bytes_received":123555,"bytes_sent":4437}},"started_at":"2026-08-19T10:16:28Z","status":"passed"}],"trigger":{"actor":"release-bot","event":"push","repository":"demo/storefront","revision":"b713dc9"},"worker":{"image":"ubuntu-24.04","limits":{"cpu":4,"memory_mib":8192},"pool":"linux-x64","region":"eu-central","toolchain":"go-1.24"}}],"metadata":{"generated_at":"2026-08-19T10:28:52Z","next_page":null,"page":1,"total_failures":3},"status":"blocked","workflow":"storefront / release"}</pre></details>
+<div class="jump" hidden>Find a job <button type="button">checkout</button><button type="button">search</button><button type="button">deploy</button></div>
+</div>
+<div class="answer" id="filtered" tabindex="-1" data-original="8826" data-basic="30" data-logs="41">
+    <div class="bar"><strong>What your agent gets</strong><button id="add-run" type="button" aria-pressed="false" hidden>+ Add run IDs</button></div>
+    <div class="numbers" role="status"><strong id="count">30</strong> tokens <span id="saving">8,796 saved</span></div>
+    <table class="jobs" aria-label="Failed jobs"><thead><tr><th scope="col">Job</th><th scope="col">Error</th><th scope="col" class="run-id" hidden>Run ID</th></tr></thead><tbody><tr><td>checkout</td><td>Payment timeout</td><td class="run-id" hidden><mark>7841</mark></td></tr><tr><td>search</td><td>Index missing</td><td class="run-id" hidden><mark>7842</mark></td></tr><tr><td>deploy</td><td>Health check failed</td><td class="run-id" hidden><mark>7843</mark></td></tr></tbody></table>
+    <p id="action">Need the logs? Add the run IDs to find the exact build for each error. That takes 11 more tokens.</p>
+    <details class="wire"><summary>Show the filtered JSON</summary><pre class="result" id="payload">{&quot;columns&quot;:[&quot;job&quot;,&quot;error&quot;],&quot;rows&quot;:[[&quot;checkout&quot;,&quot;Payment timeout&quot;],[&quot;search&quot;,&quot;Index missing&quot;],[&quot;deploy&quot;,&quot;Health check failed&quot;]]}</pre></details>
+    <details class="extra"><summary>With run IDs · 41 tokens</summary><p>The deployment failed in run <strong>7843</strong>. Now you know which log to request. The three IDs add 11 tokens.</p><table class="jobs" aria-label="Failed jobs"><thead><tr><th scope="col">Job</th><th scope="col">Error</th><th scope="col" class="run-id">Run ID</th></tr></thead><tbody><tr><td>checkout</td><td>Payment timeout</td><td class="run-id"><mark>7841</mark></td></tr><tr><td>search</td><td>Index missing</td><td class="run-id"><mark>7842</mark></td></tr><tr><td>deploy</td><td>Health check failed</td><td class="run-id"><mark>7843</mark></td></tr></tbody></table><pre class="result">{&quot;columns&quot;:[&quot;job&quot;,&quot;error&quot;,&quot;run&quot;],&quot;rows&quot;:[[&quot;checkout&quot;,&quot;Payment timeout&quot;,7841],[&quot;search&quot;,&quot;Index missing&quot;,7842],[&quot;deploy&quot;,&quot;Health check failed&quot;,7843]]}</pre></details>
+    </div>
+</section>
+<div class="footnote"><span>Sample data · Counted with <code>o200k_base</code></span><span>Minifying removes whitespace but keeps every field. That still takes 5,862 tokens.</span></div>
+<div class="links"><a class="cta" href="#local">See the command <span aria-hidden="true">↓</span></a><a href="https://get.lyot.dev/">Download sample files →</a><a href="/agents">Set up an agent →</a></div>
+</div>
+<section class="walk" id="local"><div><h2>Which parts of the report matter?</h2><p>The build system already groups failed jobs under <code>/failures</code>. Lyot reads that list and keeps the fields you choose. Here, the job name and error explain what broke. The run ID tells you where to look next.</p>
+<p>These commands use the <a href="https://get.lyot.dev/">sample report</a> and a local copy of Lyot. Run them from the folder that contains <code>examples</code>. The <code>--stateless</code> option skips local history.</p><a href="/features">Compare output formats →</a></div>
+<div class="steps"><h3>Find the failed jobs</h3><pre>lyot <span class="word">--stateless</span> <span class="word">--stats</span> <span class="word">--rows</span> /failures <span class="word">--format</span> table <span class="word">--keep</span> job,error &lt; <span class="word">examples/build-report.json</span></pre><h3>Include the run IDs</h3><pre>lyot <span class="word">--stateless</span> <span class="word">--stats</span> <span class="word">--rows</span> /failures <span class="word">--format</span> table <span class="word">--keep</span> job,error,run &lt; <span class="word">examples/build-report.json</span></pre>
+<p>The table above displays the JSON that Lyot returns. Counts include the JSON structure and exclude the final newline. Your model’s tokenizer and billing may differ.</p></div></section>
+<section class="walk" id="kept"><div><h2>Save the filter for your next build.</h2><p>Name a filter once and reuse it every time the build runs. If you need another field later, your agent can add it, explain the change and undo it when the investigation is over.</p><a href="/agents#practice">Make the change yourself →</a></div>
+<div class="steps"><h3>How the saved filter changed</h3><ol class="log" aria-label="Profile versions recorded for ci.release"><li><span>v1</span><code>keep job, error</code><strong>30 tokens</strong><q>Find release blockers</q></li><li><span>v2</span><code>+ run</code><strong>41 tokens</strong><q>Locate failed runs</q></li><li><span>v3</span><code>− run</code><strong>30 tokens</strong><q>Resume summary view</q></li></ol>
+<h3>How many tokens did that save?</h3><p>Running the same report twice used 17,652 tokens before filtering. The two filtered results used 71 in total.</p><p class="totals">2 calls · 17652 original → 71 filtered · 17581 saved</p><a href="/features#usage">Check your own totals →</a>
+<h3>Share the filter with your team</h3><p>The agent can propose the extra column for the whole team. A second person reviews the change before other agents can sync it.</p><a href="/teams">Review the run ID change →</a></div></section>
+<!--local-only--><section class="notice" id="notice" aria-labelledby="notice-title"><div><h2 id="notice-title">Test a hosting notice</h2><p id="purpose">Use only <strong>demo@example.test</strong> to try confirming and withdrawing one hosting notice. This local test sends no email.</p></div>
+<form data-hosting-interest method="post" action="/api/interest"><label for="email">Test email address</label><input type="email" id="email" name="email" required autocomplete="off" pattern="demo@example[.]test" placeholder="demo@example.test" title="Use only demo@example.test" aria-describedby="purpose email-error"><button type="submit">Test the request</button>
+<span class="error" id="email-error">Use the sample address demo@example.test.</span>
+<a href="/privacy">Privacy and withdrawal</a></form></section><!--/local-only--></main>
+<footer>
+<nav aria-label="Footer"><a href="/#compare">Try the filter</a><a href="https://get.lyot.dev/">Sample files</a><a href="/docs">Guide</a><a href="/privacy">Privacy</a></nav>
+<div class="ownership"><div class="credit"><a href="/"><picture><source media="(prefers-color-scheme:dark)" srcset="/brand/logo.reverse.svg"><img src="/brand/logo.svg" width="108" height="36" alt="Lyot"></picture></a><span>Apache 2.0 + CLA</span></div>
+<a class="powered" href="https://agentoss.org/" rel="noreferrer">Powered by <span><img src="/brand/agentoss.svg" width="22" height="22" alt="">AgentOSS</span></a></div>
+</footer>
+</body></html>

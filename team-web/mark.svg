@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" role="img" aria-label="Lyot">
+<rect width="48" height="48" rx="12" fill="#103b32"/>
+<path d="M9 9h8v10a12 12 0 0 0 12 12h10l-5 8h-8A17 17 0 0 1 9 22Z" fill="#83f7b3"/>
+<path d="M30 9a9 9 0 1 1 0 18a9 9 0 1 1 0-18Z" fill="#fffbea"/>
+</svg>

@@ -1,0 +1,20 @@
+{
+  "name": "lyot-console",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "lint": "cd .. && web/node_modules/.bin/eslint team-web/*.js web/tests/*.mjs --config web/eslint.config.js",
+    "build": "node --check ../team-web/app.js",
+    "browser": "node tests/browser.mjs",
+    "signin": "node tests/signin.mjs",
+    "team": "node tests/team.mjs",
+    "site": "node tests/site.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "axe-core": "4.14.1",
+    "eslint": "10.17.0",
+    "playwright": "1.66.1"
+  }
+}

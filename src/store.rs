@@ -1,0 +1,181 @@
+//! One local SQLite file per workspace. Every history operation first expires
+//! payloads in the same transaction as its read, write or search.
+use crate::engine::{Output, Profile};
+use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
+use serde::Serialize;
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub mod enrollment;
+pub use enrollment::Enrollment;
+mod files;
+mod guards;
+pub use guards::{Guard, Snapshot, Stamp};
+mod history;
+mod profiles;
+pub use profiles::agent_note;
+mod team;
+#[cfg(test)]
+mod tests;
+mod trend;
+mod usage;
+
+type Result<T> = std::result::Result<T, String>;
+
+/// Do not relay a driver diagnostic. SQLite errors can include values and paths.
+trait Checked<T> {
+    fn checked(self) -> Result<T>;
+}
+impl<T> Checked<T> for rusqlite::Result<T> {
+    fn checked(self) -> Result<T> {
+        self.map_err(|e| {
+            let reason = match e.sqlite_error_code() {
+                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
+                    "Storage is busy. Retry after the other write finishes."
+                }
+                Some(ErrorCode::DiskFull | ErrorCode::TooBig) => {
+                    "Storage is full. Free disk space or reduce history and retry."
+                }
+                Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt) => {
+                    "Invalid workspace database. Stop Lyot and recover from a trusted backup."
+                }
+                Some(ErrorCode::ReadOnly | ErrorCode::CannotOpen | ErrorCode::PermissionDenied) => {
+                    "Cannot open local storage. Check its directory and permissions."
+                }
+                _ => "Local storage failed. Check available space and the workspace database.",
+            };
+            reason.to_owned()
+        })
+    }
+}
+
+fn label(value: &str) -> Result<()> {
+    if value.len() > 96
+        || !value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        return Err("Use 1 to 96 ASCII letters, digits, dots, hyphens or underscores, starting with a letter or digit.".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Entry {
+    pub id: String,
+    pub source: String,
+    pub created: i64,
+    pub format: String,
+    pub input_tokens: usize,
+    pub output_tokens: usize,
+    pub cached: bool,
+    pub reads: usize,
+}
+
+#[derive(Clone, Serialize)]
+pub struct Saved {
+    pub entry: Entry,
+    pub input: String,
+    pub output: Output,
+    pub profile: Profile,
+}
+impl std::fmt::Debug for Saved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Saved")
+            .field("entry", &self.entry)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Named {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<serde_json::Value>,
+    pub source: String,
+    pub profile: Profile,
+    pub version: i64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Settings {
+    pub retention_hours: u32,
+    pub max_entries: usize,
+}
+
+/// Successful, explicit field retrievals from currently retained payloads.
+#[derive(Clone, Debug, Serialize)]
+pub struct Recommendation {
+    pub source: String,
+    pub path: String,
+    pub reads: usize,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Stats {
+    pub runs: usize,
+    pub input_tokens: usize,
+    pub output_tokens: usize,
+    pub cached: usize,
+}
+
+pub struct Store {
+    db: Connection,
+    #[cfg(test)]
+    clock: Option<i64>,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store").finish_non_exhaustive()
+    }
+}
+
+impl Store {
+    /// Only open this workspace's database. An invalid name never touches disk.
+    pub fn open(workspace: &str) -> Result<Self> {
+        Self::open_at(&files::home()?, workspace)
+    }
+
+    fn open_at(home: &Path, workspace: &str) -> Result<Self> {
+        label(workspace)?;
+        let db = files::open(home, workspace)?;
+        let store = Self {
+            db,
+            #[cfg(test)]
+            clock: None,
+        };
+        store.history(|tx, now| {
+            usage::ensure(tx)?;
+            trend::ensure(tx, now)?;
+            guards::ensure(tx)
+        })?;
+        Ok(store)
+    }
+
+    fn now(&self) -> Result<i64> {
+        #[cfg(test)]
+        if let Some(seconds) = self.clock {
+            return Ok(seconds);
+        }
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_secs()).ok())
+            .ok_or_else(|| "Check the system clock before opening history.".into())
+    }
+
+    // The transaction is a stack-local guard. The public methods never expose
+    // a transaction or let callers reenter this connection.
+    fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let tx = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate).checked()?;
+        let result = f(&tx)?;
+        tx.commit().checked()?;
+        Ok(result)
+    }
+}

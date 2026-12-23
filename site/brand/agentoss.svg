@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="agentoss.org">
+  <style>
+    .frame { stroke: #11161d; fill: #faf9f6; }
+    .solid { fill: #11161d; }
+    .wire { stroke: #11161d; fill: none; }
+    .pin { fill: #0b6e60; }
+    @media (prefers-color-scheme: dark) {
+      .frame { stroke: #f4f6f8; fill: #0e1216; }
+      .solid { fill: #f4f6f8; }
+      .wire { stroke: #f4f6f8; fill: none; }
+      .pin { fill: #35c7b2; }
+    }
+  </style>
+  <rect class="frame" x="1.5" y="1.5" width="29" height="29" rx="2" stroke-width="2"/>
+  <rect class="solid" x="6.5" y="6.5" width="6.5" height="6.5" rx="1"/>
+  <rect class="wire" x="15" y="6.5" width="10.5" height="6.5" rx="1" stroke-width="1.6"/>
+  <rect class="pin" x="6.5" y="15" width="10.5" height="10.5" rx="1"/>
+  <rect class="solid" x="19" y="15" width="6.5" height="10.5" rx="1"/>
+</svg>

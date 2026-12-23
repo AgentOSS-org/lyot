@@ -1,0 +1,176 @@
+{
+  "logo.svg": {
+    "width": 108,
+    "height": 36,
+    "unit": "viewBox",
+    "sha256": "d16f6fd5b208e8599d09c7554fee2f5dc356d5bad731cc5647865d41865af1ae"
+  },
+  "mark.svg": {
+    "width": 48,
+    "height": 48,
+    "unit": "viewBox",
+    "sha256": "fe178003ff27bb1e355e7be0839b03487bf533fd1ec9e45f9543ab635857d04d"
+  },
+  "png/logo-864.png": {
+    "width": 864,
+    "height": 288,
+    "unit": "px",
+    "sha256": "a16a355be297fac4b742ad5a7622591a70f799a57216eb0c7abbb99fbb138362"
+  },
+  "png/mark-16.png": {
+    "width": 16,
+    "height": 16,
+    "unit": "px",
+    "sha256": "5bc1d8ee30252dcbe35c49bd13e23f3d65ab972c37403e766336a1c732501f4d"
+  },
+  "png/mark-20.png": {
+    "width": 20,
+    "height": 20,
+    "unit": "px",
+    "sha256": "ed3ee873d51e615e2c6310af88c284b6754d655fca17892216854796bd0ef33c"
+  },
+  "png/mark-24.png": {
+    "width": 24,
+    "height": 24,
+    "unit": "px",
+    "sha256": "8f5c356d0e94ef517ef86ce2385690f90662754b6d25b96f3a6ee6388b3888d4"
+  },
+  "png/mark-32.png": {
+    "width": 32,
+    "height": 32,
+    "unit": "px",
+    "sha256": "c45fe8ac4ed317d19a384898aadfbfd69f2abff2895ab1eab12a900db72e459d"
+  },
+  "png/mark-180.png": {
+    "width": 180,
+    "height": 180,
+    "unit": "px",
+    "sha256": "1aaaee93f9e6792dc7c27a339b89005260a186fe860200780d96273eb157f84b"
+  },
+  "png/mark-512.png": {
+    "width": 512,
+    "height": 512,
+    "unit": "px",
+    "sha256": "82e90053272cb27900ef69860ea10b828883d5b8d9e45d538fc0be9acdc15618"
+  },
+  "logo.reverse.svg": {
+    "width": 108,
+    "height": 36,
+    "unit": "viewBox",
+    "sha256": "a09a9ee6d5bced8ee0d6ad7171504e46500e1deb20330341d44b4aedb9ab48fd"
+  },
+  "mark.reverse.svg": {
+    "width": 48,
+    "height": 48,
+    "unit": "viewBox",
+    "sha256": "4e7b2fcc0eb22c3b06dbe11a78f269b856d53671b27c634cf9b9b0e63abaa37b"
+  },
+  "png/logo.reverse-864.png": {
+    "width": 864,
+    "height": 288,
+    "unit": "px",
+    "sha256": "cb7c09b46d2e78f1435d5edd4b333ee4a4d91a0bf41b8566e1536050b46cd87b"
+  },
+  "png/mark.reverse-16.png": {
+    "width": 16,
+    "height": 16,
+    "unit": "px",
+    "sha256": "50fd04fe3444d09997c60baeb25b8fd45886a4191676d04a728d5c1ba611ca5c"
+  },
+  "png/mark.reverse-20.png": {
+    "width": 20,
+    "height": 20,
+    "unit": "px",
+    "sha256": "5024ea9148e3a1cc5a9dd5d1ad764ba29845b0c7c8fdadf055315038e36edad8"
+  },
+  "png/mark.reverse-24.png": {
+    "width": 24,
+    "height": 24,
+    "unit": "px",
+    "sha256": "2bae6bf500930db1fdc04a4d7c1bd6b56823613c901d2735527879aca13ab258"
+  },
+  "png/mark.reverse-32.png": {
+    "width": 32,
+    "height": 32,
+    "unit": "px",
+    "sha256": "b8a6ae656f8e94594cf76aaf3702ce2860bb559a4974204b6f592ecf84f2013d"
+  },
+  "png/mark.reverse-180.png": {
+    "width": 180,
+    "height": 180,
+    "unit": "px",
+    "sha256": "427d338f918d3847b8963684fc13ed7507069da63a89f30accbf82fe03fd28db"
+  },
+  "png/mark.reverse-512.png": {
+    "width": 512,
+    "height": 512,
+    "unit": "px",
+    "sha256": "4cee525d580cbe0bf3f291bb9f76d49101843f45dc9a8dc470a92c6d0b698d28"
+  },
+  "png/avatar-800.png": {
+    "width": 800,
+    "height": 800,
+    "unit": "px",
+    "sha256": "9a150e1da3d5072ca91aa5de8e652f4f13353ea09c7c5b663e2c9d16e7898413"
+  },
+  "mono/logo.black.svg": {
+    "width": 108,
+    "height": 36,
+    "unit": "viewBox",
+    "sha256": "79458bcf4da1707f1f81bb74df35eb00e69866f239a5783133f577d2838574a6"
+  },
+  "mono/mark.black.svg": {
+    "width": 48,
+    "height": 48,
+    "unit": "viewBox",
+    "sha256": "7d71c8ad660c22aa74ea21fad8509300d5d5fcd7155c7f7586b4c64ea05dee16"
+  },
+  "mono/logo.black-864.png": {
+    "width": 864,
+    "height": 288,
+    "unit": "px",
+    "sha256": "c93fa781cf82a876500360bac738d84465840f4e4052f6bc3a0fdd93a327e37f"
+  },
+  "mono/mark.black-512.png": {
+    "width": 512,
+    "height": 512,
+    "unit": "px",
+    "sha256": "4265b063c35ab065261e1252fb5fc3a0582c9bbeedf6a1867f454a7a5e5d44d8"
+  },
+  "mono/logo.white.svg": {
+    "width": 108,
+    "height": 36,
+    "unit": "viewBox",
+    "sha256": "77ffd768d17adbf274fce5bc8aa427ec7e37ffef4a8caaa65aac77ab367afb57"
+  },
+  "mono/mark.white.svg": {
+    "width": 48,
+    "height": 48,
+    "unit": "viewBox",
+    "sha256": "7b1ddc05d367204d7f28825913c900563a3a7d15f89e02befad1d93d7f7bfd7f"
+  },
+  "mono/logo.white-864.png": {
+    "width": 864,
+    "height": 288,
+    "unit": "px",
+    "sha256": "7ef52f0ddacab8747c26c0dee70cfbe8aad75db3a4401f48ab7901db6b12fee0"
+  },
+  "mono/mark.white-512.png": {
+    "width": 512,
+    "height": 512,
+    "unit": "px",
+    "sha256": "0cf67e23861c0434ae53689f90fd7cb2d82c2dbe29798c8e60f3c16f89f89429"
+  },
+  "mono/logo.black.pdf": {
+    "width": 324,
+    "height": 108,
+    "unit": "pt",
+    "sha256": "5d001a0583e6814a07b9a55dff968c209f66ab502a586b3e2724cd05583e4ee5"
+  },
+  "mono/mark.black.pdf": {
+    "width": 144,
+    "height": 144,
+    "unit": "pt",
+    "sha256": "eb0c5065f27776fe90f5f273af31794c3da982472ebaa5103136d74e3d7dd81f"
+  }
+}

@@ -1,0 +1,502 @@
+use clap::{
+    Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand,
+    error::{ContextKind, ErrorKind},
+};
+use std::{ffi::OsString, path::PathBuf};
+
+#[derive(Debug, Parser)]
+#[command(
+    version, bin_name = "lyot", color = clap::ColorChoice::Never, disable_help_subcommand = true,
+    about = "Filter JSON locally before it reaches an agent",
+    override_usage = "lyot [OPTIONS] [SOURCE]
+       lyot [OPTIONS] <COMMAND> [ARGS]...",
+    before_help = "Try lyot demo or pipe one JSON value into lyot [SOURCE].",
+    after_help = "From the bundle or checkout root
+  lyot --stateless --stats < examples/inbox.json
+  lyot usage --limit 10
+  lyot resolve -- gh pr list --json title,state
+  lyot run --source ci.checks -- cat examples/checks.json
+  lyot profile update --help
+  lyot schema --help
+  lyot team --help
+
+Optional dashboard and team service: install lyot-server separately.
+
+History stores metadata by default. Use --stateless to skip the database.
+Auto can omit inbox metadata. Use --stateless --format compact for all fields."
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Action>,
+    /// Source for a stdin filter. Defaults to stdin.
+    #[arg(value_name = "SOURCE")]
+    pub name: Option<String>,
+    /// Name the input source or filter history, search or suggestions.
+    #[arg(
+        long = "source",
+        global = true,
+        id = "source_override",
+        value_name = "SOURCE"
+    )]
+    pub source: Option<String>,
+    /// Separate data and profiles. Defaults to LYOT_WORKSPACE or default.
+    #[arg(long, global = true)]
+    pub workspace: Option<String>,
+    /// Do not read or write any database.
+    #[arg(long, global = true)]
+    pub stateless: bool,
+    /// Keep this input and its result locally for 1..720 hours, or 0 for metadata only.
+    #[arg(long, global = true)]
+    pub cache_hours: Option<u32>,
+    /// Print machine-readable JSON. Errors go to stderr.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Show token counts, source and run ID on stderr.
+    #[arg(long, global = true)]
+    pub stats: bool,
+    /// Output format. Profile update saves view options for future runs.
+    #[arg(long,global=true,value_parser=["auto","compact","chat","table","lines"])]
+    pub format: Option<String>,
+    /// Tokenizer for local counts.
+    #[arg(long,global=true,value_parser=["o200k_base","cl100k_base"])]
+    pub tokenizer: Option<String>,
+    /// Refuse results above this token count, without truncating.
+    #[arg(long, global = true)]
+    pub max_tokens: Option<usize>,
+    /// Apply an explicit JSON profile file instead of the stored profile.
+    #[arg(long, global = true)]
+    pub rules: Option<PathBuf>,
+    /// Select these fields, separated by commas.
+    #[arg(long, global = true, visible_alias = "include", value_delimiter = ',')]
+    pub keep: Option<Vec<String>>,
+    /// Select records by JSON Pointer, e.g. /checks.
+    #[arg(long, global = true, allow_hyphen_values = false)]
+    pub rows: Option<String>,
+    /// Exclude these keys, separated by commas.
+    #[arg(long, global = true, value_delimiter = ',')]
+    pub exclude: Option<Vec<String>>,
+    /// Preserve top-level keys alongside selected records.
+    #[arg(long, global = true, value_delimiter = ',')]
+    pub retain: Option<Vec<String>>,
+}
+
+// Clap propagates globals before calling deferred builders. Keep flags usable
+// on either side of the command but show only relevant ones in its help.
+fn scoped_help(cmd: Command) -> Command {
+    let name = cmd.get_name().to_owned();
+    // Top-level diff compares rendered output. Team diff reads one proposal.
+    let name = if name == "diff" && !cmd.get_arguments().any(|a| a.get_id() == "other") {
+        "team-diff"
+    } else {
+        name.as_str()
+    };
+    cmd.arg_required_else_help(false)
+        .mut_args(|arg| {
+            if !arg.is_global_set() {
+                return arg;
+            }
+            let visible = match arg.get_id().as_str() {
+                "json" => !matches!(name, "ui" | "site" | "serve"),
+                "source_override" => {
+                    matches!(
+                        name,
+                        "run" | "resolve" | "benchmark" | "history" | "search" | "suggest"
+                    )
+                }
+                "workspace" => !matches!(
+                    name,
+                    "demo"
+                        | "site"
+                        | "doctor"
+                        | "skill"
+                        | "team-diff"
+                        | "team"
+                        | "grant"
+                        | "revoke"
+                        | "serve"
+                        | "state"
+                        | "approve"
+                        | "reject"
+                        | "rollback"
+                        | "preview"
+                ),
+                "stateless" => matches!(name, "run" | "resolve" | "benchmark"),
+                "cache_hours" => matches!(name, "run" | "present"),
+                "stats" => matches!(name, "run" | "demo" | "replay"),
+                _ => matches!(
+                    name,
+                    "run" | "resolve" | "demo" | "benchmark" | "replay" | "diff" | "update"
+                ),
+            };
+            arg.hide(!visible)
+        })
+        .mut_subcommands(|sub| sub.defer(scoped_help))
+}
+
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, clap::Error> {
+    let mut matches = Cli::command()
+        .mut_subcommands(|sub| sub.defer(scoped_help))
+        .try_get_matches_from(args)?;
+    Cli::from_arg_matches_mut(&mut matches)
+}
+
+// Never print the raw parser diagnostic. Unknown arguments and rejected
+// values can include credentials, private paths or the wrapped command.
+pub fn usage_error(error: &clap::Error) -> (String, String) {
+    let context = |kind| error.get(kind).map(ToString::to_string).unwrap_or_default();
+    let message = match error.kind() {
+        ErrorKind::MissingRequiredArgument => {
+            let required = context(ContextKind::InvalidArg);
+            if required.contains("<ARGV>") {
+                "Supply a program and its arguments after --.".into()
+            } else if required.contains("<SOURCE>") {
+                format!("Missing {required}. Pass the source name positionally.")
+            } else {
+                format!("Missing {required}.")
+            }
+        }
+        ErrorKind::MissingSubcommand => format!(
+            "Choose a command from {}.",
+            context(ContextKind::ValidSubcommand)
+        ),
+        ErrorKind::InvalidSubcommand => "Unknown command.".into(),
+        ErrorKind::ArgumentConflict => {
+            let arg = context(ContextKind::InvalidArg);
+            let prior = context(ContextKind::PriorArg);
+            if arg == prior {
+                format!("Supply {arg} only once.")
+            } else {
+                format!("Cannot combine {arg} and {prior}.")
+            }
+        }
+        ErrorKind::ValueValidation | ErrorKind::InvalidValue => {
+            let arg = context(ContextKind::InvalidArg);
+            let choices = context(ContextKind::ValidValue);
+            if !choices.is_empty() {
+                format!("Choose a value for {arg} from {choices}.")
+            } else if arg.starts_with("--seconds") {
+                "Set --seconds to an integer from 10 to 86400.".into()
+            } else if context(ContextKind::InvalidValue).is_empty() {
+                format!("Missing value for {arg}.")
+            } else {
+                format!("Supply an integer for {arg}.")
+            }
+        }
+        _ => "Unexpected argument or option.".into(),
+    };
+    let usage = context(ContextKind::Usage);
+    let hint = if usage.is_empty() {
+        "Run lyot --help or append --help to the command.".into()
+    } else {
+        usage
+    };
+    (message, hint)
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Action {
+    /// Host hook for authorized JSON. Return original bytes if the view costs as much.
+    Present {
+        source: String,
+        /// Include a one-time hint if savings cover it. Hosts track this per session.
+        #[arg(long)]
+        introduce: bool,
+    },
+    /// Find recent source names or inspect omitted paths for one cached run.
+    More { id: Option<String> },
+    /// Running token totals beyond retained history. Use --json for agents.
+    #[command(
+        after_help = "Counts successful stateful filters since this upgrade or the last reset.
+Use --stateless to skip counting. To share enrolled counts use lyot team report."
+    )]
+    Usage(crate::usage::Options),
+    /// Remove local counters and pending reports. Remote reports and history remain.
+    ResetUsage {
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Share reviewed profiles with teammates over a private connection.
+    #[command(
+        after_help = "From an extracted bundle, try a disposable project (Python 3.11+)
+  python3 examples/team_demo.py --check ./lyot
+
+For setup see docs/team.md. LYOT_PROJECT defaults to 'default'.
+LYOT_TEAM_PORT defaults to 17731. Use lyot-server team on the host.
+Clients set LYOT_TEAM_TOKEN_FILE to an absolute, private token file.
+
+  lyot team usage --group developer
+  lyot team state
+  lyot team propose ci.checks --agent triage --reason 'Include run IDs'
+  lyot team diff ID
+  lyot team preview ci.checks --proposal ID < examples/checks.json
+  lyot team approve ID       # separate reviewer
+  lyot team sync ci.checks"
+    )]
+    Team {
+        #[command(subcommand)]
+        action: crate::team::Command,
+    },
+    /// Learn, compare or repair a local input schema for a named profile.
+    Schema {
+        #[command(subcommand)]
+        action: crate::schema::Command,
+    },
+    /// Try a synthetic inbox. No history or configuration is touched.
+    Demo,
+    /// Explain which local rule would apply without executing a command or reading stdin.
+    #[command(after_help = "Try lyot resolve -- gh pr list --json title,state
+Use lyot resolve --source ci.checks to check a named pipe.
+A broad source with a saved rule requires an explicit --source before running.")]
+    Resolve {
+        #[arg(last=true,num_args=1..)]
+        argv: Vec<OsString>,
+    },
+    /// Run one program by argv and filter its JSON stdout. Child stderr is suppressed.
+    #[command(
+        after_help = "Put Lyot options before -- and the program and its arguments after it.
+  lyot run --source ci.checks -- cat examples/checks.json
+The program runs once with your privileges. Check upstream state before retrying."
+    )]
+    Run {
+        /// Stop the foreground command after 1 to 3600 seconds.
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+        #[arg(last=true,required=true,num_args=1..)]
+        argv: Vec<OsString>,
+    },
+    /// Compare available views on stdin or a retained run.
+    #[command(
+        after_help = "Use --source or --stateless only with stdin. A retained ID supplies its own source."
+    )]
+    Benchmark { id: Option<String> },
+    /// List recent runs, newest first.
+    History {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Restrict results to a recent interval, e.g. 30m, 1h or 7d.
+        #[arg(long)]
+        since: Option<String>,
+    },
+    /// Search retained text locally.
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Restrict results to a recent interval, e.g. 30m, 1h or 7d.
+        #[arg(long)]
+        since: Option<String>,
+    },
+    /// Retrieve one field by JSON Pointer from a retained input.
+    Show {
+        id: String,
+        #[arg(long)]
+        field: String,
+    },
+    /// Print the original JSON for a retained run.
+    Raw { id: String },
+    /// Show available and omitted paths without printing payload values.
+    #[command(alias = "explain")]
+    Inspect { id: String },
+    /// Render retained input with current rules or --original.
+    #[command(
+        after_help = "Use view options only for a new rendering. --original returns the saved view."
+    )]
+    Replay {
+        id: String,
+        #[arg(long)]
+        original: bool,
+    },
+    /// Compare retained and freshly rendered text on the same input.
+    #[command(
+        alias = "compare",
+        after_help = "View options apply only when comparing one saved run with a new rendering."
+    )]
+    Diff { id: String, other: Option<String> },
+    /// Delete one run, including any cached material.
+    Delete { id: String },
+    /// Delete this workspace's history, preserving profiles.
+    Clear {
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Show usage and token totals for retained history.
+    Stats,
+    /// List observed sources and review repeated lookups.
+    Sources,
+    /// Suggest fields from repeated lookups without modifying rules.
+    Suggest,
+    /// View, import, update or restore versioned rules.
+    #[command(after_help = "Start with a local selection
+  lyot profile update ci.checks --rows /checks --keep name,result --format table
+  lyot ci.checks < examples/checks.json
+  lyot profile show ci.checks
+  lyot team propose --help")]
+    Profile {
+        #[command(subcommand)]
+        action: Edit,
+    },
+    /// Include another field. For inbox runs, try id.
+    Add {
+        source: String,
+        field: String,
+        #[command(flatten)]
+        attribution: Attribution,
+    },
+    /// Exclude a field or remove it from an inclusion list.
+    Remove {
+        source: String,
+        field: String,
+        #[command(flatten)]
+        attribution: Attribution,
+    },
+    /// Rename a selected field in the output.
+    Rename {
+        #[command(flatten)]
+        attribution: Attribution,
+        source: String,
+        field: String,
+        to: String,
+    },
+    /// Apply upper, lower or length to a field.
+    Transform {
+        #[command(flatten)]
+        attribution: Attribution,
+        source: String,
+        field: String,
+        op: String,
+    },
+    /// Set a source output format.
+    Format {
+        source: String,
+        view: String,
+        #[command(flatten)]
+        attribution: Attribution,
+    },
+    /// Restore the previous profile version.
+    Undo {
+        source: String,
+        #[command(flatten)]
+        attribution: Attribution,
+    },
+    /// Restore built-in behavior for a source.
+    Reset {
+        source: String,
+        #[command(flatten)]
+        attribution: Attribution,
+    },
+    /// Read or change local retention and maximum history size.
+    Settings {
+        #[arg(long)]
+        retention_hours: Option<u32>,
+        #[arg(long)]
+        max_entries: Option<usize>,
+        /// Acknowledge possible deletion when changing limits.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Check the offline engine with a known sample.
+    Doctor,
+    /// Print the agent skill as Markdown.
+    Skill {
+        /// Show the full on-demand reference for tuning and sharing rules.
+        #[arg(long)]
+        full: bool,
+    },
+}
+#[derive(Debug, Args)]
+pub struct Attribution {
+    /// Self-reported agent label (or LYOT_AGENT). Requires --reason.
+    #[arg(long, requires = "reason")]
+    pub agent: Option<String>,
+    /// Why this agent changed the rule. Keep this one line free of secrets.
+    #[arg(long)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct Update {
+    #[command(flatten)]
+    pub attribution: Attribution,
+    pub source: String,
+    /// Require this local version. Use 0 to create only.
+    #[arg(long)]
+    pub expected: Option<i64>,
+}
+#[derive(Debug, Subcommand)]
+pub enum Edit {
+    /// Page through saved profiles by source name.
+    List {
+        #[arg(long, default_value = "")]
+        query: String,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+        #[arg(long, default_value_t=25,value_parser=clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+    },
+    /// Read the current local version and rules.
+    Show { source: String },
+    /// Show the latest local rule diff with its origin, without the whole profile.
+    Changes { source: String },
+    /// Print just the profile JSON for --rules or import.
+    Export { source: String },
+    /// List retained local revisions.
+    Versions { source: String },
+    /// Save view options as a new local version for this source.
+    #[command(after_help = "Preview on a synthetic sample before saving
+  lyot --stateless --rows /checks --keep name,result --format table < examples/checks.json
+  lyot profile update ci.checks --rows /checks --keep name,result --format table --expected 0
+Inspect with lyot profile show ci.checks. Restore with lyot undo ci.checks.")]
+    Update(Update),
+    /// Replace local rules from a regular JSON file.
+    Import {
+        #[command(flatten)]
+        attribution: Attribution,
+        source: String,
+        file: PathBuf,
+        #[arg(long)]
+        expected: Option<i64>,
+    },
+    /// Restore the previous local profile as a new revision.
+    Undo {
+        source: String,
+        #[command(flatten)]
+        attribution: Attribution,
+    },
+    /// Save the built-in defaults as a new local revision.
+    Reset {
+        source: String,
+        #[command(flatten)]
+        attribution: Attribution,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn distinct_source_arguments() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+        for args in [
+            vec![
+                "lyot",
+                "profile",
+                "update",
+                "ci",
+                "--include",
+                "name,result",
+            ],
+            vec!["lyot", "add", "inbox", "id"],
+        ] {
+            let parsed = Cli::try_parse_from(args).expect("CLI shape");
+            assert!(parsed.source.is_none());
+        }
+        assert_eq!(
+            Cli::try_parse_from(["lyot", "run", "--source", "ci", "--", "cat"])
+                .expect("override")
+                .source
+                .as_deref(),
+            Some("ci")
+        );
+    }
+}

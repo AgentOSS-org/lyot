@@ -1,0 +1,341 @@
+"""Team authorization and publication regressions against an isolated real daemon."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+import sqlite3
+import sys
+from threading import Barrier
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "examples"))
+from team_demo import sandbox
+
+BIN = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "target/release/lyot"
+
+
+def proposal(**changes):
+    return {
+        "source": "ci.checks", "base": 0, "reason": "Keep each status",
+        "profile": {"rows": "/checks", "keep": ["name", "result"], "format": "table"},
+        **changes,
+    }
+
+
+class TeamPolicy(unittest.TestCase):
+    def setUp(self):
+        self.lab = self.enterContext(sandbox(BIN))
+
+    def request(self, user, route, data=None, headers=None, method=None):
+        h = {"Content-Type": "application/json", "X-Lyot-Project": "builds"}
+        if user:
+            h["Authorization"] = "Bearer " + self.lab.tokens[user]
+        h.update(headers or {})
+        body = data if isinstance(data, bytes) or data is None else json.dumps(data)
+        connection = HTTPConnection("127.0.0.1", int(self.lab.port), timeout=8)
+        try:
+            connection.request(method or ("GET" if data is None else "POST"),
+                               "/api/" + route, body, h)
+            response = connection.getresponse()
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            if response.status == 429:
+                self.assertGreater(int(response.getheader("Retry-After", "0")), 0)
+            return response.status, json.loads(response.read())
+        finally:
+            connection.close()
+
+    def check(self, expected, *args, **kwargs):
+        status, result = self.request(*args, **kwargs)
+        self.assertEqual(status, expected)
+        return result
+
+    def state(self):
+        return self.check(200, "riley", "state")
+
+    def test_conflicting_headers_cannot_select_a_principal_or_project(self):
+        # HTTPConnection sends the differently cased keys as separate header fields.
+        for expected, headers in [
+            (401, {"authorization": "Bearer " + self.lab.tokens["bob"]}),
+            (403, {"x-lyot-project": "elsewhere"}),
+            (403, {"Origin": self.lab.url.rstrip("/"), "origin": "https://other.test"}),
+            (403, {"Host": "127.0.0.1:" + self.lab.port, "host": "other.test"}),
+            (415, {"content-type": "text/plain"}),
+        ]:
+            with self.subTest(header=next(iter(headers))):
+                self.check(expected, "alice", "propose", proposal(), headers)
+        self.assertEqual(self.state()["proposals"], [])
+
+    def test_temporary_storage_contention_is_retryable(self):
+        # Watch retries 429 responses. A lock is temporary, even for a valid token.
+        path = self.lab.root / "server" / "teams" / "builds.sqlite3"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.check(429, "bob", "published")
+        self.assertEqual(self.check(200, "bob", "published")["revisions"], [])
+
+    def test_revocation_during_submission(self):
+        body = json.dumps(proposal()).encode()
+        with closing(HTTPConnection("127.0.0.1", int(self.lab.port), timeout=8)) as conn:
+            conn.request("POST", "/api/propose", None, {
+                "Content-Type": "application/json",
+                "Content-Length": str(len(body)),
+                "Authorization": "Bearer " + self.lab.tokens["alice"],
+                "Expect": "100-continue",
+            })
+            # Wait until the daemon starts reading, then finish after revocation.
+            with conn.sock.makefile("rb") as stream:
+                self.assertIn(b" 100 ", stream.readline())
+                self.assertEqual(stream.readline(), b"\r\n")
+            self.lab.revoke("alice")
+            conn.send(body)
+            self.assertEqual(conn.getresponse().status, 401)
+        self.assertEqual(self.state()["proposals"], [])
+
+    def test_access_boundaries_rotation_and_revocation(self):
+        self.check(401, None, "state")
+        self.check(401, None, "published")
+        self.check(403, "bob", "state", headers={"X-Lyot-Project": "elsewhere"})
+        self.check(403, "bob", "state", headers={"Origin": "https://other.test"})
+        self.check(403, "bob", "state", headers={"Host": "other.test"})
+        self.check(400, "bob", "state?project=builds")
+        self.check(405, "bob", "state", method="POST")
+        self.check(405, "alice", "propose")
+        self.check(415, "alice", "propose", proposal(), {"Content-Type": "text/plain"})
+        for route in ("raw", "run", "history", "grant", "revoke"):
+            self.check(404, "riley", route)
+        old = self.lab.tokens["alice"]
+        self.lab.grant("alice", "reader")
+        self.check(401, None, "state", headers={"Authorization": "Bearer " + old})
+        self.assertEqual(self.check(200, "alice", "state")["role"], "reader")
+        self.check(403, "alice", "propose", proposal())
+        self.lab.revoke("alice")
+        self.check(401, "alice", "state")
+        self.assertEqual(self.state()["proposals"], [])
+
+    def test_invalid_submissions_are_atomic(self):
+        for profile in [
+            {"keep": ["name", "name"]},
+            {"keep": ["name"], "remove": ["name"]},
+            {"rows": "/checks", "retain": ["checks"]},
+            {"rows": "/checks~9"},
+            {"keep": ["name", "result"], "rename": {"name": "result"}},
+            {"transform": {"name": "custom"}},
+            {"format": "chat", "keep": ["id"]},
+            {"max_tokens": 0},
+            {"unrecognized": "value"},
+            {"keep": ["a" * 200 + str(i) for i in range(45)]},
+        ]:
+            self.check(400, "alice", "propose", proposal(profile=profile))
+        for invalid in [
+            proposal(source="../test"), proposal(reason="  "), proposal(reason="a\nb"),
+            proposal(reason="a\u202eb"), proposal(input_tokens=4), proposal(output_tokens=8),
+            proposal(agent="../private"), proposal(agent=""), proposal(agent="x"*97),
+            proposal(changes={}), proposal(proposal_id=1), proposal(agent="agent\nfoo"),
+            proposal(base_tokens=10), proposal(submitted=10), proposal(reviewer="riley"),
+            proposal(author="someone"), proposal(raw="private"), b"[]", b"{}{}",
+            b'{"source":"a","source":"b","base":0,"reason":"summary","profile":{}}',
+            b'{"source":"a","base":0,"reason":"summary","profile":{"rows":"","rows":""}}',
+        ]:
+            self.check(400, "alice", "propose", invalid)
+        body = json.dumps(proposal()).encode().ljust(16384)
+        self.check(413, "alice", "propose", body + b" ")
+        self.assertEqual(self.state()["proposals"], [])
+        self.assertEqual(self.state()["revisions"], [])
+        self.check(200, "alice", "propose", body)
+
+    def test_role_matrix_and_separate_reviewer(self):
+        admin = "casey"
+        self.lab.grant(admin, "admin")
+        for user in ("bob", "riley"):
+            self.check(403, user, "propose", proposal())
+        pending = self.check(200, admin, "propose", proposal())["id"]
+        for user in (admin, "bob", "alice"):
+            for approve in (True, False):
+                self.check(403, user, "review", {"id": pending, "approve": approve})
+        self.assertEqual(self.state()["revisions"], [])
+        self.check(200, "riley", "review", {"id": pending, "approve": False})
+        self.check(409, "riley", "review", {"id": pending, "approve": True})
+        self.assertEqual(self.state()["proposals"][0]["status"], "rejected")
+        self.assertEqual(self.state()["revisions"], [])
+
+    def race_decisions(self, ids, approvals):
+        self.lab.grant("pat", "reviewer")
+        barrier = Barrier(2)
+
+        def decide(user, number, approve):
+            barrier.wait(timeout=5)
+            return self.request(user, "review", {"id": number, "approve": approve})[0]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(decide, ("riley", "pat"), ids, approvals))
+        self.assertEqual(sorted(outcomes), [200, 409])
+        return outcomes
+
+    def test_same_proposal_gets_one_final_decision(self):
+        pending = self.check(200, "alice", "propose", proposal())["id"]
+        outcomes = self.race_decisions([pending, pending], [True, False])
+        approved = outcomes[0] == 200
+        state = self.state()
+        decision, = state["proposals"]
+        self.assertEqual(decision["status"], "approved" if approved else "rejected")
+        self.assertEqual(decision["reviewer"], "riley" if approved else "pat")
+        self.assertEqual(len(state["revisions"]), 1 if approved else 0)
+
+    def test_concurrent_approvals_and_stale_base(self):
+        ids = [self.check(200, "alice", "propose", proposal(reason=reason))["id"]
+               for reason in ("First change", "Independent change")]
+        outcomes = self.race_decisions(ids, [True, True])
+        state = self.state()
+        self.assertEqual([r["version"] for r in state["revisions"]], [1])
+        self.assertEqual(sorted(p["status"] for p in state["proposals"]), ["approved", "pending"])
+        winner = ids[outcomes.index(200)]
+        loser = ids[outcomes.index(409)]
+        self.check(409, "riley", "review", {"id": winner, "approve": True})
+        self.check(409, "riley", "review", {"id": loser, "approve": True})
+        self.check(409, "alice", "propose", proposal(base=0))
+        self.check(200, "riley", "review", {"id": loser, "approve": False})
+        self.assertEqual(len(self.state()["revisions"]), 1)
+
+    def test_local_edits_preserve_the_synced_base_until_reconciled(self):
+        proposed = self.lab.seed()
+        self.lab.grant("bob", "writer")
+        self.lab.run("bob", "rename", "ci.checks", "name", "job")
+        self.lab.run("riley", "team", "approve", str(proposed))
+        # Bob edited version one. A rename must not silently drop Alice's new run column.
+        command = ("team", "propose", "ci.checks", "--reason", "Rename the job field")
+        failure = self.lab.run("bob", *command, success=False)
+        self.assertEqual(failure["error"]["code"], "E_CONFLICT")
+        self.assertFalse(any(p["status"] == "pending" for p in self.state()["proposals"]))
+        self.lab.run("bob", "add", "ci.checks", "run")
+        self.lab.run("bob", *command, "--base", "2")
+        reconciled = self.state()["proposals"][0]
+        self.assertEqual(reconciled["base"], 2)
+        self.assertEqual(reconciled["profile"]["keep"], ["name", "result", "run"])
+        self.assertEqual(reconciled["profile"]["rename"], {"name": "job"})
+
+    def test_rollback_appends_and_invalidates_pending_edits(self):
+        current = self.lab.seed()
+        self.lab.run("riley", "team", "approve", str(current))
+        pending = self.check(200, "alice", "propose", proposal(base=2))["id"]
+        request = {"source": "ci.checks", "version": 1, "expected": 2}
+        for user in ("bob", "alice"):
+            self.check(403, user, "rollback", request)
+        self.check(409, "riley", "rollback", dict(request, expected=1))
+        self.check(409, "riley", "rollback", dict(request, version=2))
+        result = self.lab.run("riley", "team", "rollback", "ci.checks", "1", "--expected", "2")
+        self.assertEqual(result["version"], 3)
+        self.check(409, "riley", "rollback", request)
+        self.check(409, "riley", "review", {"id": pending, "approve": True})
+        revisions = self.state()["revisions"]
+        self.assertEqual([v["version"] for v in revisions], [3, 2, 1])
+        self.assertEqual([v["base"] for v in revisions], [2, 1, 0])
+        self.assertEqual(revisions[0]["profile"], revisions[2]["profile"])
+        self.assertNotEqual(revisions[0]["profile"], revisions[1]["profile"])
+        self.assertEqual(revisions[0]["reviewer"], "riley")
+
+    def test_revoked_reader_keeps_local_view_and_private_history_offline(self):
+        pending = self.lab.seed()
+        sample = b'{"checks":[{"name":"build","result":"failed","run":"local-only-766"}]}'
+        local = self.lab.run("bob", "ci.checks", "--cache-hours", "1", data=sample)
+        entry = local["entry"]["id"]
+        self.lab.revoke("bob")
+        self.lab.run("riley", "team", "approve", str(pending))
+        self.check(401, "bob", "published")
+        self.lab.run("bob", "team", "sync", success=False)
+        # Use the client to inspect even the operator’s local data directory.
+        for member in ("alice", "riley", "server"):
+            self.assertEqual(self.lab.run(member, "history"), [])
+            self.lab.run(member, "raw", entry, success=False)
+        self.lab.proc.terminate()
+        self.lab.proc.wait(timeout=6)
+        self.lab.run("bob", "team", "sync", success=False)
+        self.assertEqual(self.lab.run("bob", "replay", entry)["output"], local["output"])
+        self.assertEqual(self.lab.run("bob", "ci.checks", data=sample)["output"], local["output"])
+        self.assertEqual(self.lab.run("bob", "show", entry, "--field", "/checks/0/run"),
+                         "local-only-766")
+
+    def test_agent_provenance_survives_review_sync_and_rollback(self):
+        lab = self.lab
+        pending = str(lab.seed())
+        diff = lab.run("riley", "team", "diff", pending)
+        self.assertEqual(diff["agent"], "triage")
+        self.assertEqual(diff["author"], "alice")
+        self.assertNotIn("profile", diff)
+        self.assertEqual((diff["input_tokens"], diff["base_tokens"], diff["output_tokens"]), (53, 21, 29))
+        self.assertEqual(diff["changes"], {"keep": {"before": ["name", "result"],
+                                                    "after": ["name", "result", "run"]}})
+        lab.run("riley", "team", "approve", pending)
+        reviewed = lab.run("bob", "team", "diff", pending)
+        self.assertEqual(reviewed["reviewer"], "riley")
+        self.assertEqual(reviewed["status"], "approved")
+        published = self.state()["revisions"][0]
+        self.assertEqual(published["submitted"], diff["created"])
+        self.assertEqual(published["changes"], diff["changes"])
+        lab.run("bob", "team", "sync")
+        installed = lab.run("bob", "profile", "changes", "ci.checks")
+        for key in ("changes", "agent", "author", "reviewer", "reason", "project"):
+            self.assertEqual(installed[key], reviewed[key])
+        self.assertEqual((installed["proposal_id"], installed["team_version"]), (int(pending), 2))
+        lab.run("riley", "team", "rollback", "ci.checks", "1", "--expected", "2")
+        restore = self.state()["revisions"][0]
+        self.assertEqual((restore["author"], restore["restored_from"]), ("riley", 1))
+        self.assertEqual(restore["changes"]["keep"]["after"], ["name", "result"])
+        for key in ("proposal_id", "input_tokens", "base_tokens", "agent"):
+            self.assertNotIn(key, restore)
+        lab.run("bob", "team", "sync")
+        history = lab.run("bob", "profile", "versions", "ci.checks")
+        self.assertEqual(history[0]["provenance"]["restored_from"], 1)
+        self.assertEqual(history[1]["provenance"]["agent"], "triage")
+
+    def test_agent_proposal_cannot_silently_drop_label_or_publish_local_reason(self):
+        lab = self.lab
+        lab.run("alice", "profile", "update", "ci", "--keep", "name",
+                "--agent", "annotator", "--reason", "private-local-reason")
+        err = lab.run("alice", "team", "propose", "ci", "--reason", "Show names", success=False)
+        self.assertIn("--agent", err["error"]["message"])
+        self.assertEqual(self.state()["proposals"], [])
+        item = lab.run("alice", "team", "propose", "ci", "--agent", "annotator", "--reason", "Show names")
+        self.assertNotIn("private-local-reason", json.dumps(self.state()))
+        lab.run("riley", "team", "reject", str(item["id"]))
+        diff = lab.run("bob", "team", "diff", str(item["id"]))
+        self.assertEqual((diff["status"], diff["agent"], diff["reason"]), ("rejected", "annotator", "Show names"))
+        self.assertEqual(self.state()["revisions"], [])
+
+    def test_retained_decision_keeps_its_actual_diff_when_base_is_pruned(self):
+        original = str(self.lab.seed())
+        self.lab.run("riley", "team", "approve", original)
+        for base in range(2, 13):
+            item = self.check(200, "alice", "propose", proposal(base=base))
+            self.check(200, "riley", "review", {"id": item["id"], "approve": True})
+        self.assertEqual(min(r["version"] for r in self.state()["revisions"]), 2)
+        diff = self.lab.run("bob", "team", "diff", original)
+        self.assertEqual(diff["changes"]["keep"]["before"], ["name", "result"])
+
+    def test_local_sample_and_tokens_stay_out_of_team_storage(self):
+        secrets = [b"sample-visible-409c", b"sample-omitted-716a"]
+        sample = b'{"checks":[{"name":"sample-visible-409c","other":"sample-omitted-716a"}]}'
+        self.lab.run("alice", "profile", "update", "ci.checks", "--rows", "/checks",
+                     "--keep", "name", "--format", "table")
+        local = self.lab.run("alice", "ci.checks", "--cache-hours", "1", data=sample)
+        pending = self.lab.run("alice", "team", "propose", "ci.checks", "--measure",
+                               "--reason", "Keep names", data=sample)
+        self.assertEqual(self.check(200, "bob", "published")["revisions"], [])
+        self.lab.run("riley", "team", "approve", str(pending["id"]))
+        state = self.state()
+        item = state["proposals"][0]
+        for key in ("input_tokens", "output_tokens"):
+            self.assertEqual(item[key], local["output"][key])
+        secrets.extend(token.encode() for token in self.lab.tokens.values())
+        secrets.append(local["entry"]["id"].encode())
+        files = list((self.lab.root / "server" / "teams").glob("*.sqlite3*"))
+        self.assertTrue(files)
+        for file in files:
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        for data in [json.dumps(state).encode(), *(file.read_bytes() for file in files)]:
+            self.assertFalse(any(secret in data for secret in secrets), "A private value escaped")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

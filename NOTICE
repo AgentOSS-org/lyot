@@ -1,0 +1,7 @@
+Lyot
+An AgentOSS open-source project.
+
+This distribution uses components identified in THIRD_PARTY_LICENSES, including
+tiktoken-rs, OpenAI tiktoken and Instrument Sans. The related
+notices belong to their respective authors. The SQLite engine bundled by
+libsqlite3-sys is dedicated to the public domain by its authors.

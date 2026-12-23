@@ -1,0 +1,36 @@
+.lyot[data-theme="light"] {
+  --lyot-canvas: #f7f8f0;
+  --lyot-surface: #ffffff;
+  --lyot-ink: #103b32;
+  --lyot-muted: #415f55;
+  --lyot-action: #06704d;
+  --lyot-on-action: #ffffff;
+  --lyot-hover: #07563f;
+  --lyot-tint: #e8efdf;
+  --lyot-line: #c6d2c4;
+  --lyot-control: #627e72;
+  --lyot-focus: #007c57;
+  --lyot-success: #07603e;
+  --lyot-warning: #744105;
+  --lyot-danger: #a12920;
+  background: var(--lyot-canvas);
+  color: var(--lyot-ink);
+}
+.lyot[data-theme="dark"] {
+  --lyot-canvas: #0a231e;
+  --lyot-surface: #103b32;
+  --lyot-ink: #fffbea;
+  --lyot-muted: #bed2c2;
+  --lyot-action: #83f7b3;
+  --lyot-on-action: #0a231e;
+  --lyot-hover: #b2ffce;
+  --lyot-tint: #16372c;
+  --lyot-line: #46685b;
+  --lyot-control: #90b1a4;
+  --lyot-focus: #83f7b3;
+  --lyot-success: #9cedb7;
+  --lyot-warning: #ffce84;
+  --lyot-danger: #ffb2ac;
+  background: var(--lyot-canvas);
+  color: var(--lyot-ink);
+}

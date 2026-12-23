@@ -1,0 +1,746 @@
+//! Lyot's client CLI.
+#![forbid(unsafe_code)]
+mod agent;
+mod args;
+use lyot::{engine, store};
+mod profiles;
+mod runner;
+mod schema;
+mod team;
+mod usage;
+use args::{Action, Cli, Edit};
+use clap::error::ErrorKind;
+use engine::{Output, Profile};
+use serde::Serialize;
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    env,
+    io::{self, IsTerminal, Read, Write},
+    process::ExitCode,
+};
+use store::{Entry, Store};
+
+const INBOX: &str = include_str!("../examples/inbox.json");
+const GUIDE: &str = include_str!("../skills/lyot/SKILL.md");
+
+fn valid_name(s: &str) -> bool {
+    s.len() <= 96
+        && s.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+fn agent_label(explicit: Option<&str>) -> Result<Option<String>, String> {
+    let name = match explicit {
+        Some(v) => Some(v.to_owned()),
+        None => lyot::compat::local("AGENT")
+            .map(|v| v.into_string().map_err(|_| "Invalid LYOT_AGENT."))
+            .transpose()?,
+    };
+    if name.as_deref().is_some_and(|v| !valid_name(v)) {
+        return Err("Invalid agent label. Use a short public name like triage.".into());
+    }
+    Ok(name)
+}
+fn read_input() -> Result<String, String> {
+    let mut data = Vec::new();
+    io::stdin()
+        .lock()
+        .take((engine::INPUT_LIMIT + 1) as u64)
+        .read_to_end(&mut data)
+        .map_err(|_| "Unable to read stdin.")?;
+    if data.len() > engine::INPUT_LIMIT {
+        return Err("Input exceeds 2 MiB. Request a smaller page.".into());
+    }
+    if data.iter().all(u8::is_ascii_whitespace) {
+        return Err(
+            "No JSON on stdin. Pipe one JSON value or redirect a file with < examples/checks.json."
+                .into(),
+        );
+    }
+    String::from_utf8(data).map_err(|_| "Supply UTF-8 JSON.".into())
+}
+fn encoded<T: Serialize>(value: &T, machine: bool) -> Result<String, String> {
+    if machine {
+        serde_json::to_string(value)
+    } else {
+        serde_json::to_string_pretty(value)
+    }
+    .map_err(|_| "Unable to serialize the result.".into())
+}
+fn view(opts: &Cli, source: &str, output: Output, entry: Option<&Entry>) -> Result<String, String> {
+    if opts.stats || (!opts.json && entry.is_some_and(|e| e.cached)) {
+        let id = entry.map_or("stateless", |e| e.id.as_str());
+        let _ = writeln!(
+            io::stderr().lock(),
+            "{source} · {} · {} → {} tokens · {id}",
+            output.format,
+            output.input_tokens,
+            output.output_tokens
+        );
+    }
+    if opts.json {
+        encoded(
+            &json!({"source":source,"entry":entry,"output":output}),
+            true,
+        )
+    } else {
+        Ok(output.text)
+    }
+}
+struct Resolution {
+    matched: runner::Match,
+    stamp: store::Stamp,
+    guard: Option<store::Guard>,
+    version: Option<i64>,
+    profile: Profile,
+}
+impl Resolution {
+    fn new(opts: &Cli, db: Option<&Store>, argv: &[std::ffi::OsString]) -> Result<Self, String> {
+        let matched = match opts.source.as_deref().or(opts.name.as_deref()) {
+            Some(key) => runner::Match::explicit(key),
+            None if argv.is_empty() => runner::Match::stdin(),
+            None => runner::source(argv),
+        };
+        if !valid_name(&matched.key) {
+            return Err(
+                "Choose a short source name using letters, digits, dots, underscores and hyphens."
+                    .into(),
+            );
+        }
+        let snapshot = match db {
+            Some(db) => db.snapshot(&matched.key)?,
+            None => store::Snapshot {
+                profile: None,
+                guard: None,
+            },
+        };
+        let stamp = snapshot.stamp();
+        let stored = snapshot.profile.filter(|_| opts.rules.is_none());
+        let version = stored.as_ref().map(|n| n.version);
+        let profile = profiles::apply(opts, stored.map(|n| n.profile).unwrap_or_default())?;
+        Ok(Self {
+            matched,
+            stamp,
+            guard: snapshot.guard,
+            version,
+            profile,
+        })
+    }
+    fn inferred(&self) -> bool {
+        self.matched.kind == "operation"
+    }
+    fn blocked(&self) -> bool {
+        self.matched.ambiguous() && (self.version.is_some() || self.guard.is_some())
+    }
+    fn explain(&self, opts: &Cli, db: Option<&Store>, workspace: &str) -> Result<String, String> {
+        let mut origin = if opts.rules.is_some() {
+            "rules-file"
+        } else if self.version.is_some() {
+            "local"
+        } else {
+            "defaults"
+        };
+        let mut team = None;
+        if let Some(db) = db
+            && let Some(version) = self.version
+        {
+            let note = db.latest_changes(&self.matched.key)?;
+            if note["version"] != version {
+                return Err("Profile conflict. Resolve again.".into());
+            }
+            if let Some(project) = note["project"].as_str() {
+                origin = "team";
+                team = Some(json!({"project":project,"version":note["team_version"]}));
+            }
+        }
+        let reason = if self.blocked() {
+            Some("Choose --source for this JSON shape before running.")
+        } else {
+            None
+        };
+        encoded(
+            &json!({"workspace":workspace,"source":self.matched.key,"match":self.matched.kind,"origin":origin,
+            "version":self.version,"guard":self.guard.as_ref().map(|g| g.id),"team":team,"format":self.profile.format,"blocked":self.blocked(),"hint":reason}),
+            opts.json,
+        )
+    }
+}
+fn risky_omission(out: &Output) -> bool {
+    out.omitted.iter().any(|path| {
+        path.split('/').any(|part| {
+            matches!(
+                part.to_ascii_lowercase().as_str(),
+                "warning"
+                    | "warnings"
+                    | "error"
+                    | "errors"
+                    | "has_more"
+                    | "hasmore"
+                    | "next_cursor"
+                    | "nextcursor"
+                    | "next_page"
+                    | "nextpagetoken"
+            )
+        })
+    })
+}
+fn filter(
+    opts: &Cli,
+    db: Option<&Store>,
+    resolution: &Resolution,
+    run: Option<(&[std::ffi::OsString], u64)>,
+) -> Result<String, String> {
+    let source = &resolution.matched.key;
+    if resolution.blocked() {
+        return Err("Ambiguous saved rule. Choose an explicit --source for this JSON shape or use --stateless. No command ran.".into());
+    }
+    let profile = &resolution.profile;
+    let input = if let Some((args, seconds)) = run {
+        runner::capture(args, seconds)?
+    } else {
+        read_input()?
+    };
+    let out = engine::guarded(&input, profile, resolution.guard.as_ref().map(|g| &g.shape))?;
+    if resolution.guard.is_none()
+        && resolution.inferred()
+        && resolution.version.is_some()
+        && risky_omission(&out)
+    {
+        return Err("Inferred rule hides a warning, error or pagination field. The command ran. Check the original data before choosing an explicit source.".into());
+    }
+    let entry = db
+        .map(|db| {
+            db.record_checked(
+                source,
+                &input,
+                &out,
+                profile,
+                opts.cache_hours,
+                resolution.stamp,
+            )
+        })
+        .transpose()?;
+    view(opts, source, out, entry.as_ref())
+}
+fn history(opts: &Cli, entries: &[Entry]) -> Result<String, String> {
+    if opts.json {
+        return encoded(&entries, true);
+    }
+    if entries.is_empty() {
+        return Ok("No matching runs in this workspace.".into());
+    }
+    let mut lines = vec!["RUN  SOURCE  VIEW  TOKENS IN → OUT  RAW  TIME (UNIX)".to_string()];
+    for e in entries {
+        lines.push(format!(
+            "{}  {}  {}  {} → {}  {}  {}",
+            e.id,
+            e.source,
+            e.format,
+            e.input_tokens,
+            e.output_tokens,
+            if e.cached { "yes" } else { "no" },
+            e.created
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+fn alternatives(opts: &Cli, input: &str, p: &Profile) -> Result<String, String> {
+    let alternatives = engine::benchmark(input, p)?;
+    if opts.json {
+        return encoded(&alternatives, true);
+    }
+    let mut lines = vec![format!(
+        "VIEW      INPUT    OUTPUT    TOKENIZER ({})",
+        p.tokenizer
+    )];
+    for o in alternatives {
+        lines.push(format!(
+            "{:9} {:>6}  {:>8}    {} omitted paths",
+            o.format,
+            o.input_tokens,
+            o.output_tokens,
+            o.omitted.len()
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+fn recent(
+    opts: &Cli,
+    db: &Store,
+    query: Option<&str>,
+    limit: usize,
+    since: Option<&str>,
+) -> Result<String, String> {
+    let mut entries = db.list(query, opts.source.as_deref(), limit)?;
+    if let Some(interval) = since {
+        let secs = [('s', 1), ('m', 60), ('h', 3600), ('d', 86400)]
+            .into_iter()
+            .find_map(|(u, n)| {
+                interval
+                    .strip_suffix(u)?
+                    .parse::<u64>()
+                    .ok()?
+                    .checked_mul(n)
+            })
+            .filter(|n| *n > 0)
+            .ok_or("Use a positive duration like 30m, 1h or 7d.")?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "Check the system clock.")?
+            .as_secs();
+        entries.retain(|e| u64::try_from(e.created).is_ok_and(|t| t >= now.saturating_sub(secs)));
+    }
+    history(opts, &entries)
+}
+fn execute(opts: &Cli) -> Result<String, String> {
+    let machine = opts.json;
+    if opts.command.is_none()
+        && let Some(name @ ("ui" | "site")) = opts.name.as_deref()
+    {
+        return Err(format!(
+            "Run lyot-server {name}. To filter stdin with that name use lyot --source {name}."
+        ));
+    }
+    if opts.source.is_some()
+        && !matches!(
+            &opts.command,
+            None | Some(
+                Action::Run { .. }
+                    | Action::Resolve { .. }
+                    | Action::Benchmark { id: None }
+                    | Action::Search { .. }
+                    | Action::History { .. }
+                    | Action::Suggest
+            )
+        )
+    {
+        return Err("This command does not accept --source. If it takes a source, pass the name positionally. No changes were made.".into());
+    }
+    if opts.cache_hours.is_some()
+        && !matches!(
+            &opts.command,
+            None | Some(Action::Run { .. } | Action::Present { .. })
+        )
+    {
+        return Err("Use --cache-hours only on a stdin filter, run or present.".into());
+    }
+    let overriding = opts.format.is_some()
+        || opts.rules.is_some()
+        || opts.tokenizer.is_some()
+        || opts.rows.is_some()
+        || opts.keep.is_some()
+        || opts.exclude.is_some()
+        || opts.retain.is_some()
+        || opts.max_tokens.is_some();
+    if overriding
+        && !matches!(
+            &opts.command,
+            None | Some(
+                Action::Run { .. }
+                    | Action::Resolve { .. }
+                    | Action::Demo
+                    | Action::Benchmark { .. }
+                    | Action::Replay {
+                        original: false,
+                        ..
+                    }
+                    | Action::Diff { other: None, .. }
+                    | Action::Profile {
+                        action: Edit::Update(_)
+                    }
+            )
+        )
+    {
+        return Err("View options are not valid for this command. No changes were made. Use lyot profile update SOURCE to save rules or try them on stdin.".into());
+    }
+    let workspace = lyot::compat::workspace(opts.workspace.clone())?;
+    if !valid_name(&workspace) {
+        return Err("Invalid workspace. Choose 1 to 96 letters, digits, dots, underscores or hyphens, starting with a letter or digit.".into());
+    }
+    if opts.cache_hours.is_some_and(|h| h > 720) || (opts.stateless && opts.cache_hours.is_some()) {
+        return Err("Choose 0 to 720 cache hours or use --stateless on its own.".into());
+    }
+    if opts.name.is_some() && opts.command.is_some() {
+        return Err(
+            "Use --source NAME with a subcommand. A positional source is only for stdin filtering."
+                .into(),
+        );
+    }
+    if opts.name.is_some() && opts.source.is_some() {
+        return Err("Name the source once, either as a positional name or --source.".into());
+    }
+    if opts.stateless
+        && !matches!(
+            &opts.command,
+            None | Some(
+                Action::Run { .. }
+                    | Action::Resolve { .. }
+                    | Action::Benchmark { id: None }
+                    | Action::Demo
+                    | Action::Doctor
+                    | Action::Skill { .. }
+            )
+        )
+    {
+        return Err(
+            "Stateless mode supports only filters, run, resolve, demo, doctor, skill and stdin benchmarks."
+                .into(),
+        );
+    }
+    match &opts.command {
+        Some(Action::Team { action }) => return team::execute(action, &workspace, machine),
+        Some(Action::Skill { full }) => {
+            let guide = if *full {
+                include_str!("../docs/agent-reference.md")
+            } else {
+                GUIDE
+            };
+            return if machine {
+                encoded(&json!({"skill":guide}), true)
+            } else {
+                Ok(guide.into())
+            };
+        }
+        Some(Action::Demo) => {
+            return view(
+                opts,
+                "demo",
+                engine::render(INBOX, &profiles::apply(opts, Profile::default())?)?,
+                None,
+            );
+        }
+        Some(Action::Doctor) => {
+            let o = engine::render(INBOX, &Profile::default())?;
+            if !o.text.contains("The build passed on Linux.")
+                || !o.text.contains("Check the docs before merging.")
+                || !o.text.contains("[1 more message]")
+            {
+                return Err("Engine check failed. Rebuild from a trusted checkout.".into());
+            }
+            return encoded(
+                &json!({"ok":true,"version":env!("CARGO_PKG_VERSION"),"input_limit":engine::INPUT_LIMIT,"role":"client","engine":o.format}),
+                machine,
+            );
+        }
+        _ => (),
+    }
+    let db = if opts.stateless {
+        None
+    } else {
+        Some(Store::open(&workspace)?)
+    };
+    let command = match &opts.command {
+        None => {
+            return filter(
+                opts,
+                db.as_ref(),
+                &Resolution::new(opts, db.as_ref(), &[])?,
+                None,
+            );
+        }
+        Some(Action::Resolve { argv }) => {
+            return Resolution::new(opts, db.as_ref(), argv)?.explain(
+                opts,
+                db.as_ref(),
+                &workspace,
+            );
+        }
+        Some(Action::Run { timeout, argv }) => {
+            let resolution = Resolution::new(opts, db.as_ref(), argv)?;
+            return filter(opts, db.as_ref(), &resolution, Some((argv, *timeout)));
+        }
+        Some(Action::Benchmark { id: None }) => {
+            let resolution = Resolution::new(opts, db.as_ref(), &[])?;
+            if resolution.blocked() {
+                return Err("Name the saved view with --source before benchmarking.".into());
+            }
+            return alternatives(opts, &read_input()?, &resolution.profile);
+        }
+        Some(cmd) => cmd,
+    };
+    let db = db.as_ref().ok_or("Command requires local storage.")?;
+    match command {
+        Action::Present {source, introduce} => agent::present(opts,db,source,*introduce),
+        Action::More {id} => agent::more(db,id.as_deref(),machine),
+        Action::Schema{ action }=>schema::execute(db,action,machine),
+        Action::History { limit, since } => recent(opts, db, None, *limit, since.as_deref()),
+        Action::Search {
+            query,
+            limit,
+            since,
+        } => recent(opts, db, Some(query), *limit, since.as_deref()),
+        Action::Show { id, field } => {
+            if field.is_empty() {
+                return Err(
+                    "Choose a nonempty field pointer or use raw for the entire document.".into(),
+                );
+            }
+            let saved = db.get(id, false)?;
+            let value = engine::extract(&saved.input, field)?;
+            db.lookup(id, field)?;
+            Ok(value)
+        }
+        Action::Suggest => {
+            let rows = db
+                .recommendations()?
+                .into_iter()
+                .filter(|item| {
+                    item.reads >= 2 && opts.source.as_ref().is_none_or(|s| s == &item.source)
+                })
+                .collect::<Vec<_>>();
+            if machine {
+                return encoded(&rows, true);
+            }
+            if rows.is_empty() {
+                return Ok("No repeated field lookups in retained runs.".into());
+            }
+            Ok(rows
+                .into_iter()
+                .map(|r| {
+                    format!(
+                        "{} · {} reads · consider keeping {} in future results",
+                        r.source, r.reads, r.path
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        Action::Delete { id } => {
+            db.delete(id)?;
+            encoded(&json!({"deleted":id}), machine)
+        }
+        Action::Clear { yes } => {
+            if !yes {
+                return Err(
+                    "This deletes all runs in this workspace. Pass --yes to confirm.".into(),
+                );
+            }
+            db.clear()?;
+            encoded(&json!({"cleared":true}), machine)
+        }
+        Action::Usage(o) => o.local(db,&workspace,machine),
+        Action::ResetUsage {yes} => {
+            if !yes {return Err("This removes local totals and unsent reports. Pass --yes to confirm. Shared totals remain.".into());}
+            db.reset_usage()?;
+            encoded(&json!({"local_usage_cleared":true}),machine)
+        }
+        Action::Stats => encoded(&db.stats()?, machine),
+        Action::Sources => {
+            let mut map = BTreeMap::<String, (usize, usize, usize, usize)>::new();
+            for e in db.list(None, None, 500)? {
+                let s = map.entry(e.source).or_default();
+                s.0 += 1;
+                s.1 += e.input_tokens;
+                s.2 += e.output_tokens;
+                s.3 += e.reads;
+            }
+            let rows=map.iter().map(|(s,(runs,input,output,reads))|json!({"source":s,"runs":runs,"input_tokens":input,"output_tokens":output,"reads":reads,"recommendation":if *reads>=3{"Review repeatedly retrieved fields before changing the profile."}else if output>input{"Compare alternative formats."}else{"No change suggested."}})).collect::<Vec<_>>();
+            encoded(&rows, machine)
+        }
+        Action::Settings {
+            retention_hours,
+            max_entries,
+            yes,
+        } => {
+            let old = db.settings()?;
+            if retention_hours.is_none() && max_entries.is_none() {
+                return encoded(&old, machine);
+            }
+            let hours = retention_hours.unwrap_or(old.retention_hours);
+            let limit = max_entries.unwrap_or(old.max_entries);
+            if !yes
+                && (hours < old.retention_hours
+                    || limit < old.max_entries
+                    || (retention_hours == &Some(0) && db.stats()?.cached > 0))
+            {
+                return Err("Lower limits may delete retained data. Pass --yes to confirm.".into());
+            }
+            if retention_hours.is_none() {
+                return encoded(&db.resize_history(limit)?, machine);
+            }
+            encoded(&db.configure(hours, limit)?, machine)
+        }
+        Action::Raw { id } => {
+            let s = db.get(id, true)?;
+            if machine {
+                encoded(&json!({"entry":s.entry,"input":s.input}), true)
+            } else {
+                Ok(s.input)
+            }
+        }
+        Action::Inspect { id } => {
+            let s = db.get(id, false)?;
+            encoded(
+                &json!({"entry":s.entry,"fields":s.output.fields,"omitted":s.output.omitted,"notes":s.output.notes,"profile":s.profile}),
+                machine,
+            )
+        }
+        Action::Replay { id, original } => {
+            let s = db.get(id, false)?;
+            if *original {
+                return view(opts, &s.entry.source, s.output, None);
+            }
+            let snap=db.snapshot(&s.entry.source)?;
+            let p=profiles::apply(opts,snap.profile.map(|n|n.profile).unwrap_or_default())?;
+            let out=engine::guarded(&s.input,&p,snap.guard.as_ref().map(|g|&g.shape))?;
+            view(opts, &s.entry.source,out, None)
+        }
+        Action::Diff { id, other } => {
+            let first = db.get(id, false)?;
+            let second = if let Some(next) = other {
+                db.get(next, false)?.output
+            } else {
+                let p = profiles::apply(opts, profiles::current(Some(db), &first.entry.source)?)?;
+                engine::render(&first.input, &p)?
+            };
+            if machine {
+                encoded(&json!({"before":first.output,"after":second}), true)
+            } else {
+                Ok(format!(
+                    "Before ({} tokens)\n{}\n\nAfter ({} tokens)\n{}",
+                    first.output.output_tokens,
+                    first.output.text,
+                    second.output_tokens,
+                    second.text
+                ))
+            }
+        }
+        Action::Benchmark { id: Some(id) } => {
+            let s = db.get(id, false)?;
+            let p = profiles::apply(opts, profiles::current(Some(db), &s.entry.source)?)?;
+            alternatives(opts, &s.input, &p)
+        }
+        Action::Profile {action:Edit::Changes{source}}=>encoded(&db.latest_changes(source)?,machine),
+        Action::Profile { action: Edit::List { query, offset, limit } } => encoded(&db.profile_page(query, *offset, *limit)?, machine),
+        Action::Profile {
+            action: Edit::Show { source },
+        } => encoded(
+            &db.profile(source)?
+                .ok_or("Profile not found. Check lyot profile list or create one with lyot profile update SOURCE --keep FIELD.")?,
+            machine,
+        ),
+        Action::Profile {
+            action: Edit::Export { source },
+        } => encoded(
+            &db.profile(source)?.ok_or("Profile not found. Check lyot profile list in this workspace.")?.profile,
+            machine,
+        ),
+        Action::Profile {
+            action: Edit::Versions { source },
+        } => encoded(&db.versions(source)?, machine),
+        _ => encoded(&profiles::edit(db, opts, command)?, machine),
+    }
+}
+fn report(message: &str, machine: bool, hint: Option<&str>) -> ExitCode {
+    let lower = message.to_ascii_lowercase();
+    let (code, exit) = if lower.starts_with("schema drift detected") {
+        ("E_DRIFT", 2)
+    } else if lower.contains("not found") || lower.contains("not cached") {
+        ("E_ABSENT", 4)
+    } else if lower.contains("conflict") || lower.contains("busy") {
+        ("E_CONFLICT", 5)
+    } else if lower.starts_with("command ")
+        || lower.contains("storage")
+        || lower.contains("database")
+        || lower.contains("listen")
+    {
+        ("E_RUNTIME", 1)
+    } else {
+        ("E_INVALID", 2)
+    };
+    let mut err = io::stderr().lock();
+    if machine {
+        let hint = hint.unwrap_or(
+            "Check lyot --help. If a command already ran, verify its state before retrying.",
+        );
+        let _ = writeln!(
+            err,
+            "{}",
+            json!({"error":{"code":code,"message":message,"hint":hint}})
+        );
+    } else {
+        let _ = writeln!(err, "{code}  {message}");
+        if let Some(hint) = hint {
+            let _ = writeln!(err, "{hint}");
+        }
+    }
+    ExitCode::from(exit)
+}
+fn main() -> ExitCode {
+    let mut argv = env::args_os().collect::<Vec<_>>();
+    if (argv.len() == 1 && io::stdin().is_terminal()) || (argv.len() == 2 && argv[1] == "team") {
+        argv.push("--help".into());
+    }
+    let opts = match args::parse(argv) {
+        Ok(o) => o,
+        Err(e) if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
+            let _ = e.print();
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            let (message, hint) = args::usage_error(&e);
+            let machine = env::args_os()
+                .skip(1)
+                .take_while(|v| v != "--")
+                .any(|v| v == "--json");
+            let mut words = env::args_os().skip(1).filter(|s| s != "--json");
+            if words.next().as_deref() == Some(std::ffi::OsStr::new("team"))
+                && matches!(
+                    words.next().as_deref().and_then(|s| s.to_str()),
+                    Some("grant" | "revoke" | "serve")
+                )
+            {
+                return report(
+                    "Team administration moved to lyot-server.",
+                    machine,
+                    Some("Run lyot-server team --help on the server host."),
+                );
+            }
+            return report(&message, machine, Some(&hint));
+        }
+    };
+    let mut text = match execute(&opts) {
+        Ok(s) => s,
+        Err(e) => {
+            let hint = match &opts.command {
+                _ if e.starts_with("Schema drift detected") => Some(
+                    "Do not rerun a consuming command. Inspect a saved response with lyot schema diff SOURCE. Verify field meaning before repair.",
+                ),
+                Some(Action::Team { action }) => team::recovery(action, &e),
+                Some(Action::Run { .. }) if e.starts_with("Ambiguous saved rule") => Some(
+                    "Check lyot resolve -- PROGRAM ARGS. Use lyot run --source NAME -- PROGRAM ARGS.",
+                ),
+                Some(Action::Run { .. }) => Some(
+                    "Check upstream state before repeating a command. Use a saved input for recovery.",
+                ),
+                Some(Action::Profile { .. }) if e.contains("conflict") => Some(
+                    "Check lyot profile show SOURCE and reconcile your edits before changing --expected.",
+                ),
+                _ if e.starts_with("Missing field at row") => Some(
+                    "Inspect a saved sample with lyot --stateless --format compact before changing the selection.",
+                ),
+                _ => None,
+            };
+            return report(&e, opts.json, hint);
+        }
+    };
+    if !text.ends_with('\n')
+        && !matches!(
+            opts.command,
+            Some(Action::Raw { .. } | Action::Present { .. })
+        )
+    {
+        text.push('\n');
+    }
+    let mut out = io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(_) => report(
+            "Unable to write the complete result. Discard partial output.",
+            opts.json,
+            None,
+        ),
+    }
+}

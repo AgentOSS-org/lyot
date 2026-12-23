@@ -1,0 +1,1 @@
+{"rows":"/checks","keep":["name","result"],"rename":{"name":"job"},"transform":{"result":"upper"},"format":"table","tokenizer":"o200k_base","max_tokens":128}

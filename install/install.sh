@@ -1,0 +1,195 @@
+#!/bin/sh
+# Linux x86_64 (glibc). Requires Python 3.8+, curl and OpenSSH ssh-keygen -Y verify.
+set -eu
+umask 077
+# Public release keys maintained by AgentOSS sync-signers.sh.
+ALLOWED_SIGNERS_CONTENT='release@agentoss.org namespaces="agentoss-release" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBMrdSYLBZWaQgO4WOl00abt04bTMEe2we2Z8uOQH/rYv/XVSTiK42z2TlhLn3ZYpcekBecAFqTJuVkOJ5JvOvLU=
+release@agentoss.org namespaces="agentoss-release" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPgbvJxlLB1rXyDaTJ2s2CBWQrOzMBv7tqCkdUP9Eo9whoEuFv6HIR+iTS2xruaj7oGCwD0fZz81Mxs/HSFnjiM='
+exec python3 -IB - "$ALLOWED_SIGNERS_CONTENT" "$@" <<'PY'
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+HOST = "https://get.lyot.dev"
+ARCHIVE = "lyot-x86_64-unknown-linux-gnu.tar.gz"
+BINS = ("lyot", "lyot-server")
+RECEIPT = ".lyot-install.json"
+pins = sys.argv.pop(1)
+
+
+def require(ok, message):
+    if not ok:
+        raise SystemExit("error: " + message)
+
+
+def digest(path):
+    sha = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
+def fetch(work, name):
+    path = work / Path(name).name
+    # The staging verifier rewrites HOST only in its disposable copy.
+    curl = ["curl", "-q"]
+    if HOST == "https://staging-get.lyot.dev":
+        config = Path.home() / ".curlrc"
+        info = config.lstat()
+        require(os.environ.get("CURL_HOME") == str(config.parent) and
+                stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
+                stat.S_IMODE(info.st_mode) == 0o600, "expected private staging config")
+        curl.extend(["--config", str(config)])
+    subprocess.run([*curl, "-fsS", "--proto", "=https", "--tlsv1.2",
+                    "-o", str(path), HOST + "/" + name], check=True)
+    return path
+
+
+def verified(work, name):
+    data = fetch(work, name)
+    sig = fetch(work, name + ".sig")
+    with data.open("rb") as source:
+        subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(work / "signers"),
+                        "-I", "release@agentoss.org", "-n", "agentoss-release",
+                        "-s", str(sig)], stdin=source, stdout=subprocess.DEVNULL, check=True)
+    return data.read_text(encoding="utf-8")
+
+
+def download(work, requested):
+    (work / "signers").write_text(pins + "\n")
+    index = json.loads(verified(work, "releases.json"))
+    require(index["schema"] == 1 and index["slug"] == "lyot" and
+            index["domain"] == "lyot.dev" and index["download_host"] == "get.lyot.dev",
+            "wrong release index")
+    version = index["latest"] if requested == "latest" else requested
+    require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?", version),
+            "invalid release tag")
+    release, = [r for r in index["releases"] if r["version"] == version]
+    artifact, = [a for a in release["artifacts"] if a["name"] == ARCHIVE]
+    path = version + "/" + ARCHIVE
+    require(artifact["path"] == path, "wrong archive path")
+    sums = verified(work, version + "/SHA256SUMS")
+    expected, = re.findall(r"^([a-f0-9]{64}) [ *]" + re.escape(ARCHIVE) + "$", sums, re.M)
+    require(expected == artifact["sha256"], "signed digests disagree")
+    archive = fetch(work, path)
+    require(digest(archive) == expected and archive.stat().st_size == artifact["bytes"],
+            "archive SHA-256 or size mismatch")
+    return version, archive
+
+
+def stage_files(stage, version, archive):
+    hashes = {}
+    # Never use archive-controlled paths, ownership or modes on disk.
+    with tarfile.open(archive, "r|gz") as tar:
+        for member in tar:
+            name = member.name
+            if name.startswith("./"):
+                name = name[2:]
+            if member.isdir() and name == ".":
+                continue
+            require(member.isfile() and "/" not in name and name not in ("", ".", ".."),
+                    "unsafe archive member")
+            if name not in BINS:
+                continue
+            require(name not in hashes and member.size > 0 and member.mode & 0o111,
+                    "duplicate or invalid binary")
+            dest = stage / name
+            with tar.extractfile(member) as source, dest.open("xb") as out:
+                shutil.copyfileobj(source, out)
+            dest.chmod(0o755)
+            hashes[name] = digest(dest)
+    require(set(hashes) == set(BINS), "archive must contain lyot and lyot-server")
+    (stage / RECEIPT).write_text(json.dumps(dict(version=version, hashes=hashes)))
+
+
+def update(directory, package):
+    if package is None and not directory.exists():
+        return
+    directory.mkdir(parents=True, exist_ok=True)
+    info = directory.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and
+            not info.st_mode & 0o022, "use an owned, non-shared bin directory")
+    lock = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        names = (*BINS, RECEIPT)
+        for name in names:
+            dest = directory / name
+            require(not dest.is_symlink() and (not dest.exists() or dest.is_file()),
+                    "unsafe destination " + str(dest))
+        receipt = directory / RECEIPT
+        hashes = json.loads(receipt.read_text())["hashes"] if receipt.exists() else {}
+        for name in BINS:
+            dest = directory / name
+            require(not dest.exists() or hashes.get(name) == digest(dest),
+                    "refusing to replace or remove unmanaged or modified " + str(dest))
+        with tempfile.TemporaryDirectory(dir=directory) as tmp:
+            stage = Path(tmp)
+            if package:
+                stage_files(stage, *package)
+            changed = []
+            try:
+                for name in names:
+                    dest = directory / name
+                    if dest.exists():
+                        os.link(dest, stage / ("old-" + name))
+                    if package:
+                        os.replace(stage / name, dest)
+                    else:
+                        dest.unlink(missing_ok=True)
+                    changed.append(name)
+            except BaseException:
+                for name in reversed(changed):
+                    backup = stage / ("old-" + name)
+                    if backup.exists():
+                        os.replace(backup, directory / name)
+                    else:
+                        (directory / name).unlink(missing_ok=True)
+                raise
+    finally:
+        os.close(lock)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="install.sh", allow_abbrev=False,
+                                     description="Install signed Lyot binaries for Linux x86_64 GNU")
+    parser.add_argument("--bin-dir", type=Path, default=Path.home() / ".local/bin")
+    parser.add_argument("--version", default="latest", help="latest or a listed vX.Y.Z tag")
+    parser.add_argument("--no-run-demo", action="store_true", help="omit demo hint")
+    parser.add_argument("--uninstall", action="store_true", help="remove only unchanged managed binaries")
+    args = parser.parse_args()
+    if args.uninstall:
+        update(args.bin_dir, None)
+        print("Lyot uninstalled. Local data preserved.")
+        return
+    require(platform.system() == "Linux" and platform.machine() == "x86_64" and
+            os.confstr("CS_GNU_LIBC_VERSION"), "requires Linux x86_64 with glibc")
+    requested = args.version
+    if requested != "latest" and not requested.startswith("v"):
+        requested = "v" + requested
+    with tempfile.TemporaryDirectory() as tmp:
+        package = download(Path(tmp), requested)
+        update(args.bin_dir, package)
+    print("Installed verified Lyot", package[0], "in", args.bin_dir)
+    if not args.no_run_demo:
+        print("Try:", args.bin_dir / "lyot", "demo")
+
+
+try:
+    main()
+except (OSError, ValueError, TypeError, KeyError, tarfile.TarError,
+        subprocess.CalledProcessError) as error:
+    sys.exit("error: " + str(error))
+PY

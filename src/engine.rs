@@ -1,0 +1,376 @@
+//! Stateless transforms shared by the command wrapper, replay and local UI.
+//! Parse and check the entire request before returning any part of the view.
+mod chat;
+pub mod contract;
+mod document;
+mod profile;
+mod rows;
+mod schema;
+
+use document::Node;
+pub use profile::unsafe_char;
+pub use profile::{Profile, validate};
+use rows::Records;
+use schema::Schema;
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, fmt::Write, io};
+use tiktoken_rs::{CoreBPE, cl100k_base_singleton, o200k_base_singleton};
+
+/// The caller should enforce this limit before buffering a stream.
+pub const INPUT_LIMIT: usize = 2 * 1024 * 1024;
+const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+const OVERSIZE: &str = "Rendered view exceeds 4 MiB. Choose fewer fields or a smaller input page.";
+
+/// Exact token counts refer to input and text as UTF-8, with no tool envelope.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Output {
+    pub text: String,
+    pub format: String,
+    pub input_tokens: usize,
+    pub output_tokens: usize,
+    pub fields: Vec<String>,
+    pub omitted: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+// Cached views may contain the original payload and field names. Keep them
+// out of diagnostics even if a caller logs an entire result by mistake.
+impl std::fmt::Debug for Output {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Output")
+            .field("input_tokens", &self.input_tokens)
+            .field("output_tokens", &self.output_tokens)
+            .field("field_count", &self.fields.len())
+            .field("omitted_count", &self.omitted.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Retrieve one exact JSON Pointer from a validated response. A missing
+/// field is distinct from a field whose value is JSON null.
+pub fn extract(input: &str, pointer: &str) -> Result<String, String> {
+    if input.len() > INPUT_LIMIT {
+        return Err("Input exceeds 2 MiB. Select a smaller page.".into());
+    }
+    profile::check_pointer(pointer)?;
+    let doc = Node::parse(input)?;
+    let item = doc.at(pointer).ok_or(
+        "Field not found. Check the JSON Pointer and use numeric indexes instead of wildcards.",
+    )?;
+    encode(item)
+}
+
+/// Render the configured view, returning no text if it cannot fit the budget.
+pub fn render(input: &str, profile: &Profile) -> Result<Output, String> {
+    guarded(input, profile, None)
+}
+
+pub fn guarded(
+    input: &str,
+    profile: &Profile,
+    baseline: Option<&contract::Shape>,
+) -> Result<Output, String> {
+    let request = Request::parse(input, profile)?;
+    verify_shape(&request, baseline)?;
+    request.render_for(profile, baseline.is_some())
+}
+
+fn verify_shape(request: &Request<'_>, baseline: Option<&contract::Shape>) -> Result<(), String> {
+    if let Some(known) = baseline {
+        let shape = contract::Shape::of(&request.doc)?;
+        let n = known.diff(&shape).count;
+        if n != 0 {
+            return Err(format!(
+                "Schema drift detected ({n} changes). Output withheld. Use lyot schema diff SOURCE with an independently saved input."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Host display only. The host must already permit the entire original.
+/// Errors (including a budget, shape or signal check) never fall back to raw.
+pub fn present(
+    input: &str,
+    profile: &Profile,
+    baseline: Option<&contract::Shape>,
+    introduce: bool,
+) -> Result<(Output, bool), String> {
+    const NOTICE: &str = "\n[Lyot may hide fields. Use `lyot more` to inspect or tune.]";
+    let request = Request::parse(input, profile)?;
+    verify_shape(&request, baseline)?;
+    let mut view = request.render_for(profile, true)?;
+    let needs_hint = introduce
+        && (!view.omitted.is_empty()
+            || !profile.transform.is_empty()
+            || !profile.rename.is_empty()
+            || view.format == "chat");
+    if needs_hint && view.output_tokens < view.input_tokens {
+        let candidate = format!("{}{NOTICE}", view.text);
+        let cost = request.measure(&candidate)?;
+        if cost < view.input_tokens && profile.max_tokens.is_none_or(|limit| cost <= limit) {
+            view.text = candidate;
+            view.output_tokens = cost;
+            return Ok((view, true));
+        }
+    }
+    // Prefer a complete first result if we cannot explain the omission yet.
+    // A configured budget can still require the shorter, unannotated view.
+    if (needs_hint || view.output_tokens >= view.input_tokens)
+        && profile
+            .max_tokens
+            .is_none_or(|limit| view.input_tokens <= limit)
+    {
+        view.text = input.into();
+        view.format = "original".into();
+        view.output_tokens = view.input_tokens;
+        view.notes.clear();
+        view.omitted.clear();
+    }
+    Ok((view, false))
+}
+
+/// Refuse to infer a row contract from an empty result set.
+pub fn learn_shape(input: &str, p: &Profile) -> Result<contract::Shape, String> {
+    if input.len() > INPUT_LIMIT {
+        return Err("Input exceeds 2 MiB.".into());
+    }
+    let doc = Node::parse(input)?;
+    if matches!(doc.at(&p.rows),Some(Node::Array(rows)) if rows.is_empty()) {
+        return Err("Cannot learn from empty rows. Use a trusted sample with records.".into());
+    }
+    contract::Shape::of(&doc)
+}
+
+/// Preview the same omission checks without requiring the proposed shape
+/// to match the currently pinned baseline.
+pub fn preview_guarded(input: &str, p: &Profile) -> Result<Output, String> {
+    Request::parse(input, p)?.render_for(p, true)
+}
+
+/// Measure valid representations of the same selection. Strict field rules and
+/// token limits stay in effect. Never retry a failed projection with broader rules.
+pub fn benchmark(input: &str, profile: &Profile) -> Result<Vec<Output>, String> {
+    let request = Request::parse(input, profile)?;
+    let mut views = vec![request.render_for(profile, false)?];
+    if profile.format == "chat" && !profile.keep.is_empty() {
+        return Ok(views);
+    }
+    for name in ["compact", "table", "lines", "chat"] {
+        if views.iter().any(|item| item.format == name) || (name == "chat" && profile.projected()) {
+            continue;
+        }
+        let candidate = Profile {
+            format: name.into(),
+            ..profile.clone()
+        };
+        if let Ok(result) = request.render_for(&candidate, false) {
+            views.push(result);
+        }
+    }
+    Ok(views)
+}
+
+// count_ordinary unwraps regex failures on adversarial runs of whitespace.
+// The fallible encoder with no special markers gives the same tokenization.
+fn count(tokenizer: &CoreBPE, text: &str) -> Result<usize, String> {
+    tokenizer
+        .encode(text, &HashSet::new())
+        .map(|(ids, _)| ids.len())
+        .map_err(|_| "Tokenizer limit reached. Shorten long runs of whitespace or text.".into())
+}
+
+struct Request<'a> {
+    input: &'a str,
+    doc: Node<'a>,
+    tokenizer: &'static CoreBPE,
+    input_tokens: usize,
+}
+
+impl<'a> Request<'a> {
+    fn parse(input: &'a str, p: &Profile) -> Result<Self, String> {
+        validate(p)?;
+        if input.len() > INPUT_LIMIT {
+            return Err("Input exceeds 2 MiB. Select a smaller page.".into());
+        }
+        let doc = Node::parse(input)?;
+        let tokenizer = if p.tokenizer == "cl100k_base" {
+            cl100k_base_singleton()
+        } else {
+            o200k_base_singleton()
+        };
+        Ok(Self {
+            doc,
+            tokenizer,
+            input,
+            input_tokens: count(tokenizer, input)?,
+        })
+    }
+
+    fn measure(&self, text: &str) -> Result<usize, String> {
+        bound(text)?;
+        if text == self.input {
+            Ok(self.input_tokens)
+        } else {
+            count(self.tokenizer, text)
+        }
+    }
+
+    fn render_for(&self, p: &Profile, guarded: bool) -> Result<Output, String> {
+        let mut notes = Vec::new();
+        let mut format = p.format.as_str();
+        let mut chat = None;
+        if format == "auto" && !p.projected() && self.doc.field("conversations").is_some() {
+            match chat::render(&self.doc, p) {
+                Ok(view) => {
+                    format = "chat";
+                    chat = Some(view);
+                }
+                Err(_) => {
+                    notes.push("Inbox shape changed or is unfamiliar. Kept all fields.".into())
+                }
+            }
+        }
+        let projected = if format != "chat" && p.projected() {
+            Some(Records::collect(&self.doc, p)?)
+        } else {
+            None
+        };
+        let mut text = match format {
+            "chat" => match chat {
+                Some(view) => view,
+                None => chat::render(&self.doc, p)?,
+            },
+            "lines" => match &projected {
+                Some(r) => r.lines()?,
+                None => Records::collect(&self.doc, p)?.lines()?,
+            },
+            "table" => match &projected {
+                Some(r) => r.table()?,
+                None => match Records::envelope(&self.doc, p) {
+                    Some(view) => view,
+                    None => Records::collect(&self.doc, p)?.table()?,
+                },
+            },
+            _ => match &projected {
+                Some(r) => r.compact()?,
+                None => encode(&self.doc)?,
+            },
+        };
+        let mut output_tokens = self.measure(&text)?;
+        if format == "auto" {
+            format = "compact";
+            let table = match &projected {
+                Some(rows) => rows.table().ok(),
+                None if matches!(&self.doc,Node::Array(list) if list.len()>=2) => {
+                    Records::collect(&self.doc, p).and_then(|r| r.table()).ok()
+                }
+                None => Records::envelope(&self.doc, p),
+            };
+            if let Some(candidate) = table
+                && let Ok(table_tokens) = self.measure(&candidate)
+            {
+                notes.push(format!(
+                    "Compact used {output_tokens} tokens and table used {table_tokens}."
+                ));
+                if table_tokens < output_tokens {
+                    text = candidate;
+                    output_tokens = table_tokens;
+                    format = "table";
+                }
+            }
+        }
+        if let Some(limit) = p.max_tokens
+            && output_tokens > limit
+        {
+            return Err(format!(
+                "Token budget exceeded. The view needs {output_tokens} tokens and the limit is {limit}. Raise the limit or select fewer fields."
+            ));
+        }
+        let schema = Schema::inspect(&self.doc, p, format == "chat");
+        if guarded && (schema.hidden_signal || schema.limited) {
+            return Err("Guarded view could hide warnings, errors or pagination. Review --retain and the selection.".into());
+        }
+        if format == "chat" {
+            notes.push("Chat keeps thread boundaries, senders, bodies and the remaining count. Unselected message metadata is hidden.".into());
+        }
+        if !p.transform.is_empty() {
+            notes.push(
+                "The view includes transformed values. Use the original input for exact values."
+                    .into(),
+            );
+        }
+        if !schema.omitted.is_empty() && format != "chat" {
+            notes.push("The selection omits source fields. Check pagination and warnings before using this view.".into());
+        }
+        if schema.limited {
+            notes.push("Field inventory reached its safety limit and is incomplete. The view itself was not truncated.".into());
+        }
+        Ok(Output {
+            text,
+            format: format.into(),
+            input_tokens: self.input_tokens,
+            output_tokens,
+            fields: schema.fields.into_iter().collect(),
+            omitted: schema.omitted.into_iter().collect(),
+            notes,
+        })
+    }
+}
+
+fn bound(text: &str) -> Result<(), String> {
+    if text.len() > OUTPUT_LIMIT {
+        Err(OVERSIZE.into())
+    } else {
+        Ok(())
+    }
+}
+
+// A repeated rename can expand a small document by orders of magnitude.
+// Refuse excess before allocating space for the entire expansion.
+#[derive(Default)]
+struct Buffer(Vec<u8>);
+impl io::Write for Buffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.0.len() + bytes.len() > OUTPUT_LIMIT {
+            return Err(io::Error::other(OVERSIZE));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode<T: Serialize>(value: &T) -> Result<String, String> {
+    let mut buf = Buffer::default();
+    serde_json::to_writer(&mut buf, value).map_err(|_| OVERSIZE)?;
+    let encoded = String::from_utf8(buf.0).map_err(|_| "Unable to encode the view as UTF-8.")?;
+    let text = if encoded.chars().any(profile::unsafe_char) {
+        escape_controls(&encoded)
+    } else {
+        encoded
+    };
+    bound(&text)?;
+    Ok(text)
+}
+
+fn escape_controls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ if profile::unsafe_char(c) => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

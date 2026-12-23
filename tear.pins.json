@@ -1,0 +1,25 @@
+{
+  "test": "wal",
+  "invariant": "OneAppendPerBase",
+  "pins": [
+    {
+      "test": "wal",
+      "seed": "12905205531164239171",
+      "ending": "stopDead",
+      "concurrency": 3,
+      "rounds": [
+        ["title", "title"]
+      ]
+    },
+    {
+      "test": "wal",
+      "seed": "12175778455508114330",
+      "ending": "healAndDrain",
+      "concurrency": 3,
+      "rounds": [
+        ["duration"],
+        ["title", "title", "status"]
+      ]
+    }
+  ]
+}

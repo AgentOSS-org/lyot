@@ -1,0 +1,216 @@
+use crate::{
+    args::{Action, Cli, Edit},
+    engine::{self, Profile},
+    store::{Named, Store},
+};
+use rustix::fs::{self, Mode, OFlags, ResolveFlags};
+use std::{fs::File, io::Read, path::Path};
+
+fn read_profile(path: &Path) -> Result<Profile, String> {
+    let invalid = "Use a regular, readable profile file without symlinks.";
+    let fd = fs::openat2(
+        fs::CWD,
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    )
+    .map_err(|_| invalid)?;
+    let file = File::from(fd);
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(invalid.into());
+    }
+    let mut data = String::new();
+    file.take(65537)
+        .read_to_string(&mut data)
+        .map_err(|_| "Profile must be readable UTF-8.")?;
+    if data.len() > 65536 || !data.trim_start().starts_with('{') {
+        return Err("Expected a JSON profile object up to 64 KiB.".into());
+    }
+    let profile: Profile = serde_json::from_str(&data).map_err(|e| {
+        format!(
+            "Invalid profile at line {}, column {}. Check the fields and types.",
+            e.line(),
+            e.column()
+        )
+    })?;
+    engine::validate(&profile)?;
+    Ok(profile)
+}
+fn set_format(p: &mut Profile, format: &str) {
+    if p.format == "chat" && format != "chat" {
+        // Optional chat metadata are message-level selectors, not root keys.
+        p.keep.clear();
+    }
+    p.format = format.to_owned();
+}
+pub fn apply(opts: &Cli, mut p: Profile) -> Result<Profile, String> {
+    if let Some(path) = &opts.rules {
+        p = read_profile(path)?;
+    }
+    if let Some(f) = &opts.format {
+        set_format(&mut p, f);
+    }
+    if let Some(t) = &opts.tokenizer {
+        p.tokenizer.clone_from(t);
+    }
+    if let Some(n) = opts.max_tokens {
+        p.max_tokens = Some(n);
+    }
+    if let Some(keys) = &opts.keep {
+        p.keep.clone_from(keys);
+        p.remove.clear();
+    }
+    if let Some(keys) = &opts.exclude {
+        p.remove.clone_from(keys);
+    }
+    if let Some(keys) = &opts.retain {
+        p.retain.clone_from(keys);
+    }
+    if let Some(rows) = &opts.rows {
+        p.rows.clone_from(rows);
+    }
+    engine::validate(&p)?;
+    Ok(p)
+}
+pub fn current(db: Option<&Store>, source: &str) -> Result<Profile, String> {
+    Ok(db
+        .map(|d| d.profile(source))
+        .transpose()?
+        .flatten()
+        .map(|n| n.profile)
+        .unwrap_or_default())
+}
+pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
+    let note = |a: &crate::args::Attribution| {
+        crate::store::agent_note(
+            crate::agent_label(a.agent.as_deref())?.as_deref(),
+            a.reason.as_deref(),
+        )
+    };
+    let (name, attribution) = match action {
+        Action::Undo {
+            source,
+            attribution,
+        }
+        | Action::Profile {
+            action: Edit::Undo {
+                source,
+                attribution,
+            },
+        } => return db.undo_with(source, note(attribution)?),
+        Action::Reset {
+            source,
+            attribution,
+        }
+        | Action::Profile {
+            action: Edit::Reset {
+                source,
+                attribution,
+            },
+        } => return db.save_with(source, &Profile::default(), None, note(attribution)?),
+        Action::Profile {
+            action:
+                Edit::Import {
+                    source,
+                    file,
+                    attribution,
+                    expected,
+                },
+        } => return db.save_with(source, &read_profile(file)?, *expected, note(attribution)?),
+        Action::Profile {
+            action: Edit::Update(u),
+        } => (&u.source, &u.attribution),
+        Action::Format {
+            source,
+            attribution,
+            ..
+        }
+        | Action::Add {
+            source,
+            attribution,
+            ..
+        }
+        | Action::Remove {
+            source,
+            attribution,
+            ..
+        }
+        | Action::Rename {
+            source,
+            attribution,
+            ..
+        }
+        | Action::Transform {
+            source,
+            attribution,
+            ..
+        } => (source, attribution),
+        _ => return Err("Choose a profile edit.".into()),
+    };
+    let existing = db.profile(name)?;
+    let mut expected = existing.as_ref().map_or(0, |n| n.version);
+    let mut p = existing.map(|n| n.profile).unwrap_or_default();
+    match action {
+        Action::Profile {
+            action: Edit::Update(u),
+        } => {
+            if let Some(v) = u.expected {
+                expected = v;
+            }
+            p = apply(opts, p)?;
+        }
+        Action::Format { view, .. } => set_format(&mut p, view),
+        Action::Add { field, .. } => {
+            if p == Profile::default()
+                && db
+                    .list(None, Some(name), 1)?
+                    .first()
+                    .is_some_and(|e| e.format == "chat")
+            {
+                p.format = "chat".into();
+            }
+            if p.format == "chat" && p.keep.is_empty() {
+                p.keep = vec!["from".into(), "body".into()];
+            }
+            let was_removed = p.remove.contains(field);
+            p.remove.retain(|k| k != field);
+            if !p.keep.contains(field) && (!was_removed || !p.keep.is_empty()) {
+                if p.keep.is_empty() {
+                    return Err("This profile includes all other fields. Use profile update with --keep to switch modes.".into());
+                }
+                p.keep.push(field.clone());
+            }
+        }
+        Action::Remove { field, .. } => {
+            if p.format == "chat" && (p.keep.is_empty() || field == "from" || field == "body") {
+                return Err("Chat always includes from and body. Use a custom projection to select different fields.".into());
+            }
+            if !p.keep.is_empty() {
+                if !p.keep.contains(field) {
+                    return Err("The field is already excluded.".into());
+                }
+                if p.keep.len() == 1 {
+                    return Err(
+                        "Cannot remove the last kept field. Select another using profile update."
+                            .into(),
+                    );
+                }
+                p.keep.retain(|k| k != field);
+            } else if !p.remove.contains(field) {
+                p.remove.push(field.clone());
+            }
+            p.rename.remove(field);
+            p.transform.remove(field);
+        }
+        Action::Rename { field, to, .. } => {
+            p.rename.insert(field.clone(), to.clone());
+        }
+        Action::Transform { field, op, .. } => {
+            p.transform.insert(field.clone(), op.clone());
+        }
+        _ => return Err("Choose a profile edit.".into()),
+    }
+    engine::validate(&p)?;
+    db.save_with(name, &p, Some(expected), note(attribution)?)
+}

@@ -1,0 +1,10 @@
+/target/
+/web/dist/
+/web/node_modules/
+/web/test-results/
+/web/playwright-report/
+*.sqlite*
+*.db*
+.env
+__pycache__/
+/.tear-failures/

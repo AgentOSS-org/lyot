@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JSON views and usage counters · Lyot</title><meta name="description" content="Compare compact JSON, tables and chat. Save rules and inspect local token totals.">
+<meta property="og:site_name" content="Lyot"><meta property="og:type" content="website"><meta property="og:url" content="https://lyot.dev/features">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:description" content="Compare compact JSON, tables and chat. Save rules and inspect local token totals."><meta property="og:image:alt" content="Lyot filters a synthetic build report from 8,826 to 30 tokens, keeping job names and errors."><meta property="og:title" content="JSON views and usage counters · Lyot"><meta property="og:image" content="https://lyot.dev/brand/og-card.png"><meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://lyot.dev/features"><link rel="icon" href="/brand/mark.svg">
+<link rel="stylesheet" href="/assets/site-6723d32890.css"><script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "name": "JSON views and usage counters", "description": "Compare compact JSON, tables and chat. Save rules and inspect local token totals.", "url": "https://lyot.dev/features"}</script><script defer src="/assets/demo-99eba6484d.js"></script>
+</head><body><a class="skip" href="#main">Skip to content</a><header><a href="/" class="brand"><picture><source media="(prefers-color-scheme:dark)" srcset="/brand/logo.reverse.svg"><img src="/brand/logo.svg" width="108" height="36" alt="Lyot"></picture></a>
+<nav aria-label="Main"><a href="/features" aria-current="page">Features</a><a href="/agents">Agents</a><a href="/teams">Teams</a><a href="/docs">Docs</a><a href="/security">Security</a></nav>
+<a class="guide" href="/#compare">Try the filter <span aria-hidden="true">→</span></a></header>
+<main id="main"><div class="reader"><details class="toc" open><summary>On this page</summary><nav aria-label="On this page"><a href="#choose-a-format">Choose a format</a><a href="#match-the-right-source">Match the right source</a><a href="#change-a-rule">Change a rule</a><a href="#usage">Measure repeated calls</a></nav></details><article>
+<h1>Choose what your agent reads.</h1>
+<p>Pipe a command’s JSON output through Lyot. You can keep every field, pick a few, or format a list as a table. A saved filter is called a profile. <a href="/#compare">Inspect the full build report</a>.</p>
+<h2 id="choose-a-format">Choose a format</h2>
+<p>Compact JSON preserves all fields by default. The build report drops from 8,826 to 5,862 tokens. Selecting the job and error from each failure costs 30 tokens as a table. Step logs and artifact details stay out of the agent’s view.</p>
+<pre>lyot <span class="word">--stateless</span> <span class="word">--stats</span> <span class="word">--format</span> compact &lt; <span class="word">examples/build-report.json</span>
+lyot <span class="word">--stateless</span> <span class="word">--stats</span> <span class="word">--rows</span> /failures <span class="word">--format</span> table <span class="word">--keep</span> job,error &lt; <span class="word">examples/build-report.json</span></pre>
+<h2 id="match-the-right-source">Match the right source</h2><p>A build list and a build detail response may come from the same program. Give each shape a separate source name. Use resolve to check the match without running the command.</p>
+<pre>lyot resolve <span class="word">--</span> gh pr list <span class="word">--json</span> title,state
+lyot run <span class="word">--source</span> ci.release <span class="word">--</span> cat <span class="word">examples/build-report.json</span></pre>
+<h2 id="change-a-rule">Change a rule</h2><p>Agents can select fields, rename keys, transform values and compare token counts. If a required field disappears, filtering stops. Check the original data before changing a rule or undoing the last edit.</p><p><a href="/agents">Add a field to a saved rule →</a></p>
+<h2 id="usage">Measure repeated calls</h2><p>Local counters record successful stateful calls and token totals by source from the upgrade onward. Use <code>--stateless</code> to skip counting. Savings equal input minus output. A negative value means the view used more tokens. Actual billing depends on the model and surrounding protocol.</p>
+<pre>lyot usage <span class="word">--sort</span> saved <span class="word">--limit</span> 25 <span class="word">--offset</span> 0
+lyot usage <span class="word">--query</span> release <span class="word">--sort</span> calls</pre>
+<p>Run the <a href="/agents#practice">two saved release views</a> in a fresh workspace. Each starts at 8,826 tokens. The first view uses 30. Adding the run ID brings the second to 41.</p>
+<pre class="result">2 calls · 17652 original → 71 filtered · 17581 saved</pre>
+<p>“Filtered” measures the output even when nothing leaves your computer. Searching for a source narrows the rows. The totals still include all sources.</p>
+<p><a href="/teams">See why a team might keep the run ID →</a></p>
+</article></div></main>
+<footer>
+<nav aria-label="Footer"><a href="/#compare">Try the filter</a><a href="https://get.lyot.dev/">Sample files</a><a href="/docs">Guide</a><a href="/privacy">Privacy</a></nav>
+<div class="ownership"><div class="credit"><a href="/"><picture><source media="(prefers-color-scheme:dark)" srcset="/brand/logo.reverse.svg"><img src="/brand/logo.svg" width="108" height="36" alt="Lyot"></picture></a><span>Apache 2.0 + CLA</span></div>
+<a class="powered" href="https://agentoss.org/" rel="noreferrer">Powered by <span><img src="/brand/agentoss.svg" width="22" height="22" alt="">AgentOSS</span></a></div>
+</footer>
+</body></html>

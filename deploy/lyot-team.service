@@ -1,0 +1,27 @@
+[Unit]
+Description=Lyot private team review service
+After=local-fs.target
+
+[Service]
+Type=exec
+User=lyot
+Group=lyot
+StateDirectory=lyot
+StateDirectoryMode=0700
+UMask=0077
+Environment=LYOT_HOME=/var/lib/lyot/data
+Environment=LYOT_PROJECT=builds
+ExecStart=/usr/local/bin/lyot-server team serve --port 17731
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

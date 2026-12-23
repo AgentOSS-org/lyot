@@ -1,0 +1,21 @@
+{
+  "project": "Lyot",
+  "site": "https://lyot.dev",
+  "mark": "A mint L curls around one circle of light. The angled exit cut repeats in the lettering.",
+  "mark_copies": [
+    "site/brand/mark.svg",
+    "web/public/mark.svg",
+    "team-web/mark.svg"
+  ],
+  "lettering": "Original outlined lettering. A 9 px gap follows the 36 px mark.",
+  "reverse": "Original geometry with a mint inset keyline and cream lettering.",
+  "sha256": {
+    "sources/original/mark.svg": "fe178003ff27bb1e355e7be0839b03487bf533fd1ec9e45f9543ab635857d04d",
+    "sources/original/lettering.svg": "c815b26c8ac0346e796600736c1685c94c1cbbb56eb61705eccc3e8528c85e4e",
+    "fonts/instrument.woff2": "2ee17598a98d8a59e4df8152d015bec9ab8e4d5672cc0ab42bef806b568e3971",
+    "mark.svg": "fe178003ff27bb1e355e7be0839b03487bf533fd1ec9e45f9543ab635857d04d",
+    "mark.reverse.svg": "4e7b2fcc0eb22c3b06dbe11a78f269b856d53671b27c634cf9b9b0e63abaa37b",
+    "logo.svg": "d16f6fd5b208e8599d09c7554fee2f5dc356d5bad731cc5647865d41865af1ae",
+    "logo.reverse.svg": "a09a9ee6d5bced8ee0d6ad7171504e46500e1deb20330341d44b4aedb9ab48fd"
+  }
+}

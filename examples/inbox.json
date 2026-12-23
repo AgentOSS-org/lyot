@@ -1,0 +1,27 @@
+{
+  "conversations": [
+    {
+      "in": "@build",
+      "messages": [
+        {
+          "age_s": 0,
+          "body": "The build passed on Linux.",
+          "from": "@build",
+          "id": 1,
+          "tokens": 6
+        },
+        {
+          "age_s": 1,
+          "body": "Check the docs before merging.",
+          "from": "@build",
+          "id": 2,
+          "tokens": 6
+        }
+      ]
+    }
+  ],
+  "left": {
+    "messages": 1,
+    "tokens": 10
+  }
+}

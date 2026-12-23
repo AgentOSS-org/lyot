@@ -1,0 +1,15 @@
+[package]
+name = "lyot-sim"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "Exercise optimistic profile updates on separate SQLite connections"
+
+[lints]
+workspace = true
+
+[dependencies]
+lyot = { path = "../.." }
+serde = { version = "1", features = ["derive"] }
+tear-host = { git = "https://github.com/anomalyco/tear", rev = "5826b5cf4a0fd8bbbca91c3977c6ddde7ec1e434" }

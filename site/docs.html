@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Try Lyot with a sample build report · Lyot</title><meta name="description" content="Try the filter in your browser, download the example JSON and learn how to use Lyot from the command line.">
+<meta property="og:site_name" content="Lyot"><meta property="og:type" content="website"><meta property="og:url" content="https://lyot.dev/docs">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:description" content="Try the filter in your browser, download the example JSON and learn how to use Lyot from the command line."><meta property="og:image:alt" content="Lyot filters a synthetic build report from 8,826 to 30 tokens, keeping job names and errors."><meta property="og:title" content="Try Lyot with a sample build report · Lyot"><meta property="og:image" content="https://lyot.dev/brand/og-card.png"><meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://lyot.dev/docs"><link rel="icon" href="/brand/mark.svg">
+<link rel="stylesheet" href="/assets/site-6723d32890.css"><script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "name": "Try Lyot with a sample build report", "description": "Try the filter in your browser, download the example JSON and learn how to use Lyot from the command line.", "url": "https://lyot.dev/docs"}</script><script defer src="/assets/demo-99eba6484d.js"></script>
+</head><body><a class="skip" href="#main">Skip to content</a><header><a href="/" class="brand"><picture><source media="(prefers-color-scheme:dark)" srcset="/brand/logo.reverse.svg"><img src="/brand/logo.svg" width="108" height="36" alt="Lyot"></picture></a>
+<nav aria-label="Main"><a href="/features">Features</a><a href="/agents">Agents</a><a href="/teams">Teams</a><a href="/docs" aria-current="page">Docs</a><a href="/security">Security</a></nav>
+<a class="guide" href="/#compare">Try the filter <span aria-hidden="true">→</span></a></header>
+<main id="main"><div class="reader"><details class="toc" open><summary>On this page</summary><nav aria-label="On this page"><a href="#build">Use the command line</a><a href="#build-from-source">Build from source</a><a href="#check-the-output">Check the output</a><a href="#report">Filter the full release report</a><a href="#choose-the-right-view">Choose the right view</a><a href="#compare-token-counts">Compare token counts</a><a href="#save-a-view-for-build-checks">Save a view for build checks</a><a href="#inspect-a-missing-field">Inspect a missing field</a><a href="#agents">Give an agent control of its view</a><a href="#team">Try a team review</a><a href="#reporting">Report usage to your team</a></nav></details><article><h1>Try Lyot in your browser.</h1>
+<p>Open the <a href="/#compare">sample build report</a> and select <strong>Add run IDs</strong>. You’ll see that the failed deployment was run 7843. The extra column takes the filtered response from 30 to 41 tokens.</p>
+<p><a href="https://get.lyot.dev/">Download the example files</a> to compare the full report with the two filtered results. You can open all three in a text editor.</p>
+<h2 id="build">Use the command line</h2>
+<p>The Linux installer isn’t public yet. If you already have Lyot, run <code>lyot demo</code> to try a sample inbox offline. The rest of this guide assumes you have the command line tool or a source checkout.</p>
+<p>For instructions your agent can read, open <a href="/llms.txt">llms.txt</a>.</p>
+<h2 id="build-from-source">Build from source</h2>
+<p>If you have a trusted source checkout, start in its root on Linux x86-64 with Rust 1.100.1 and a C compiler. The first build downloads dependencies. Keep this shell open for the examples.</p>
+<pre>cargo build <span class="word">--release</span> <span class="word">--locked</span>
+export PATH="$PWD/target/release:$PATH"
+lyot demo</pre>
+<details class="build"><summary>Build only the local CLI</summary><p>For filtering without a dashboard or team host, build the client alone.</p>
+<pre>cargo build <span class="word">--release</span> <span class="word">--locked</span> <span class="word">--bin</span> lyot
+export PATH="$PWD/target/release:$PATH"
+lyot demo</pre></details>
+<h2 id="check-the-output">Check the output</h2>
+<p>This small smoke test reads a synthetic inbox and leaves your history untouched.</p>
+<pre class="result">@build: The build passed on Linux.
+@build: Check the docs before merging.
+[1 more message]</pre>
+<p>For a read-only view of local usage, run <code>lyot-server ui</code> and open the private link on this machine. Press Ctrl+C to stop it.</p>
+<h2 id="report">Filter the full release report</h2>
+<p>Save the sample as <code>examples/build-report.json</code> or use the copy in your checkout. Extract the three failures, then add the run IDs. Look for 8,826 input tokens, 30 in the first table and 41 in the second.</p>
+<pre>lyot <span class="word">--stateless</span> <span class="word">--stats</span> <span class="word">--rows</span> /failures <span class="word">--format</span> table <span class="word">--keep</span> job,error &lt; <span class="word">examples/build-report.json</span>
+lyot <span class="word">--stateless</span> <span class="word">--stats</span> <span class="word">--rows</span> /failures <span class="word">--format</span> table <span class="word">--keep</span> job,error,run &lt; <span class="word">examples/build-report.json</span></pre>
+<h2 id="choose-the-right-view">Choose the right view</h2>
+<p>Try <code>lyot resolve -- gh pr list --json title,state</code>. It shows the matching rule without running anything. Give each JSON shape its own name. For example, use <code>lyot run --source ci.release -- cat examples/build-report.json</code> and edit the <code>ci.release</code> profile. Agents can share this name across machines.</p>
+<h2 id="compare-token-counts">Compare token counts</h2>
+<p>Pipe JSON into Lyot before sending the output to a model. Use <code>--stateless</code> to skip storage.</p>
+<pre>lyot <span class="word">--stateless</span> &lt; examples/inbox.json
+lyot <span class="word">--stateless</span> benchmark &lt; examples/inbox.json</pre>
+<p>With <code>o200k_base</code>, look for 137 input tokens, 77 in compact JSON and 23 in chat. Chat omits IDs, ages and token metadata. Counts exclude the final output newline and any enclosing tool protocol.</p>
+<details><summary>Compare with a second tokenizer</summary>
+<pre>lyot <span class="word">--stateless</span> <span class="word">--tokenizer</span> cl100k_base benchmark &lt; examples/inbox.json</pre></details>
+<p><a href="/agents#replay">Save and edit a release profile</a></p>
+<h2 id="save-a-view-for-build-checks">Save a view for build checks</h2><p>Use a separate workspace for practice. Keep the check name and result in a table. Raw response storage is off by default.</p>
+<pre>export <span class="word">LYOT_WORKSPACE="practice-$(date</span> +%s)"
+lyot profile update checks <span class="word">--rows</span> /checks <span class="word">--include</span> name,result <span class="word">--format</span> table
+lyot checks &lt; examples/checks.json</pre>
+<h2 id="inspect-a-missing-field">Inspect a missing field</h2><p>If a selected column disappears, the filter stops before emitting output. Inspect the saved file with all fields, then correct or undo the rule.</p>
+<pre>lyot <span class="word">--stateless</span> <span class="word">--format</span> compact &lt; examples/checks.json
+lyot undo checks</pre>
+<h2 id="agents">Give an agent control of its view</h2>
+<p>If you have <a href="/docs#build">Lyot installed</a>, check that your shell agent can find <code>lyot</code> on its PATH. For automatic views, see <code>docs/agent.md</code> in the source or client bundle. The optional OpenCode hook filters only the commands you select. A brief hint points to <code>lyot more</code> when fields are hidden. For manual use, load the short skill once with the command below.</p>
+<pre>lyot skill</pre>
+<p>Give the agent shell access and let it pipe JSON through Lyot before reading the result. It can use <code>benchmark</code> to compare views, set a token budget and change the rule when its task changes. No service is needed for solo use. Try this in a disposable workspace.</p>
+<pre>export <span class="word">LYOT_WORKSPACE="agent-$(date</span> +%s)"
+lyot profile update ci.checks <span class="word">--rows</span> /checks <span class="word">--keep</span> name,result <span class="word">--format</span> table <span class="word">--agent</span> triage <span class="word">--reason</span> "Scan check results"
+lyot ci.checks &lt; examples/checks.json
+lyot add ci.checks run <span class="word">--agent</span> triage <span class="word">--reason</span> "Open the failed job"
+lyot ci.checks &lt; examples/checks.json</pre>
+<p>Look for run <strong>7843</strong> beside the failed lint check. The agent records why it changed the rule. Inspect the before and after values with <code>lyot profile changes ci.checks</code>. To reverse the edit, use <code>lyot undo ci.checks --agent triage --reason "Resume scans"</code>. Raw input storage is opt-in.</p>
+<details><summary>Propose an edit to an existing team</summary>
+<p>Use a configured writer account in the intended project workspace. Check <code>lyot team state</code> and sync the approved profile before editing. This example assumes <code>ci.checks</code> already keeps name and result. Only submit a proposal with permission.</p>
+<pre>lyot team sync ci.checks &amp;&amp;
+lyot add ci.checks run <span class="word">--agent</span> triage <span class="word">--reason</span> "Open the failed job" &amp;&amp;
+lyot team propose ci.checks <span class="word">--agent</span> triage <span class="word">--reason</span> "Identify failed runs" <span class="word">--measure</span> &lt; examples/checks.json</pre>
+<p>The proposal shares the rule, self-reported agent label, reason and sample counts. The team service records the account and computes the diff against the approved version. Run <code>lyot team diff ID</code> to inspect a single proposal. The sample stays local. A different reviewer can preview and approve the proposal in the console. Teammates use <code>lyot team sync ci.checks</code> or run <code>lyot team watch</code> to follow approved changes. Pins and local edits can pause updates.</p></details>
+<h2 id="team">Try a team review</h2>
+<p><strong>The reviewer sees</strong> the change from the approved rule, the submitting account, the agent label and the reason. This example shares token counts for the raw sample, current rule and proposal. Field names and paths such as <code>/patients</code> can reveal sensitive details.</p>
+<p><strong>On your computer</strong>, the sample JSON, command output and replay history stay local. <a href="/privacy">Review privacy and storage</a> before using real data.</p>
+<p><a href="/teams#team-demo">Review a rule for the larger release report in your browser</a> without starting a service.</p>
+<h3>Explore the dashboard with five test accounts</h3>
+<p>After the full build, use Python 3.11+ to try the website and one project dashboard with 10,000 synthetic command sources. Sign in with the printed reviewer token. Choose <strong>Developers</strong>, select Bob, then open <strong>Review queue</strong> to see Alice’s proposal. Approve and confirm. Press Enter in the terminal to sync Bob’s CLI. Type <code>q</code> to discard the tour.</p>
+<pre>python3 examples/tour.py ./target/release/lyot</pre>
+<h3>Run a local team with three test accounts</h3>
+<p>Use Python 3.11+ after <a href="/docs">setting up Lyot</a>. The demo starts a temporary local team with a synthetic build report.</p>
+<pre>python3 examples/team_demo.py</pre>
+<ol><li>Open the printed link and sign in with the disposable reviewer token.</li>
+<li>Open <strong>Review queue</strong>. Review Alice’s proposal to add <code>run</code> alongside <code>name</code> and <code>result</code>. Approve the change.</li>
+<li>Press Enter in the terminal to sync Bob’s copy. Look for <strong>7843</strong> beside the failed lint check.</li></ol>
+<p>Rejecting the proposal leaves Bob’s view unchanged. The demo stops the service and removes its temporary data when it exits.</p>
+<details><summary>Run the same review automatically</summary>
+<pre>python3 examples/team_demo.py <span class="word">--check</span></pre></details>
+<h3>For an ongoing project</h3>
+<p>Review and sync rules through the optional self-hosted team service. Each developer filters JSON locally. Check <code>docs/team.md</code> in your checkout for account setup and private access before starting the service.</p>
+<h2 id="reporting">Report usage to your team</h2><p>Use <code>lyot usage</code> to inspect local counts. Only successful stateful calls made while joined can be reported. Use <code>lyot team join --help</code> for the project and token file options, then check <code>lyot team state</code> and confirm the project and account. With permission, submit source names, calls and token totals once using <code>lyot team report</code>. For ongoing reporting after each successful sync, run <code>lyot team watch --report</code> until you stop it. Both commands cover <strong>every source under the current enrollment</strong>, even when watching one profile. Reports include daily totals for the current UTC day and the previous 89 days. Per-call timestamps, command arguments, history and payloads stay local.</p>
+<p>The operator starts the team dashboard with <code>lyot-server team serve</code> on 127.0.0.1:17731 by default. Use <code>lyot team usage --group developer</code> for a terminal breakdown.</p>
+<p><a href="/security">Review the local security boundaries</a></p></article></div></main>
+<footer>
+<nav aria-label="Footer"><a href="/#compare">Try the filter</a><a href="https://get.lyot.dev/">Sample files</a><a href="/docs">Guide</a><a href="/privacy">Privacy</a></nav>
+<div class="ownership"><div class="credit"><a href="/"><picture><source media="(prefers-color-scheme:dark)" srcset="/brand/logo.reverse.svg"><img src="/brand/logo.svg" width="108" height="36" alt="Lyot"></picture></a><span>Apache 2.0 + CLA</span></div>
+<a class="powered" href="https://agentoss.org/" rel="noreferrer">Powered by <span><img src="/brand/agentoss.svg" width="22" height="22" alt="">AgentOSS</span></a></div>
+</footer>
+</body></html>

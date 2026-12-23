@@ -1,0 +1,236 @@
+//! Validate saved profiles even when no input is available for a preview.
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error, MapAccess, Visitor},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
+
+/// Rules applied to every invocation of one source. The empty pointer selects
+/// the root. All selectors refer to original names, before renaming.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Profile {
+    pub format: String,
+    pub rows: String,
+    pub keep: Vec<String>,
+    pub remove: Vec<String>,
+    pub retain: Vec<String>,
+    pub rename: BTreeMap<String, String>,
+    pub transform: BTreeMap<String, String>,
+    pub tokenizer: String,
+    pub max_tokens: Option<usize>,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            format: "auto".to_owned(),
+            tokenizer: "o200k_base".to_owned(),
+            keep: Vec::new(),
+            remove: Vec::new(),
+            retain: Vec::new(),
+            rename: BTreeMap::new(),
+            transform: BTreeMap::new(),
+            rows: String::new(),
+            max_tokens: None,
+        }
+    }
+}
+
+// Derived structs also accept positional sequences, and ordinary maps silently
+// replace duplicate rules. Insist on named fields and unambiguous assignments.
+struct Rules(BTreeMap<String, String>);
+impl<'de> Deserialize<'de> for Rules {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Pairs;
+        impl<'de> Visitor<'de> for Pairs {
+            type Value = Rules;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("unique field rules")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut rules = BTreeMap::new();
+                while let Some((name, operation)) = map.next_entry()? {
+                    if rules.insert(name, operation).is_some() {
+                        return Err(M::Error::custom("duplicate field rule"));
+                    }
+                }
+                Ok(Rules(rules))
+            }
+        }
+        de.deserialize_map(Pairs)
+    }
+}
+
+impl<'de> Deserialize<'de> for Profile {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> Visitor<'de> for Fields {
+            type Value = Profile;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a profile object")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut seen = BTreeSet::new();
+                let mut p = Profile::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    if seen.contains(&key) {
+                        return Err(M::Error::custom("duplicate profile field"));
+                    }
+                    match key.as_str() {
+                        "format" => p.format = map.next_value()?,
+                        "rows" => p.rows = map.next_value()?,
+                        "keep" => p.keep = map.next_value()?,
+                        "remove" => p.remove = map.next_value()?,
+                        "retain" => p.retain = map.next_value()?,
+                        "rename" => p.rename = map.next_value::<Rules>()?.0,
+                        "transform" => p.transform = map.next_value::<Rules>()?.0,
+                        "tokenizer" => p.tokenizer = map.next_value()?,
+                        "max_tokens" => p.max_tokens = map.next_value()?,
+                        _ => return Err(M::Error::custom("unknown profile field")),
+                    }
+                    seen.insert(key);
+                }
+                Ok(p)
+            }
+        }
+        de.deserialize_map(Fields)
+    }
+}
+
+impl Profile {
+    pub(super) fn projected(&self) -> bool {
+        !self.rows.is_empty()
+            || !self.keep.is_empty()
+            || !self.remove.is_empty()
+            || !self.retain.is_empty()
+            || !self.rename.is_empty()
+            || !self.transform.is_empty()
+    }
+
+    pub(super) fn selected(&self, key: &str) -> bool {
+        (self.keep.is_empty() || self.keep.iter().any(|item| item == key))
+            && self.remove.iter().all(|item| item != key)
+    }
+
+    pub(super) fn renamed<'a>(&'a self, key: &'a str) -> &'a str {
+        self.rename.get(key).map_or(key, String::as_str)
+    }
+}
+
+pub fn unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+}
+
+/// Verify the profile independent of the input. Row shape and field existence
+/// checks happen at render time, including on every row of a replay.
+pub fn validate(p: &Profile) -> Result<(), String> {
+    if !matches!(
+        p.format.as_str(),
+        "auto" | "compact" | "chat" | "table" | "lines"
+    ) {
+        return Err("Choose auto, compact, table, lines or chat.".into());
+    }
+    if !matches!(p.tokenizer.as_str(), "o200k_base" | "cl100k_base") {
+        return Err("Choose o200k_base or cl100k_base.".into());
+    }
+    if p.max_tokens == Some(0) {
+        return Err("Set a positive token budget or clear the limit.".into());
+    }
+    check_pointer(&p.rows)?;
+    for keys in [&p.keep, &p.remove, &p.retain] {
+        if keys.len() > 128 || keys.iter().collect::<BTreeSet<_>>().len() != keys.len() {
+            return Err("Choose up to 128 distinct keys per field list.".into());
+        }
+    }
+    if p.rename.len() > 128
+        || p.transform.len() > 128
+        || p.keep
+            .iter()
+            .chain(&p.remove)
+            .chain(&p.retain)
+            .chain(p.rename.keys())
+            .chain(p.rename.values())
+            .chain(p.transform.keys())
+            .any(|s| s.is_empty() || s.len() > 256 || s.chars().any(unsafe_char))
+    {
+        return Err("Use up to 128 rules with nonempty field names up to 256 bytes and no control characters.".into());
+    }
+    if p.keep.iter().any(|k| p.remove.contains(k)) {
+        return Err("A field cannot be both kept and removed.".into());
+    }
+    // Keeping a parent object would re-introduce every removed descendant.
+    if let Some(parent) = p
+        .rows
+        .strip_prefix('/')
+        .and_then(|path| path.split('/').next())
+    {
+        let key = parent.replace("~1", "/").replace("~0", "~");
+        if p.retain.contains(&key) {
+            return Err("Retain only siblings of the selected rows. Retaining a parent would also restore hidden fields.".into());
+        }
+    } else if p.retain.iter().any(|key| {
+        p.remove.contains(key) || p.rename.contains_key(key) || p.transform.contains_key(key)
+    }) {
+        return Err("An edited or removed root field cannot also be retained unchanged.".into());
+    }
+    if p.rename
+        .keys()
+        .chain(p.transform.keys())
+        .any(|k| !p.selected(k))
+    {
+        return Err(
+            "Rename and transform only selected fields, using their original names.".into(),
+        );
+    }
+    if p.rename.values().collect::<BTreeSet<_>>().len() != p.rename.len()
+        || p.keep
+            .iter()
+            .map(|k| p.renamed(k))
+            .collect::<BTreeSet<_>>()
+            .len()
+            != p.keep.len()
+    {
+        return Err("Two selected fields have the same output name. Choose distinct names.".into());
+    }
+    if p.transform
+        .values()
+        .any(|op| !matches!(op.as_str(), "upper" | "lower" | "length"))
+    {
+        return Err("Choose upper, lower or length as the transformation.".into());
+    }
+    if p.format == "chat"
+        && (!p.rows.is_empty()
+            || !p.remove.is_empty()
+            || !p.retain.is_empty()
+            || !p.rename.is_empty()
+            || !p.transform.is_empty()
+            || (!p.keep.is_empty()
+                && (["from", "body"]
+                    .iter()
+                    .any(|key| !p.keep.iter().any(|s| s == key))
+                    || p.keep.iter().any(|k| {
+                        !matches!(k.as_str(), "from" | "body" | "id" | "tokens" | "age_s")
+                    }))))
+    {
+        return Err("Chat uses the entire inbox. Leave keep empty or keep from and body, plus optional id, age_s or tokens. Use another format for other rules.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn check_pointer(pointer: &str) -> Result<(), String> {
+    if pointer.len() > 2048
+        || pointer.chars().any(unsafe_char)
+        || (!pointer.is_empty() && !pointer.starts_with('/'))
+        || pointer
+            .split('~')
+            .skip(1)
+            .any(|part| !part.starts_with(['0', '1']))
+    {
+        return Err("Use a JSON Pointer of up to 2048 bytes. Use / for a separator, ~0 for ~ and ~1 for /. Leave the pointer empty for the root.".into());
+    }
+    Ok(())
+}
