@@ -90,6 +90,16 @@ function command(text) {
   return box
 }
 
+// The person who starts the service has no administrator to ask.
+function firstToken() {
+  const project = identity.project==='default' ? '' : 'LYOT_PROJECT='+identity.project+' '
+  $('#first').append(
+    el('p','','Create your own administrator token on the computer and account that run lyot-server.'),
+    command(`(umask 077; ${project}lyot-server team grant "$USER" admin > lyot-admin.token)`),
+    el('p','','Paste the contents of lyot-admin.token above. Running this again replaces the earlier token.'))
+  $('#first').hidden = false
+}
+
 function signOut(error='') {
   generation++
   state = null
@@ -109,6 +119,7 @@ function signOut(error='') {
   $('#confirm').onclick = null
   $('#failure').textContent = error
   form.hidden = local
+  if (!local && $('#first').hidden) firstToken()
   $('#retry').hidden = !local
   $('#welcome').textContent = local ? 'Open your private dashboard' : 'Team sign-in'
   $('#intro').textContent = local
@@ -654,12 +665,20 @@ function analytics(work) {
   work.append(results)
   if (!state.rows.length) {
     const filtered = usage.q || usage.developer
-    const empty = el('div','blank',el('h2','',filtered?'No matches':local?'No calls recorded':'No usage reported'),
-      el('p','',filtered?'Try a different name or clear the filters.':local?
-        'Filter JSON on this computer, then refresh to see your first token counts.':
-        'Run lyot team join, then filter JSON in that workspace. Report those calls and refresh here.'))
-    if (filtered) empty.append(button('Reset filters',()=>run({q:'',developer:''})))
-    else empty.append(command(local?`echo '{"status":"passed"}' | lyot ci.checks`:'lyot team report'))
+    const empty = el('div','blank',el('h2','',filtered?'No matches':local?'No calls recorded':'No usage reported'))
+    if (filtered) empty.append(el('p','','Try a different name or clear the filters.'),button('Reset filters',()=>run({q:'',developer:''})))
+    else if (local) {
+      // The new terminal may not share this server's workspace, so name it.
+      const workspace = state.project==='default' ? '' : ' --workspace '+state.project
+      empty.append(
+        el('p','','In another terminal, download a sample build report and keep the job and error from each failure. Then refresh.'),
+        command(`curl -fsSL https://lyot.dev/examples/build-report.json | lyot${workspace} ci.release --rows /failures --keep job,error --format table`),
+        el('p','','Any JSON you pipe into lyot is counted here. The filtering happens on this computer.'))
+    } else empty.append(
+      el('p','','Save your access token in a private file, then connect a workspace.'),
+      command(`lyot team join --project ${identity.project} --port ${location.port} --project-id ${identity.project_id} --token-file "$HOME/lyot.token"`),
+      el('p','','Filter JSON in that workspace. Share the counts, then refresh.'),
+      command('lyot team report'))
     results.append(el('div','sheet',empty))
     return
   }

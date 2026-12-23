@@ -100,10 +100,15 @@ main{padding-block:18px 56px}
 #credentials{margin-top:20px}
 #token{margin:6px 0 7px;font:13px var(--mono);min-height:40px}
 #login button{width:100%;margin-top:16px;min-height:40px}
+.blank .cmd+p{margin-top:18px}
 #credentials button:disabled{cursor:progress}
 #progress:not(:empty){margin-top:12px;color:var(--key);font-size:13.5px}
 #failure:not(:empty){margin-bottom:0}
 #retry{margin-top:18px}
+#first{margin-top:18px;border-top:1px solid var(--rule);padding-top:12px;font-size:13.5px}
+#first p{margin-top:8px}
+#login #first .cmd{flex-direction:column}
+#login #first .copy{margin-top:0}
 
 /* Summary: the selected scope and its totals. The bottom edge shows the share of original tokens saved. */
 .metrics{margin:0;display:grid;grid-auto-flow:column;grid-template-columns:minmax(250px,1.55fr);grid-auto-columns:minmax(0,1fr);overflow:hidden;
