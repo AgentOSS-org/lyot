@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.1.2 · 23 December 2026
 
 Most of this release comes from watching an AI agent use 0.1.1 on real files.
 
