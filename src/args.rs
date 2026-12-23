@@ -10,17 +10,20 @@ use std::{ffi::OsString, path::PathBuf};
     about = "Filter JSON locally before it reaches an agent",
     override_usage = "lyot [OPTIONS] [SOURCE]
        lyot [OPTIONS] <COMMAND> [ARGS]...",
-    before_help = "Try lyot demo or pipe one JSON value into lyot [SOURCE].",
-    after_help = "From the bundle or checkout root
-  lyot --stateless --stats < examples/inbox.json
-  lyot usage --limit 10
-  lyot resolve -- gh pr list --json title,state
-  lyot run --source ci.checks -- cat examples/checks.json
-  lyot profile update --help
-  lyot schema --help
-  lyot team --help
+    before_help = "Try lyot demo or pipe one JSON value into lyot [SOURCE].
+New to your JSON? your-command | lyot try shows what each field costs.",
+    after_help = "Filter your own JSON
+  docker inspect web | lyot --stats --keep Name,State
+  kubectl get pods -o json | lyot --stats --rows /items --keep metadata,status
+  lyot run -- gh pr list --json number,title
+A wrong name in --rows or --keep lists the names that exist.
 
-Optional dashboard and team service: install lyot-server separately.
+Save a filter as pods, use it, then undo it
+  lyot profile update pods --rows /items --keep metadata,status
+  kubectl get pods -o json | lyot pods
+  lyot undo pods
+
+Dashboard and team service: lyot-server --help.
 
 History stores metadata by default. Use --stateless to skip the database.
 Auto can omit inbox metadata. Use --stateless --format compact for all fields."
@@ -106,6 +109,7 @@ fn scoped_help(cmd: Command) -> Command {
                 "workspace" => !matches!(
                     name,
                     "demo"
+                        | "try"
                         | "site"
                         | "doctor"
                         | "skill"
@@ -241,8 +245,17 @@ Clients set LYOT_TEAM_TOKEN_FILE to an absolute, private token file.
         #[command(subcommand)]
         action: crate::schema::Command,
     },
-    /// Try a synthetic inbox. No history or configuration is touched.
+    /// See a sample build report before and after filtering. Nothing is saved.
+    #[command(
+        after_help = "The comparison appears on a terminal. Pipes, --json, --stats and view options
+filter a small sample inbox instead."
+    )]
     Demo,
+    /// See which fields of your JSON cost the most, and get a filter to start from.
+    #[command(after_help = "Try docker inspect web | lyot try
+It prints field names, never values, and saves nothing. The filter it suggests
+is picked by size and common names. You decide which fields matter.")]
+    Try,
     /// Explain which local rule would apply without executing a command or reading stdin.
     #[command(after_help = "Try lyot resolve -- gh pr list --json title,state
 Use lyot resolve --source ci.checks to check a named pipe.
@@ -319,7 +332,11 @@ The program runs once with your privileges. Check upstream state before retrying
         #[arg(long)]
         yes: bool,
     },
-    /// Show usage and token totals for retained history.
+    /// Show the tokens you saved. Totals only, with no source names or data.
+    #[command(
+        after_help = "On a terminal, totals cover every counted call. Pipes and --json print totals
+for retained history only. Use lyot usage to see each source."
+    )]
     Stats,
     /// List observed sources and review repeated lookups.
     Sources,

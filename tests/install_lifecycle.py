@@ -1,15 +1,21 @@
 """Offline release lifecycle using disposable OpenSSH keys and a local curl stub."""
+import errno
+import grp
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import pwd
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace as Row
+from unittest import mock
 
 INSTALLER = Path(__file__).resolve().parents[1] / "install/install.sh"
 ARCHIVE = "lyot-x86_64-unknown-linux-gnu.tar.gz"
@@ -17,7 +23,40 @@ TAG = "v1.2.3"
 BINS = ("lyot", "lyot-server")
 
 
+def private_groups():
+    """A group counts as private only if nobody else can hold it."""
+    source = INSTALLER.read_text()
+    body = re.search(r"(?ms)^def private_group\(.*?(?=^def )", source).group()
+    scope = dict(os=os, pwd=pwd, grp=grp, errno=errno)
+    exec(body, scope)
+    me = Row(pw_name="dev", pw_gid=1000)
+    other = Row(pw_name="eve", pw_gid=1001)
+    for label, gid, name, members, users, expected in (
+        ("own group", 1000, "dev", [], [me, other], True),
+        ("own group listing self", 1000, "dev", ["dev"], [me], True),
+        ("extra member", 1000, "dev", ["eve"], [me, other], False),
+        ("shared primary group", 1000, "dev", [], [me, Row(pw_name="eve", pw_gid=1000)], False),
+        ("common group name", 1000, "users", [], [me], False),
+        ("someone else's group", 1001, "eve", [], [me, other], False),
+    ):
+        with mock.patch.object(pwd, "getpwuid", return_value=me), \
+                mock.patch.object(pwd, "getpwall", return_value=users), \
+                mock.patch.object(grp, "getgrgid", return_value=Row(gr_name=name, gr_mem=members)):
+            assert scope["private_group"](gid) is expected, label
+    with mock.patch.object(grp, "getgrgid", side_effect=KeyError):
+        assert scope["private_group"](1000) is False
+    body = re.search(r"(?ms)^def has_acl\(.*?(?=^def )", source).group()
+    exec(body, scope)
+    for result, expected in ((b"acl", True), (OSError(errno.ENODATA, ""), False),
+                             (OSError(errno.EOPNOTSUPP, ""), False), (OSError(errno.EACCES, ""), True)):
+        with mock.patch.object(os, "getxattr", side_effect=[result]):
+            assert scope["has_acl"]("/") is expected, result
+    print("PASS private group rules")
+    return scope["private_group"](os.getgid())
+
+
 def exercise(root):
+    private = private_groups()
     site = root / "site"
     release = site / TAG
     release.mkdir(parents=True)
@@ -105,6 +144,7 @@ esac
         if fail:
             assert snapshot() == before, label
         print("PASS", label)
+        return result.stdout + result.stderr
 
     publish()
     run("production rejects fixture signer", fail=True, installer=INSTALLER)
@@ -116,7 +156,30 @@ esac
     subprocess.run(["sh"], input=script.read_bytes(), env=env, check=True)
     assert (root / ".local/bin/lyot-server").is_file()
     print("PASS piped default install")
-    run("signed latest", "--no-run-demo")
+    text = run("signed latest", "--no-run-demo")
+    assert "export PATH='" + str(dest) + "':\"$PATH\"" in text and "demo" not in text, text
+    env["PATH"] = str(dest) + os.pathsep + path
+    text = run("already on PATH")
+    assert "export PATH" not in text and text.endswith("Try: lyot demo\n"), text
+    env["PATH"] = path
+    # mkdir -p under umask 002 makes this mode. Only a private group may keep it.
+    dest.chmod(0o775)
+    text = run("group-writable bin directory", fail=not private)
+    assert private or "chmod go-w" in text, text
+    dest.chmod(0o757)
+    assert "chmod go-w" in run("world-writable bin directory", fail=True)
+    dest.chmod(0o700)
+    tools = root / "tools"
+    tools.mkdir()
+    for name in ("sh", "python3"):
+        (tools / name).symlink_to(shutil.which(name))
+    env["PATH"] = str(tools)
+    assert "needs curl" in run("missing curl", fail=True)
+    (tools / "curl").symlink_to(curl)
+    assert "openssh-client" in run("missing ssh-keygen", fail=True)
+    (tools / "python3").unlink()
+    assert "needs Python 3.8" in run("missing python3", fail=True)
+    env["PATH"] = path
     for name in BINS:
         assert (dest / name).read_bytes() == b"fixture" + name.encode()
         assert stat.S_IMODE((dest / name).stat().st_mode) == 0o755

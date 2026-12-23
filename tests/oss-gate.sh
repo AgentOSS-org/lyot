@@ -41,6 +41,7 @@ integration_checks() {
     node examples/agent_demo.mjs "$bin"
     python3 -IB examples/schema_demo.py "$bin"
     python3 tests/dx.py "$bin"
+    python3 -IB tests/terminal.py "$bin"
     python3 -IB tests/installer.py
     tests/install-lifecycle.sh
     python3 tests/deploy.py "$bin-server"

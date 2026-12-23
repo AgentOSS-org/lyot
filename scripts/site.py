@@ -303,7 +303,7 @@ page('/docs','Try Lyot with a sample build report','Try the filter in your brows
 <p>Open the <a href="/#compare">sample build report</a> and select <strong>Add run IDs</strong>. You’ll see that the failed deployment was run 7843. The extra column takes the filtered response from {cost} to {extended} tokens.</p>
 <p><a href="https://get.lyot.dev/">Download the example files</a> to compare the full report with the two filtered results. You can open all three in a text editor.</p>
 <h2 id="build">Install Lyot on Linux</h2>
-<p>Run this command on x86-64 Linux. Then try <code>~/.local/bin/lyot demo</code> to filter a sample inbox offline.</p>
+<p>Run this command on x86-64 Linux. Then try <code>~/.local/bin/lyot demo</code> to see a build report filtered offline. Pipe your own JSON into <code>lyot try</code> to see what each field costs.</p>
 {install_example}
 <p>The shell script verifies the release signatures and checksums, then installs <code>lyot</code> and <code>lyot-server</code> in <code>~/.local/bin</code>. It leaves the server stopped.</p>
 <p>You’ll need glibc 2.34 or newer, libgcc_s, curl, Python 3.8 or newer and OpenSSH with <code>ssh-keygen -Y verify</code> support.</p>
@@ -322,7 +322,7 @@ lyot demo</pre>
 export PATH="$PWD/target/release:$PATH"
 lyot demo</pre></details>
 <h2>Check the output</h2>
-<p>This small smoke test reads a synthetic inbox and leaves your history untouched.</p>
+<p>For a quick smoke test, run <code>lyot demo --stats</code>. It reads a small synthetic inbox and leaves your history untouched.</p>
 <pre class="result">{escape(chat['text'])}</pre>
 <p>For a read-only view of local usage, run <code>lyot-server ui</code> and open the private link on this machine. Press Ctrl+C to stop it.</p>
 <h2 id="report">Filter the full release report</h2>
@@ -426,7 +426,7 @@ The CLI filters JSON offline. Download the sample report from https://get.lyot.d
 
 ## First run
 
-- [Command line]({url}/docs#build) — On x86-64 Linux, install with `{install_command}` and run `~/.local/bin/lyot demo`. Save the report under `examples/build-report.json` to reproduce the browser example.
+- [Command line]({url}/docs#build) — On x86-64 Linux, install with `{install_command}` and run `~/.local/bin/lyot demo`. Pipe your own JSON into `lyot try` to see what each field costs. Save the report under `examples/build-report.json` to reproduce the browser example.
 - [Build report]({url}/#compare) — On the synthetic examples/build-report.json, o200k_base measures {original} original tokens, {minimum} minified, {cost} for job and error or {extended} with run IDs. Try `lyot --stateless --stats {args} < examples/build-report.json`. The input already groups failures.
 - [Field selection]({url}/features) — Use `lyot resolve` to check the source before editing. Preserve errors and pagination. Use stateless compact JSON when every field matters.
 - [Add run IDs]({url}/agents#replay) — Agents can save a field with `lyot add`. For automatic views the optional OpenCode hook filters configured commands. `lyot more` lists recent runs. Replay requires an explicitly cached original. Avoid repeating a consuming command.

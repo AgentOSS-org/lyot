@@ -2,6 +2,20 @@
 
 Lyot runs commands and filters responses on each developer's computer. The optional team service hosts a review queue and a versioned set of JSON rules. It receives proposals, decisions and optional usage reports. It cannot run the original command or retrieve a member's local history.
 
+## Open the console from an installed copy
+
+The installer adds `lyot` and `lyot-server` to `~/.local/bin`. On the computer that will host the project, create your administrator token and start the service.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+(umask 077; lyot-server team grant "$USER" admin > lyot-admin.token)
+lyot-server team serve
+```
+
+Open the printed address and paste the contents of `lyot-admin.token`. Every other member needs their own token, and nobody can approve their own proposal. [Set up one project](#set-up-one-project) covers roles and delivery.
+
+The two exercises below also need the `examples` folder from a [source checkout](https://github.com/AgentOSS-org/lyot) or the extracted Linux bundle.
+
 ## Try a review in two minutes
 
 For this local tour, put `lyot` and `lyot-server` together in the extracted Linux bundle root. Run the demo with Python 3.11+ and pass the client path. It finds the server beside the client. From source use `./target/release/lyot` as the argument.

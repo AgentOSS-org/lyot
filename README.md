@@ -55,6 +55,35 @@ curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --uninstall
 
 </details>
 
+## See what your own JSON costs
+
+Pipe in any command that prints JSON. Lyot shows where the tokens go and gives you a filter to start from.
+
+```text
+$ gh api 'repos/cli/cli/actions/runs?per_page=10' | lyot try
+10 records at /workflow_runs. The whole input is 71,544 tokens.
+
+FIELD                 TOKENS  SHARE
+pull_requests         37,790  52.8%  ████████████████████
+head_repository       10,240  14.3%  █████▍
+repository            10,230  14.3%  █████▍
+triggering_actor       2,831   4.0%  █▌
+actor                  2,811   3.9%  █▌
+referenced_workflows   2,015   2.8%  █▏
+29 more fields         5,606   7.8%  ███
+(outside this list)       21  <0.1%  ▏
+
+Swap "lyot try" for this, then change --keep to the fields you need:
+  lyot --stats --rows /workflow_runs --keep id,name,event,conclusion,created_at
+
+  original  ████████████████████████████████████████  71,544 tokens
+  filtered  ▏                                            324 tokens
+
+220x less to read. Keeps 5 of 35 fields, and nothing outside the list.
+```
+
+That is a real response from 23 December 2026, so your numbers will differ. `lyot try` prints field names but never values, and saves nothing.
+
 ## Find the three failures
 
 ```sh

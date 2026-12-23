@@ -2,12 +2,17 @@
 //! Parse and check the entire request before returning any part of the view.
 mod chat;
 pub mod contract;
+mod costs;
 mod document;
+mod guide;
+mod private;
 mod profile;
 mod rows;
 mod schema;
 
+pub use costs::{Costs, costs};
 use document::Node;
+pub use guide::guide;
 pub use profile::unsafe_char;
 pub use profile::{Profile, validate};
 use rows::Records;
@@ -174,9 +179,12 @@ pub fn benchmark(input: &str, profile: &Profile) -> Result<Vec<Output>, String> 
 // count_ordinary unwraps regex failures on adversarial runs of whitespace.
 // The fallible encoder with no special markers gives the same tokenization.
 fn count(tokenizer: &CoreBPE, text: &str) -> Result<usize, String> {
+    tokens(tokenizer, text).map(|ids| ids.len())
+}
+fn tokens(tokenizer: &CoreBPE, text: &str) -> Result<Vec<u32>, String> {
     tokenizer
         .encode(text, &HashSet::new())
-        .map(|(ids, _)| ids.len())
+        .map(|(ids, _)| ids)
         .map_err(|_| "Tokenizer limit reached. Shorten long runs of whitespace or text.".into())
 }
 

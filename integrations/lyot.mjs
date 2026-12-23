@@ -76,7 +76,9 @@ async function setup(ctx) {
         text = view.text
       } catch (err) {
         const code = /^E_[A-Z_]+$/.test(err.message) ? err.message : 'E_RUNTIME'
-        text = `Lyot ${code}. Output withheld. Do not repeat the call.`
+        text = `Lyot ${code}. The command ran, but its output was withheld. ` + (shell(event.tool)
+          ? 'If it only reads, pipe it into `lyot --stateless --format compact` to see every field. If it changes or consumes anything, do not repeat it.'
+          : 'Do not repeat the call.')
       }
       event.result = {
         ...result,

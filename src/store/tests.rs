@@ -276,6 +276,9 @@ fn multiple_writers_cannot_both_overwrite_a_version() {
                 };
                 db.record("shared", "sample", &fixture(), &p, Some(1))
                     .unwrap();
+                // A save between another thread's read and record is a
+                // conflict too. Only the saves may race here.
+                start.wait();
                 db.save("shared", &p, Some(1))
             }));
         }

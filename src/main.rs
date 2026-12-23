@@ -7,6 +7,7 @@ mod profiles;
 mod runner;
 mod schema;
 mod team;
+mod terminal;
 mod usage;
 use args::{Action, Cli, Edit};
 use clap::error::ErrorKind;
@@ -54,7 +55,7 @@ fn read_input() -> Result<String, String> {
     }
     if data.iter().all(u8::is_ascii_whitespace) {
         return Err(
-            "No JSON on stdin. Pipe one JSON value or redirect a file with < examples/checks.json."
+            "No JSON on stdin. Pipe a command that prints JSON, or redirect a file with < data.json."
                 .into(),
         );
     }
@@ -185,6 +186,20 @@ fn risky_omission(out: &Output) -> bool {
         })
     })
 }
+/// Show the available names to a person who typed this selection in a terminal.
+/// Field names can be private, so captured stderr and saved rules never get them.
+fn explain(opts: &Cli, input: &str, profile: &Profile, error: String) -> String {
+    let typed = opts.rows.is_some() || opts.keep.is_some() || opts.exclude.is_some();
+    let selection =
+        error.starts_with("Missing field at row") || error.starts_with("The rows pointer");
+    if !typed || !selection || opts.json || !io::stderr().is_terminal() {
+        return error;
+    }
+    match engine::guide(input, profile) {
+        Some(guide) => format!("{error}\n{guide}"),
+        None => error,
+    }
+}
 fn filter(
     opts: &Cli,
     db: Option<&Store>,
@@ -201,7 +216,8 @@ fn filter(
     } else {
         read_input()?
     };
-    let out = engine::guarded(&input, profile, resolution.guard.as_ref().map(|g| &g.shape))?;
+    let out = engine::guarded(&input, profile, resolution.guard.as_ref().map(|g| &g.shape))
+        .map_err(|e| explain(opts, &input, profile, e))?;
     if resolution.guard.is_none()
         && resolution.inferred()
         && resolution.version.is_some()
@@ -378,13 +394,14 @@ fn execute(opts: &Cli) -> Result<String, String> {
                     | Action::Resolve { .. }
                     | Action::Benchmark { id: None }
                     | Action::Demo
+                    | Action::Try
                     | Action::Doctor
                     | Action::Skill { .. }
             )
         )
     {
         return Err(
-            "Stateless mode supports only filters, run, resolve, demo, doctor, skill and stdin benchmarks."
+            "Stateless mode supports only filters, run, resolve, demo, try, doctor, skill and stdin benchmarks."
                 .into(),
         );
     }
@@ -402,6 +419,9 @@ fn execute(opts: &Cli) -> Result<String, String> {
                 Ok(guide.into())
             };
         }
+        Some(Action::Demo) if terminal::attached() && !(machine || opts.stats || overriding) => {
+            return terminal::demo(terminal::styled());
+        }
         Some(Action::Demo) => {
             return view(
                 opts,
@@ -409,6 +429,20 @@ fn execute(opts: &Cli) -> Result<String, String> {
                 engine::render(INBOX, &profiles::apply(opts, Profile::default())?)?,
                 None,
             );
+        }
+        Some(Action::Try) => {
+            if io::stdin().is_terminal() {
+                return Err(
+                    "Pipe JSON in: your-command | lyot try, or lyot try < data.json.".into(),
+                );
+            }
+            let costs = engine::costs(&read_input()?)?;
+            return if machine {
+                encoded(&costs, true)
+            } else {
+                let person = terminal::attached();
+                terminal::costs(&costs, person, person && terminal::styled())
+            };
         }
         Some(Action::Doctor) => {
             let o = engine::render(INBOX, &Profile::default())?;
@@ -524,6 +558,9 @@ fn execute(opts: &Cli) -> Result<String, String> {
             if !yes {return Err("This removes local totals and unsent reports. Pass --yes to confirm. Shared totals remain.".into());}
             db.reset_usage()?;
             encoded(&json!({"local_usage_cleared":true}),machine)
+        }
+        Action::Stats if terminal::attached() && !machine => {
+            Ok(terminal::stats(&db.recap()?, db.stats()?, terminal::styled()))
         }
         Action::Stats => encoded(&db.stats()?, machine),
         Action::Sources => {
@@ -708,6 +745,12 @@ fn main() -> ExitCode {
                     "Do not rerun a consuming command. Inspect a saved response with lyot schema diff SOURCE. Verify field meaning before repair.",
                 ),
                 Some(Action::Team { action }) => team::recovery(action, &e),
+                Some(Action::Try) if e.starts_with("Invalid JSON") => Some(
+                    "Some tools print JSON only with a flag, such as --json or -o json. Check for extra text around it.",
+                ),
+                Some(Action::Try) if e.starts_with("Input exceeds") => Some(
+                    "Ask for fewer records if the command has a limit, such as --limit 20 or per_page=20.",
+                ),
                 Some(Action::Run { .. }) if e.starts_with("Ambiguous saved rule") => Some(
                     "Check lyot resolve -- PROGRAM ARGS. Use lyot run --source NAME -- PROGRAM ARGS.",
                 ),
@@ -718,11 +761,15 @@ fn main() -> ExitCode {
                     "Check lyot profile show SOURCE and reconcile your edits before changing --expected.",
                 ),
                 _ if e.starts_with("Missing field at row") => Some(
-                    "Inspect a saved sample with lyot --stateless --format compact before changing the selection.",
+                    "Check lyot profile show SOURCE. To list the names in a saved input, filter it with --stateless --keep NAME.",
                 ),
                 _ => None,
             };
-            return report(&e, opts.json, hint);
+            // Guidance quotes the input, so never classify the failure by it.
+            return match e.split_once('\n') {
+                Some((message, guide)) => report(message, opts.json, Some(guide)),
+                None => report(&e, opts.json, hint),
+            };
         }
     };
     if !text.ends_with('\n')

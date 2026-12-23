@@ -1,7 +1,8 @@
 //! Usage stays local until an enrolled user explicitly requests a report.
 use crate::{
-    store::Store,
+    store::{Store, Tally},
     team::{Command, Session},
+    terminal,
 };
 use serde_json::{Value, json};
 use std::fmt::Write;
@@ -40,13 +41,165 @@ impl Options {
     pub fn local(&self, db: &Store, workspace: &str, machine: bool) -> Result<String, String> {
         let body = self.body().to_string();
         if self.trend.is_some() {
-            return trend(&db.trend(body.as_bytes())?, machine);
+            return self.show_trend(&db.trend(body.as_bytes())?, machine);
         }
-        render(&db.usage(workspace, body.as_bytes())?, machine)
+        self.show(&db.usage(workspace, body.as_bytes())?, machine)
+    }
+    fn show(&self, data: &Value, machine: bool) -> Result<String, String> {
+        if machine || !terminal::attached() {
+            return render(data, machine);
+        }
+        self.page(data, terminal::styled())
+    }
+    fn show_trend(&self, data: &Value, machine: bool) -> Result<String, String> {
+        if machine || !terminal::attached() {
+            return trend(data, machine);
+        }
+        calendar(data, terminal::styled())
+    }
+    fn page(&self, data: &Value, style: bool) -> Result<String, String> {
+        let totals = tally(&data["totals"])?;
+        let local = data["local"] == true;
+        if totals.calls == 0 {
+            return Ok(if local && self.developer.is_empty() {
+                "Nothing counted yet in this workspace.
+
+Name a source to start counting. Runs with --stateless are never counted.
+  your-command | lyot my.source --keep id,status"
+                    .into()
+            } else {
+                "No reported usage matches.".into()
+            });
+        }
+        let rows = data["rows"].as_array().ok_or("Invalid usage response.")?;
+        let mut cells = Vec::with_capacity(rows.len());
+        for row in rows {
+            cells.push(cells_for(name(&row["name"])?, tally(row)?));
+        }
+        let mut text = terminal::headline(totals, style);
+        let matching = data["total"].as_u64().ok_or("Invalid usage response.")?;
+        if cells.is_empty() {
+            if matching == 0 {
+                text.push_str("\n\nNothing matches this search.");
+            } else {
+                let _ = write!(text, "\n\nNothing past row {matching}.");
+            }
+            return Ok(text);
+        }
+        let by_source = self.group != "developer";
+        let kind = if by_source { "SOURCE" } else { "DEVELOPER" };
+        let _ = write!(
+            text,
+            "\n\n{}",
+            terminal::table(
+                [kind, "CALLS", "ORIGINAL", "FILTERED", "SAVED", "LESS"],
+                &cells
+            )
+        );
+        if !self.query.is_empty() {
+            text.push_str("\n\nThe top line covers every source, not only this search.");
+        }
+        let next = u64::from(self.offset) + u64::try_from(cells.len()).unwrap_or(u64::MAX);
+        if next < matching {
+            let _ = write!(text, "\n\n{} more. Add --offset {next}", matching - next);
+        } else if local && by_source && self.query.is_empty() && self.offset == 0 {
+            let _ = write!(
+                text,
+                "\n\nBy day: lyot usage --trend {}",
+                name(&rows[0]["name"])?
+            );
+        }
+        Ok(text)
+    }
+}
+fn tally(row: &Value) -> Result<Tally, String> {
+    let count = |key: &str| {
+        row[key]
+            .as_i64()
+            .filter(|n| *n >= 0)
+            .ok_or("Invalid usage counts.")
+    };
+    Ok(Tally {
+        calls: count("calls")?,
+        input: count("input")?,
+        output: count("output")?,
+    })
+}
+fn name(value: &Value) -> Result<&str, String> {
+    value
+        .as_str()
+        .filter(|s| crate::valid_name(s))
+        .ok_or_else(|| "Invalid usage label.".into())
+}
+fn cells_for(label: &str, t: Tally) -> Vec<String> {
+    vec![
+        label.to_owned(),
+        terminal::commas(t.calls),
+        terminal::commas(t.input),
+        terminal::commas(t.output),
+        terminal::commas(t.input.saturating_sub(t.output)),
+        reduction(t.input, t.output),
+    ]
+}
+fn calendar(data: &Value, style: bool) -> Result<String, String> {
+    let source = name(&data["source"])?;
+    let points = data["points"].as_array().ok_or("Missing daily usage.")?;
+    let mut total = Tally::default();
+    let mut rows = Vec::new();
+    for (age, p) in points.iter().rev().enumerate().rev() {
+        let t = tally(p)?;
+        total.calls = total.calls.saturating_add(t.calls);
+        total.input = total.input.saturating_add(t.input);
+        total.output = total.output.saturating_add(t.output);
+        let day = p["day"].as_i64().ok_or("Invalid day.")?;
+        let changes = versions(data, day)?;
+        if t.calls == 0 && changes.is_empty() {
+            continue;
+        }
+        let label = match age {
+            0 => "today".to_owned(),
+            1 => "yesterday".to_owned(),
+            _ => format!("{age} days ago"),
+        };
+        rows.push(cells_for(&label, t));
+        // Under its own day, so a busy day of edits never widens the table.
+        if let Some((_, last)) = changes.split_last() {
+            let mut note = format!("  {}", changes[changes.len() - 1]);
+            if !last.is_empty() {
+                let _ = write!(note, " and {} earlier", last.len());
+            }
+            rows.push(vec![note]);
+        }
+    }
+    let mut text = format!("{source} · last {} days (UTC)\n", points.len());
+    if rows.is_empty() {
+        text.push_str("\nNo recorded activity or profile changes in this window.");
+        return Ok(text);
+    }
+    if total.calls > 0 {
+        let _ = writeln!(text, "{}", terminal::headline(total, style));
+    }
+    let _ = write!(
+        text,
+        "\n{}",
+        terminal::table(
+            ["DAY", "CALLS", "ORIGINAL", "FILTERED", "SAVED", "LESS"],
+            &rows
+        )
+    );
+    Ok(text)
+}
+/// Part of a whole, never rounded to nothing or to everything.
+pub fn share(part: i64, whole: i64) -> String {
+    match (part * 1000 + whole / 2).checked_div(whole) {
+        None => "—".into(),
+        Some(0) if part > 0 => "<0.1%".into(),
+        Some(1000) if part < whole => ">99.9%".into(),
+        Some(t) => format!("{}.{}%", t / 10, t % 10),
     }
 }
 // Round the same way as the dashboard. Keep very small changes visible.
-fn reduction(input: u64, output: u64) -> String {
+pub fn reduction(input: i64, output: i64) -> String {
     if input == 0 {
         return "—".into();
     }
@@ -66,18 +219,35 @@ fn reduction(input: u64, output: u64) -> String {
     }
 }
 
+/// Every rule change on one UTC day, oldest first.
+fn versions(data: &Value, day: i64) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    for m in data["changes"]
+        .as_array()
+        .ok_or("Missing revision details.")?
+    {
+        if m["created"]
+            .as_i64()
+            .is_none_or(|s| s.div_euclid(86400) != day.div_euclid(86400))
+        {
+            continue;
+        }
+        let v = m["version"].as_u64().ok_or("Invalid version.")?;
+        let kind = m["kind"]
+            .as_str()
+            .filter(|k| matches!(*k, "publish" | "edit" | "rollback" | "sync"))
+            .ok_or("Invalid change.")?;
+        found.push(format!("{kind} v{v}"));
+    }
+    Ok(found)
+}
+
 fn trend(data: &Value, machine: bool) -> Result<String, String> {
     if machine {
         return crate::encoded(data, true);
     }
-    let source = data["source"]
-        .as_str()
-        .filter(|s| crate::valid_name(s))
-        .ok_or("Invalid source.")?;
+    let source = name(&data["source"])?;
     let points = data["points"].as_array().ok_or("Missing daily usage.")?;
-    let changes = data["changes"]
-        .as_array()
-        .ok_or("Missing revision details.")?;
     let mut lines = format!(
         "{source} · {} days UTC · active days and changes only\nDAY     CALLS  ORIGINAL  FILTERED  SAVED  REDUCTION  REVISIONS",
         points.len()
@@ -85,22 +255,12 @@ fn trend(data: &Value, machine: bool) -> Result<String, String> {
     for (age, p) in points.iter().rev().enumerate().rev() {
         let day = p["day"].as_i64().ok_or("Invalid day.")?;
         let calls = p["calls"].as_u64().ok_or("Missing call count.")?;
-        let input = p["input"].as_u64().ok_or("Missing input count.")?;
-        let output = p["output"].as_u64().ok_or("Missing output count.")?;
-        let mut versions = String::new();
-        for m in changes {
-            if m["created"]
-                .as_i64()
-                .is_some_and(|s| s.div_euclid(86400) == day.div_euclid(86400))
-            {
-                let v = m["version"].as_u64().ok_or("Invalid version.")?;
-                let kind = m["kind"]
-                    .as_str()
-                    .filter(|k| matches!(*k, "publish" | "edit" | "rollback" | "sync"))
-                    .ok_or("Invalid change.")?;
-                let _ = write!(versions, "  {kind} v{v}");
-            }
-        }
+        let input = p["input"].as_i64().ok_or("Missing input count.")?;
+        let output = p["output"].as_i64().ok_or("Missing output count.")?;
+        let versions: String = versions(data, day)?
+            .iter()
+            .map(|v| format!("  {v}"))
+            .collect();
         if calls == 0 && versions.is_empty() {
             continue;
         }
@@ -135,10 +295,7 @@ fn render(data: &Value, machine: bool) -> Result<String, String> {
         totals["calls"]
     );
     for row in data["rows"].as_array().ok_or("Invalid usage response.")? {
-        let name = row["name"]
-            .as_str()
-            .filter(|s| crate::valid_name(s))
-            .ok_or("Invalid usage label.")?;
+        let name = name(&row["name"])?;
         let _ = write!(
             lines,
             "\n{name}  {}  {}  {}",
@@ -213,9 +370,9 @@ pub fn send(
 pub fn team(db: &Store, session: &Session, cmd: &Command, machine: bool) -> Result<String, String> {
     match cmd {
         Command::Usage(opts) if opts.trend.is_some() => {
-            trend(&session.request("trend", Some(opts.body()))?, machine)
+            opts.show_trend(&session.request("trend", Some(opts.body()))?, machine)
         }
-        Command::Usage(opts) => render(&session.request("usage", Some(opts.body()))?, machine),
+        Command::Usage(opts) => opts.show(&session.request("usage", Some(opts.body()))?, machine),
         Command::Report {
             source,
             reconcile,

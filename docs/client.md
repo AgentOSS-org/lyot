@@ -1,6 +1,6 @@
 # Lyot client
 
-The [Linux installer](https://lyot.dev/docs#build) puts the CLI and server in `~/.local/bin`. Try `~/.local/bin/lyot demo --stats` to filter a sample inbox offline. Run `~/.local/bin/lyot skill` for the instructions you can give an agent.
+The [Linux installer](https://lyot.dev/docs#build) puts the CLI and server in `~/.local/bin`. Try `~/.local/bin/lyot demo` to see a sample build report filtered offline, then `your-command | lyot try` to see what your own JSON costs. Run `~/.local/bin/lyot skill` for the instructions you can give an agent.
 
 ## Use a standalone client archive
 
@@ -41,7 +41,7 @@ The last two commands take the field out again. The table returns to two columns
 
 To test schema drift, preview a rename and restore the original profile in a temporary workspace, run `python3 examples/schema_demo.py ./lyot`. Review docs/schema.md before enrolling a real source. The first guard moves its workspace to storage v2. Update all clients opening that workspace before enrollment.
 
-If a command answers `Check LYOT_HOME` although you never set it, an account other than yours can write to your home directory or to a directory above the data. The installer names that directory when it finishes. Remove group and world write access from it with `chmod go-w`, or point `LYOT_HOME` at a private directory.
+If a command says that other accounts can write to a parent of the data directory, run the `chmod go-w` command it prints, or point `LYOT_HOME` at a private directory. The archive’s installer also names that folder when it finishes. A group-writable folder is fine if you are the only member of your own group, as on a standard Ubuntu account.
 
 For upgrades, check the release and back up your workspace and existing files. Run the installer from the new archive. It prints the old file’s SHA-256 if the contents differ and says whether that file is the one it installed. After inspecting the current file, repeat with `--replace-sha256 OLD_DIGEST`. This protects local changes from accidental replacement. Verify the new archive separately before installing it.
 

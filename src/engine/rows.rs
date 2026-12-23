@@ -82,7 +82,7 @@ impl<'a> Row<'a> {
         for (i, key) in keys.into_iter().enumerate() {
             let value = fields.get(key).ok_or_else(|| {
                 format!(
-                    "Missing field at row {index}, column {}. Compare keep with the saved source.",
+                    "Missing field at row {index}, column {} of the kept fields.",
                     i + 1
                 )
             })?;

@@ -88,7 +88,7 @@ try{
     }
     // Marking words leaves the text a reader selects or copies untouched.
     await page.goto(site)
-    assert.equal(await page.locator('.steps pre').first().textContent(),
+    assert.equal(await page.locator('.steps pre',{hasText:'--stateless'}).first().textContent(),
       'lyot --stateless --stats --rows /failures --format table --keep job,error < examples/build-report.json')
     await page.close()
   }
@@ -136,7 +136,7 @@ try{
   assert.notEqual(await page.evaluate(()=>getComputedStyle(document.activeElement).outlineStyle),'none','Controls keep a visible focus ring')
   await page.getByRole('button',{name:'Review queue',exact:true}).click()
   await page.locator('.item').first().click()
-  const command=page.locator('.cmd code')
+  const command=page.locator('#work .cmd code')
   await command.waitFor()
   const text='lyot team preview ci.checks --proposal 1 < sample.json'
   assert.equal(await command.textContent(),text)
@@ -147,7 +147,7 @@ try{
     if(width===320)await shot(page,`evidence-${engine}-review-command`)
   }
   // The copy result has its own region, empty until used, so a screen reader is not told "Copy" on every redraw.
-  const said=()=>page.evaluate(()=>[...document.querySelectorAll('.cmd [aria-live],.cmd [role=status]')].map(node=>[node.tagName,node.textContent,node.getBoundingClientRect().width<=1]))
+  const said=()=>page.evaluate(()=>[...document.querySelectorAll('#work .cmd [aria-live],#work .cmd [role=status]')].map(node=>[node.tagName,node.textContent,node.getBoundingClientRect().width<=1]))
   assert.deepEqual(await said(),[['SPAN','',true]])
   if(engine==='chromium'){
     await page.getByRole('button',{name:'Copy',exact:true}).click()

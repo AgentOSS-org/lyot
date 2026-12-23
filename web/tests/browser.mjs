@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -88,6 +88,13 @@ try {
   assert.equal(await page.getByRole('navigation').count(),0)
   await page.getByText('Original tokens',{exact:true}).waitFor()
   await page.getByText('Filtered tokens',{exact:true}).waitFor()
+  // The suggested first command has to show a saving. Feed it the same report without the network.
+  const [download,first] = (await page.locator('.blank .cmd code').innerText()).split(' | lyot ')
+  assert.equal(download,'curl -fsSL https://lyot.dev/examples/build-report.json')
+  const practice = {...env,LYOT_WORKSPACE:'practice'}
+  execFileSync(binary,first.split(' '),{env:practice,input:await readFile('../examples/build-report.json')})
+  const {totals:saved} = JSON.parse(execFileSync(binary,['--json','usage'],{env:practice}))
+  assert.deepEqual([saved.calls,saved.input,saved.output],[1,8826,30])
   await page.locator('.count-info summary').press('Enter')
   await page.getByText('lyot reset-usage --yes',{exact:true}).waitFor()
   await page.locator('.count-info summary').press('Enter')

@@ -1,6 +1,22 @@
 # Lyot agent reference
 
-If the host already filters a tool, keep calling it normally. Never add a second filter. Use `lyot more` to find a recent source or `lyot more ID` to list cached omissions. Match the run to the right command. Metadata alone cannot restore missing values. Retrieve a specific cached value with `lyot show ID --field /exact/pointer`. Never repeat a consuming call to recover a field. Inspect the saved profile and use a trusted sample to test changes before applying them.
+## Start here
+
+Filter JSON in the shell before it enters your context. This saves nothing and works in a sandbox.
+
+`lyot --stateless --rows /failures --keep job,error --format table < report.json`
+
+`--rows` is the JSON Pointer to the list. `--keep` takes field names from each row, not nested paths. A missing field prints an error and exits 2, which is never an empty result. Use `jq` to select rows by value, compute or reach nested fields.
+
+If the host already filters a tool, keep calling it normally. Never add a second filter.
+
+## Recover a missing field
+
+First decide whether the command only reads. **If it does, run it again with the extra field in `--keep`.** For a command the host filters, pipe it into `lyot --stateless --format compact`. If it consumes or changes something, such as a queue pull, never repeat it to recover a field. Use its saved output or a cached run.
+
+Use `lyot more` to find a recent source or `lyot more ID` to list cached omissions. Match the run to the right command. `metadata only` means no values were kept and cannot restore missing ones. Retrieve a specific cached value with `lyot show ID --field /exact/pointer`. Inspect the saved profile and use a trusted sample to test changes before applying them.
+
+## Choose what to keep
 
 Shape each tool response for the current task. Filter JSON in the shell before it enters your context. Start with a view that preserves the facts needed to act, then measure and adjust it yourself. For a summary you might only need senders and text. For a reply, restore the ID. Keep failure, warning and pagination signals. A lower token count is useful only if the task still works.
 

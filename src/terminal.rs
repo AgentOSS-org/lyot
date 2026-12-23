@@ -1,0 +1,543 @@
+//! What a person sees. Pipes and --json never reach this module, so scripts
+//! and agents keep the plain output. Every line fits 80 columns and still
+//! reads correctly with styling off.
+use lyot::{
+    engine::{self, Costs, Profile},
+    store::{Recap, Stats, Tally},
+};
+use std::{
+    env,
+    fmt::Write,
+    io::{self, IsTerminal},
+};
+
+const REPORT: &str = include_str!("../examples/build-report.json");
+const COLUMNS: usize = 80;
+const BAR: i64 = 40;
+/// Rows and name width that leave room for the rest on an 80x24 screen.
+const FIELDS: usize = 6;
+const NAME: usize = 38;
+
+pub fn attached() -> bool {
+    io::stdout().is_terminal()
+}
+
+/// Bold only. It survives light, dark and monochrome themes.
+fn strong(text: &str, style: bool) -> String {
+    if style {
+        format!("\u{1b}[1m{text}\u{1b}[0m")
+    } else {
+        text.to_owned()
+    }
+}
+pub fn styled() -> bool {
+    env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        && env::var_os("TERM").is_some_and(|v| v != "dumb")
+}
+
+pub fn commas(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::from(if n < 0 { "-" } else { "" });
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn plural(n: i64, one: &str) -> String {
+    format!("{} {one}{}", commas(n), if n == 1 { "" } else { "s" })
+}
+
+/// Eighth-cell resolution. Any nonzero amount stays visible.
+fn bar(value: i64, largest: i64) -> String {
+    const PARTS: [&str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
+    if value <= 0 || largest <= 0 {
+        return String::new();
+    }
+    let (value, largest) = (i128::from(value), i128::from(largest));
+    let eighths = ((value * i128::from(BAR) * 8 + largest / 2) / largest).max(1);
+    let full = usize::try_from(eighths / 8).unwrap_or_default();
+    let part = usize::try_from(eighths % 8).unwrap_or_default();
+    format!("{}{}", "█".repeat(full), PARTS[part])
+}
+
+fn bars(input: i64, output: i64) -> String {
+    let largest = input.max(output);
+    let (before, after) = (commas(input), commas(output));
+    let width = before.len().max(after.len());
+    format!(
+        "  original  {:<40}  {before:>width$} tokens\n  filtered  {:<40}  {after:>width$} tokens",
+        bar(input, largest),
+        bar(output, largest),
+    )
+}
+
+/// One line that stays true when a filter added tokens instead of removing them.
+pub fn headline(t: Tally, style: bool) -> String {
+    let saved = t.input.saturating_sub(t.output);
+    let calls = plural(t.calls, "call");
+    match saved {
+        0 => format!("No change in tokens across {calls}"),
+        1.. => format!(
+            "{} kept out of context · {} less · {calls}",
+            strong(&plural(saved, "token"), style),
+            crate::usage::reduction(t.input, t.output),
+        ),
+        _ => format!(
+            "{} added by filtering across {calls}",
+            strong(&plural(saved.saturating_neg(), "token"), style)
+        ),
+    }
+}
+
+pub fn demo(style: bool) -> Result<String, String> {
+    let profile = Profile {
+        format: "table".into(),
+        rows: "/failures".into(),
+        keep: vec!["job".into(), "error".into()],
+        ..Profile::default()
+    };
+    let view = engine::render(REPORT, &profile)?;
+    let count = |n: usize| i64::try_from(n).map_err(|_| "Invalid token count.".to_owned());
+    let (input, output) = (count(view.input_tokens)?, count(view.output_tokens)?);
+    let shown = 4;
+    let lines = REPORT.lines().count();
+    let mut text = format!(
+        "A build failed. Your agent would read {} lines of JSON:\n",
+        commas(count(lines)?)
+    );
+    for line in REPORT.lines().take(shown) {
+        let _ = writeln!(text, "  {line}");
+    }
+    let hidden = count(lines.saturating_sub(shown))?;
+    let _ = write!(
+        text,
+        "  ... {} more lines\n\nWith Lyot it reads this (one line, wrapped here):\n  {}\n\n{}\n\n",
+        commas(hidden),
+        view.text
+            .replace("\"rows\":[[", "\"rows\":[\n    [")
+            .replace("],[", "],\n    ["),
+        bars(input, output),
+    );
+    let _ = write!(
+        text,
+        "{} All three errors are still there.
+Sample data, counted just now with {}. Nothing was saved or sent.
+
+See what your own JSON costs:
+  your-command | lyot try",
+        strong(
+            &format!("{}x less to read.", commas(input / output.max(1))),
+            style
+        ),
+        profile.tokenizer,
+    );
+    Ok(text)
+}
+
+/// Break a sentence at spaces so it fits the screen.
+fn fold(text: &str) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for word in text.split(' ') {
+        let len = word.chars().count();
+        if used > 0 && used + 1 + len > COLUMNS {
+            out.push('\n');
+            used = 0;
+        } else if used > 0 {
+            out.push(' ');
+            used += 1;
+        }
+        out.push_str(word);
+        used += len;
+    }
+    out
+}
+
+/// Costs of an unfamiliar document. `wrap` breaks a long command for a person.
+/// Without it the command stays on one line, for scripts and agents.
+pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
+    let count = |n: usize| i64::try_from(n).map_err(|_| "Invalid token count.".to_owned());
+    let input = count(c.input_tokens)?;
+    let total = plural(input, "token");
+    if c.records == 0 {
+        let note = c.note.as_deref().unwrap_or_default();
+        return Ok(fold(&format!("{total}. {note}")));
+    }
+    let place = if c.rows.is_empty() {
+        String::new()
+    } else {
+        format!(" at {}", c.rows)
+    };
+    let mut text = format!(
+        "{}{place}. The whole input is {total}.\n\n",
+        if c.reshape.is_some() {
+            format!("{} entries keyed by name", commas(count(c.records)?))
+        } else {
+            plural(count(c.records)?, "record")
+        }
+    );
+
+    let shown = &c.fields[..c.fields.len().min(FIELDS)];
+    let mut rows = Vec::with_capacity(shown.len() + 2);
+    let mut partial = false;
+    for f in shown {
+        let mark = if f.records < c.records { "*" } else { "" };
+        partial |= !mark.is_empty();
+        rows.push((format!("{}{mark}", f.name), count(f.tokens)?));
+    }
+    let listed: i64 = rows.iter().map(|r| r.1).sum();
+    let outside = count(c.outside_tokens)?;
+    let hidden = count(c.field_count - shown.len())?;
+    if hidden > 0 {
+        rows.push((plural(hidden, "more field"), input - listed - outside));
+    }
+    if outside > 0 {
+        let label = if c.reshape.is_some() {
+            "(entry names and the rest)"
+        } else if c.rows.is_empty() {
+            "(brackets and spacing)"
+        } else {
+            "(outside this list)"
+        };
+        rows.push((label.into(), outside));
+    }
+    let largest = rows.iter().map(|r| r.1).max().unwrap_or_default();
+    let name = rows
+        .iter()
+        .map(|r| r.0.chars().count())
+        .filter(|n| *n <= NAME)
+        .max()
+        .unwrap_or_default()
+        .max(5);
+    let width = total.len() - " tokens".len();
+    let width = width.max(6);
+    let _ = writeln!(text, "{:<name$}  {:>width$}  SHARE", "FIELD", "TOKENS");
+    for (label, tokens) in &rows {
+        // A long name gets its own line. Cutting it would hide what to type.
+        if label.chars().count() > name {
+            let _ = write!(text, "{label}\n{:name$}", "");
+        } else {
+            let _ = write!(text, "{label:<name$}");
+        }
+        let bar: String = bar(*tokens, largest * 2);
+        let share = crate::usage::share(*tokens, input);
+        let line = format!("  {:>width$}  {share:>5}  {bar}", commas(*tokens));
+        let _ = writeln!(text, "{}", line.trim_end());
+    }
+    if partial {
+        text.push_str("* Missing from some records, so --keep cannot use it.\n");
+    }
+
+    if let Some(note) = &c.note {
+        let _ = write!(text, "\n{}", fold(note));
+    }
+    if let Some(end) = &c.reshape {
+        let mut command = format!("your-command | {end}");
+        if wrap && command.chars().count() > COLUMNS - 2 {
+            command = format!(
+                "your-command |\n    {}",
+                end.replace(" | lyot try", " |\n    lyot try")
+            );
+        }
+        let _ = write!(text, "\n  {command}");
+    }
+    let Some(s) = &c.suggestion else {
+        return Ok(text);
+    };
+    let output = count(s.output_tokens)?;
+    let less = if input / output.max(1) >= 2 {
+        format!("{}x less to read.", commas(input / output.max(1)))
+    } else {
+        format!("{} less to read.", crate::usage::reduction(input, output))
+    };
+    let mut command = s.command.clone();
+    if wrap && command.chars().count() > COLUMNS - 2 {
+        command = command.replacen(" --keep", " \\\n    --keep", 1);
+    }
+    if s.keep.is_empty() {
+        let _ = write!(
+            text,
+            "
+A tighter layout still helps, and it keeps every field. Swap \"lyot try\" for:
+  {command}
+
+{}
+
+{} Nothing was saved or sent.",
+            bars(input, output),
+            strong(&less, style),
+        );
+    } else {
+        let _ = write!(
+            text,
+            "\nSwap \"lyot try\" for this, then change --keep to the fields you need:
+  {command}
+
+{}
+
+{} Keeps {} of {}{}.
+{}
+Picked by size and common name. Nothing was saved or sent.",
+            bars(input, output),
+            strong(&less, style),
+            s.keep.len(),
+            plural(count(c.field_count)?, "field"),
+            if c.rows.is_empty() {
+                ""
+            } else {
+                ", and nothing outside the list"
+            },
+            fold(&match c.fields.iter().find(|f| !s.keep.contains(&f.name)) {
+                Some(f) => format!(
+                    "Biggest field left out: {}. You decide what matters.",
+                    f.name
+                ),
+                None => "You decide what matters.".into(),
+            }),
+        );
+    }
+    Ok(text)
+}
+
+/// Totals only. This is the view people share, so no names and no data.
+pub fn stats(recap: &Recap, retained: Stats, style: bool) -> String {
+    let all = recap.all;
+    if all.calls == 0 {
+        return "Nothing counted yet.
+
+Name a source to start counting. Runs with --stateless are never counted.
+  your-command | lyot my.source --keep id,status"
+            .into();
+    }
+    let mut text = format!(
+        "{}\n\n{}\n",
+        headline(all, style),
+        bars(all.input, all.output)
+    );
+    if recap.today == all {
+        text.push_str("\nAll of it today (UTC).\n");
+    } else {
+        let row = |name: &str, t: Tally| {
+            vec![
+                name.to_owned(),
+                commas(t.calls),
+                commas(t.input),
+                commas(t.output),
+                commas(t.input.saturating_sub(t.output)),
+                crate::usage::reduction(t.input, t.output),
+            ]
+        };
+        let _ = writeln!(
+            text,
+            "\n{}",
+            table(
+                ["", "CALLS", "ORIGINAL", "FILTERED", "SAVED", "LESS"],
+                &[
+                    row("today (UTC)", recap.today),
+                    row("last 7 days", recap.week),
+                    row("all time", all),
+                ],
+            )
+        );
+    }
+    text.push_str("\nCounted on this machine by Lyot · lyot.dev");
+    // Piped totals cover history alone. Say so once the two differ.
+    let runs = i64::try_from(retained.runs).unwrap_or(i64::MAX);
+    if runs != all.calls || retained.cached > 0 {
+        let _ = write!(
+            text,
+            "\nHistory holds {}, {} with saved input.",
+            plural(runs, "run"),
+            retained.cached
+        );
+    }
+    text
+}
+
+/// Left-align the name, right-align the numbers. A name too long for the
+/// line gets its own, because a shortened name cannot be typed back.
+pub fn table<const N: usize>(head: [&str; N], rows: &[Vec<String>]) -> String {
+    let wide = |i: usize| {
+        rows.iter()
+            .filter_map(|r| r.get(i))
+            .map(|c| c.chars().count())
+            .chain([head[i].len()])
+            .max()
+            .unwrap_or_default()
+    };
+    let widths: Vec<usize> = (1..N).map(wide).collect();
+    let numbers: usize = widths.iter().map(|w| w + 2).sum();
+    let room = COLUMNS.saturating_sub(numbers).max(1);
+    let name = rows
+        .iter()
+        .filter_map(|r| r.first())
+        .map(String::len)
+        .filter(|n| *n <= room)
+        .chain([head[0].len()])
+        .max()
+        .unwrap_or_default();
+    let line = |cells: &[&str]| {
+        let first = cells.first().copied().unwrap_or_default();
+        let mut out = if first.len() > name {
+            format!("{first}\n{:name$}", "")
+        } else {
+            format!("{first:<name$}")
+        };
+        for (cell, w) in cells.iter().skip(1).zip(&widths) {
+            let _ = write!(out, "  {cell:>w$}");
+        }
+        out
+    };
+    let mut lines = vec![line(&head)];
+    for row in rows {
+        lines.push(line(&row.iter().map(String::as_str).collect::<Vec<_>>()));
+    }
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tally(calls: i64, input: i64, output: i64) -> Tally {
+        Tally {
+            calls,
+            input,
+            output,
+        }
+    }
+    const RETAINED: Stats = Stats {
+        runs: 2,
+        input_tokens: 0,
+        output_tokens: 0,
+        cached: 0,
+    };
+    fn fits(text: &str) {
+        for line in text.lines() {
+            assert!(line.chars().count() <= COLUMNS, "{line}");
+            assert_eq!(line, line.trim_end());
+        }
+    }
+
+    #[test]
+    fn demo_shows_the_published_sample_to_scale() {
+        let text = demo(false).unwrap();
+        fits(&text);
+        // The whole comparison and the next prompt fit a 24-row terminal.
+        assert!(text.lines().count() <= 23);
+        for part in [
+            "1,119 lines of JSON",
+            "1,115 more lines",
+            "8,826 tokens",
+            " 30 tokens",
+            "294x less",
+        ] {
+            assert!(text.contains(part), "{part}\n{text}");
+        }
+        for error in ["Payment timeout", "Index missing", "Health check failed"] {
+            assert_eq!(text.matches(error).count(), 1);
+        }
+        assert_eq!(bar(8826, 8826), "█".repeat(40));
+        assert_eq!(bar(30, 8826), "▏");
+        assert_eq!(
+            demo(true)
+                .unwrap()
+                .replace("\u{1b}[1m", "")
+                .replace("\u{1b}[0m", ""),
+            text
+        );
+    }
+
+    #[test]
+    fn costs_fit_the_screen_and_name_no_values() {
+        let long = "n".repeat(60);
+        let mut record = format!(
+            r#""id":7,"{long}":"canary","maybe":"canary","big":"{}""#,
+            "canary ".repeat(200)
+        );
+        for i in 0..40 {
+            let _ = write!(record, r#","extra_{i}":"canary {i}""#);
+        }
+        let other = record.replace(r#""maybe":"canary","#, "");
+        let input = format!(r#"{{"page":1,"items":[{{{record}}},{{{other}}}]}}"#);
+        let text = costs(&engine::costs(&input).unwrap(), true, false).unwrap();
+        fits(&text);
+        assert!(text.lines().count() <= 24, "{text}");
+        assert!(text.contains("Biggest field left out: big. You decide"));
+        assert!(!text.contains("canary"));
+        assert!(text.starts_with("2 records at /items."));
+        for part in [
+            "38 more fields",
+            "(outside this list)",
+            "You decide what matters",
+            "\n  lyot --stats --rows /items --keep id",
+        ] {
+            assert!(text.contains(part), "{part}\n{text}");
+        }
+        let secret = format!(r#"[{{"token":"{}"}}]"#, "canary ".repeat(60));
+        let map = r#"{"dependencies":{"canary-a":{"name":"x","size":1},"canary-b":{"name":"y","size":2}}}"#;
+        for input in ["[1,2,3]", "7", "[]", "{}", r#"[{"a":1},2]"#, &secret, map] {
+            let text = costs(&engine::costs(input).unwrap(), true, false).unwrap();
+            fits(&text);
+            assert!(!text.contains("less to read"), "{text}");
+            assert!(!text.contains("canary"), "{text}");
+        }
+    }
+
+    #[test]
+    fn stats_stay_true_and_narrow() {
+        let one = tally(2, 17_652, 71);
+        let first = stats(
+            &Recap {
+                today: one,
+                week: one,
+                all: one,
+            },
+            RETAINED,
+            false,
+        );
+        fits(&first);
+        assert!(first.starts_with("17,581 tokens kept out of context · 99.6% less · 2 calls"));
+        assert!(first.contains("All of it today"));
+        let big = tally(98_765_432, 987_654_321_098, 12_345_678_901);
+        let later = stats(
+            &Recap {
+                today: tally(0, 0, 0),
+                week: one,
+                all: big,
+            },
+            RETAINED,
+            false,
+        );
+        fits(&later);
+        assert!(later.contains("last 7 days"));
+        assert!(stats(&Recap::default(), RETAINED, false).starts_with("Nothing counted yet."));
+        assert_eq!(
+            headline(tally(1, 10, 13), false),
+            "3 tokens added by filtering across 1 call"
+        );
+        assert_eq!(
+            headline(tally(3, 5, 5), false),
+            "No change in tokens across 3 calls"
+        );
+    }
+
+    #[test]
+    fn numbers_and_long_names_align() {
+        assert_eq!(commas(0), "0");
+        assert_eq!(commas(999), "999");
+        assert_eq!(commas(-1_234_567), "-1,234,567");
+        let name = "a".repeat(96);
+        let row = |n: &str| vec![n.to_owned(), "1".into(), "1,000".into()];
+        let text = table(["SOURCE", "CALLS", "SAVED"], &[row("ci"), row(&name)]);
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines[0], "SOURCE  CALLS  SAVED");
+        assert_eq!(lines[1], "ci          1  1,000");
+        assert_eq!(lines[2], name);
+        assert_eq!(lines[3], "            1  1,000");
+    }
+}

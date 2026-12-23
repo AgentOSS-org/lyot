@@ -49,6 +49,13 @@ try {
   await page.goto(url.href)
   await page.locator('#token').waitFor()
   await check('signin')
+  // The operator of a new service has no administrator to ask for a token.
+  await page.locator('#first summary').click()
+  await page.getByText('(umask 077; LYOT_PROJECT=builds lyot-server team grant "$USER" admin > lyot-admin.token)',{exact:true}).waitFor()
+  await check('signin-first')
+  await page.setViewportSize({width:320,height:800})
+  await check('signin-first-mobile')
+  await page.setViewportSize({width:1360,height:930})
   const token = page.getByLabel('Access token')
   const go = async name=>{
     await btn(name).click()
