@@ -11,6 +11,7 @@ command -v python3 >/dev/null 2>&1 || {
 }
 exec python3 -IB - "$ALLOWED_SIGNERS_CONTENT" "$@" <<'PY'
 import argparse
+import errno
 import fcntl
 import grp
 import hashlib
@@ -124,6 +125,15 @@ def stage_files(stage, version, archive):
     (stage / RECEIPT).write_text(json.dumps(dict(version=version, hashes=hashes)))
 
 
+def has_acl(path):
+    # With an access list, the group bits no longer describe the group alone.
+    try:
+        os.getxattr(path, "system.posix_acl_access")
+    except OSError as e:
+        return e.errno not in (errno.ENODATA, errno.EOPNOTSUPP)
+    return True
+
+
 def private_group(gid):
     # Many distributions give each user a group of their own and umask 002, so
     # mkdir -p makes ~/.local/bin group-writable without sharing it with anyone.
@@ -159,7 +169,8 @@ def update(directory, package):
     require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid(),
             str(directory) + " must be a directory you own, not a symlink")
     require(not info.st_mode & 0o002 and
-            (not info.st_mode & 0o020 or private_group(info.st_gid)),
+            (not info.st_mode & 0o020 or
+             (private_group(info.st_gid) and not has_acl(directory))),
             "other accounts can write to " + str(directory) + ". Run: chmod go-w " +
             shlex.quote(str(directory)))
     lock = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)

@@ -1,4 +1,4 @@
-use super::{Checked, Result};
+use super::{Checked, Result, accounts};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, config::DbConfig};
 use rustix::{
     fd::OwnedFd,
@@ -8,7 +8,6 @@ use rustix::{
 };
 use std::{
     env,
-    os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
     time::Duration,
 };
@@ -16,6 +15,7 @@ use std::{
 const BAD_HOME: &str = "Set HOME or LYOT_HOME to an absolute path without .. in it.";
 const NO_ACCESS: &str =
     "Unable to open or create the Lyot data directory. Check that you own HOME or LYOT_HOME.";
+const HIDDEN: &str = "Lyot can't confirm who owns the path to its saved data, which is common inside a sandbox. Add --stateless to filter without saved data.";
 const LINKED: &str = "The path to the Lyot data directory includes a symlink or a file. Set LYOT_HOME to a real directory path, such as \"$(realpath ~)/.local/share/lyot\".";
 const NOT_PRIVATE: &str = "Other accounts can open the Lyot data directory. Run chmod 700 ~/.local/share/lyot, or chmod 700 \"$LYOT_HOME\" if you set it.";
 const BAD_FILE: &str =
@@ -57,8 +57,14 @@ pub(super) fn home() -> Result<PathBuf> {
     })
 }
 
-// Pin each ancestor while walking. Refuse writable untrusted ancestors. The
-// sticky exception permits a private child of /tmp but never /tmp as the home.
+// Linux reports owners that a user namespace does not map as 65534.
+fn foreign(owner: u32) -> &'static str {
+    if owner == 65534 { HIDDEN } else { NO_ACCESS }
+}
+
+// Pin each ancestor while walking. Refuse ancestors other accounts can write.
+// The sticky exception permits a private child of /tmp but never /tmp as the
+// home. The home itself needs mode 0700 even when its group is private.
 fn private_dir(path: &Path) -> Result<OwnedFd> {
     if !path.is_absolute()
         || path.file_name().is_none()
@@ -89,9 +95,9 @@ fn private_dir(path: &Path) -> Result<OwnedFd> {
         walked.push(name);
         let meta = fs::fstat(&next).map_err(|_| NO_ACCESS)?;
         if meta.st_uid != uid && meta.st_uid != 0 {
-            return Err(NO_ACCESS.into());
+            return Err(foreign(meta.st_uid).into());
         }
-        if meta.st_mode & 0o022 != 0 && meta.st_mode & 0o1000 == 0 {
+        if accounts::shared(&next, &meta) {
             return Err(if walked == path {
                 NOT_PRIVATE.into()
             } else {
@@ -115,8 +121,9 @@ fn private_dir(path: &Path) -> Result<OwnedFd> {
 fn shared_parents(path: &Path, first: &Path) -> String {
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let shared = |dir: &&Path| {
-        std::fs::symlink_metadata(dir)
-            .is_ok_and(|m| m.is_dir() && m.mode() & 0o022 != 0 && m.mode() & 0o1000 == 0)
+        fs::open(*dir, DIRECTORY, Mode::empty())
+            .and_then(|dir| Ok(accounts::shared(&dir, &fs::fstat(&dir)?)))
+            .unwrap_or(false)
     };
     let mut dirs: Vec<_> = path
         .ancestors()
@@ -294,6 +301,12 @@ fn check_version(db: &Connection) -> Result<i64> {
 mod tests {
     use super::*;
     use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn hidden_owner_suggests_stateless() {
+        assert!(foreign(65534).contains("--stateless"));
+        assert!(!foreign(1001).contains("--stateless"));
+    }
 
     #[test]
     fn disappearing_sidecar_requires_a_fresh_safe_lookup() {

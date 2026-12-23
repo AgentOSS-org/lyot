@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import runpy
 import shutil
 import subprocess
 import sys
@@ -117,7 +118,7 @@ class FirstRun(unittest.TestCase):
         parents = [self.root / ".local", self.root / ".local/share"]
         for path in parents:
             path.mkdir()
-            path.chmod(0o775)
+            path.chmod(0o777)
         self.assertIn("chmod go-w ~/.local ~/.local/share and", refused())
         parents[0].chmod(0o755)
         self.assertIn("chmod go-w ~/.local/share and", refused())
@@ -135,6 +136,29 @@ class FirstRun(unittest.TestCase):
         self.assertIn("symlink", refused())
         self.env["HOME"] = "relative"
         self.assertIn("absolute path", refused())
+
+    def test_private_group_directories_need_no_chmod(self):
+        # A plain mkdir under Ubuntu's umask 002 makes these modes.
+        del self.env["LYOT_HOME"]
+        parents = [self.root / ".local", self.root / ".local/share"]
+        for path in (self.root, *parents):
+            path.mkdir(exist_ok=True)
+            path.chmod(0o775)
+        rule = runpy.run_path(str(ROOT / "scripts/install.py"))
+        if not rule["private_group"](self.root.stat().st_gid):
+            self.assertIn("chmod go-w", self.cli(data=b"{}", status=2))
+            self.skipTest("This account shares its primary group")
+        self.assertEqual(self.cli(data=b"{}"), "{}\n")
+        data = parents[1] / "lyot"
+        self.assertEqual(data.stat().st_mode & 0o777, 0o700)
+        data.chmod(0o770)
+        self.assertIn("chmod 700", self.cli(data=b"{}", status=2))
+        data.chmod(0o700)
+        if shutil.which("setfacl"):
+            subprocess.run(["setfacl", "-m", "u:65533:rwx", parents[0]], check=True)
+            self.assertIn("chmod go-w ~/.local and", self.cli(data=b"{}", status=2))
+            subprocess.run(["chmod", "go-w", parents[0]], check=True)
+            self.assertEqual(self.cli(data=b"{}"), "{}\n")
 
     def test_help_scope(self):
         self.assertIn("team_demo.py --check ./lyot", self.cli("team"))

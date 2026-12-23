@@ -5,11 +5,14 @@ replace a file it cannot account for, a newer version or a link. A small receipt
 state directory records what it installed so a later run can tell an upgrade from a downgrade.
 """
 import argparse
+import errno
 import fcntl
+import grp
 import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import signal
 import stat
@@ -46,21 +49,48 @@ def order(version):
     return int(major), int(minor), int(patch), pre is None, pre or ""
 
 
+def has_acl(path):
+    """With an access list, the group bits no longer describe the group alone."""
+    try:
+        os.getxattr(path, "system.posix_acl_access")
+    except OSError as e:
+        return e.errno not in (errno.ENODATA, errno.EOPNOTSUPP)
+    return True
+
+
+def private_group(gid):
+    """Many distributions give each user a group of their own and umask 002. Nobody else can use it."""
+    user = pwd.getpwuid(os.getuid())
+    try:
+        group = grp.getgrgid(gid)
+    except KeyError:
+        return False
+    return (gid == user.pw_gid and group.gr_name == user.pw_name and
+            set(group.gr_mem) <= {user.pw_name} and
+            all(u.pw_name == user.pw_name for u in pwd.getpwall() if u.pw_gid == gid))
+
+
+def shared(path, st):
+    """Tell whether other accounts can write to a directory. The client applies the same rule."""
+    if not st.st_mode & 0o022:
+        return False
+    return bool(st.st_mode & 0o002) or has_acl(path) or not private_group(st.st_gid)
+
+
 def private(directory):
     """Create missing ancestors for the owner only and return a trusted directory."""
     directory = directory.expanduser().absolute()
     if directory != directory.resolve():
         raise SystemExit("Choose a directory without symlinks or parent traversal.")
-    # pathlib applies mode only to the leaf. A group-writable ~/.local also
-    # prevents the CLI from creating its private data directory.
+    # pathlib applies mode only to the leaf, so parents need the mask.
     mask = os.umask(0o077)
     try:
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     finally:
         os.umask(mask)
     st = directory.stat()
-    if st.st_uid != os.getuid() or st.st_mode & 0o022:
-        raise SystemExit("Use a directory you own without group or world write access.")
+    if st.st_uid != os.getuid() or shared(directory, st):
+        raise SystemExit("Use a directory you own that other accounts can't write to.")
     return directory
 
 
@@ -221,7 +251,7 @@ def advise(role):
             st = path.stat()
         except OSError:
             break
-        if st.st_uid not in (0, os.getuid()) or (st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX):
+        if st.st_uid not in (0, os.getuid()) or (shared(path, st) and not st.st_mode & stat.S_ISVTX):
             print(f"Note: lyot will not keep data below {path} because other accounts can write there. "
                   f"Run chmod go-w {path} or set LYOT_HOME to a private directory.", file=sys.stderr)
             break

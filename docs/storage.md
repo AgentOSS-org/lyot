@@ -51,7 +51,11 @@ The first applicable location holds `WORKSPACE.sqlite3` and SQLite sidecars.
 2. `$FIELDKEEP_HOME` when supplied and `$LYOT_HOME` is absent
 3. The `lyot` directory under `$XDG_DATA_HOME`, or under `$HOME/.local/share` if the XDG setting is absent or empty. If only the older `fieldkeep` directory exists there, Lyot uses it. See [migration](migration.md) before selecting a backup directory.
 
-Use an absolute path on a local filesystem that supports file locks and SQLite WAL. Let Lyot create its private directory, or create a new one with mode 0700. Do not point it at a shared project folder. The application opens each ancestor without following symlinks, checks ownership and rejects writable, non-sticky shared ancestors. It rejects linked or nonprivate database files and sidecars. When it refuses a directory, the error names the problem and usually the command that fixes it. The most common cause is a group-writable `~/.local`, fixed with `chmod go-w ~/.local ~/.local/share`. The database and its sidecars should be regular files owned by the current user with mode 0600. The source and workspace names accept 1–96 ASCII letters, digits, dots, underscores and hyphens, beginning with a letter or digit.
+Use an absolute path on a local filesystem that supports file locks and SQLite WAL. Let Lyot create its private directory, or create a new one with mode 0700. Do not point it at a shared project folder. The application opens each ancestor without following symlinks, checks ownership and rejects non-sticky ancestors that other accounts can write to. It rejects linked or nonprivate database files and sidecars. When it refuses a directory, the error names the problem and usually the command that fixes it.
+
+Ubuntu, Debian and other distributions give each user a private group and create group-writable folders. Lyot accepts a group-writable ancestor when the group is your primary group, has your username and has no other member in `/etc/passwd` or `/etc/group`. It still refuses the ancestor if that cannot be confirmed, or if the folder has an access list. Accounts from a directory service such as LDAP are not in those files, so Lyot cannot see one that shares your group number. The data directory itself always needs mode 0700.
+
+The database and its sidecars should be regular files owned by the current user with mode 0600. The source and workspace names accept 1–96 ASCII letters, digits, dots, underscores and hyphens, beginning with a letter or digit.
 
 ## Recover a workspace
 

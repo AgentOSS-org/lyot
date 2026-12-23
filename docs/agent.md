@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/AgentOSS-org/lyot/main/skills/lyot/
 cp ~/.agents/skills/lyot/SKILL.md ~/.claude/skills/lyot/SKILL.md
 ```
 
-The skill is [one short Markdown file](../skills/lyot/SKILL.md). Read it before you install it. From a checkout, copy `skills/lyot/SKILL.md` instead of downloading it. `lyot skill` prints the copy built into your version, and v0.1.0 has an older one that does not show the agent how to filter.
+The skill is [one short Markdown file](../skills/lyot/SKILL.md). Read it before you install it. From a checkout, copy `skills/lyot/SKILL.md` instead of downloading it. `lyot skill` prints the copy built into your version.
 
 | Agent | Reads the skill from | Call it by name | Checked |
 | --- | --- | --- | --- |
@@ -48,8 +48,8 @@ The agent should run a `lyot` command and read three rows. That is 30 tokens ins
 ### If it does not work
 
 - **`lyot: command not found`.** The agent’s shell needs `~/.local/bin` on its PATH. Add it to your shell profile and restart the agent.
-- **`Check LYOT_HOME`, in your own terminal.** Lyot will not save data under a folder that other accounts can write to. `ls -ld ~ ~/.local ~/.local/share` shows a `w` in the sixth position for the folder to fix. Run `chmod go-w` on it. On Ubuntu and Debian, a plain `mkdir` or another tool may have created `~/.local/share` this way.
-- **`Check LYOT_HOME`, only inside Codex.** The Codex sandbox on Linux blocks saved filters and history in v0.1.0. Use `--stateless`, which the skill does by default.
+- **`Other accounts can write to a parent of the Lyot data directory`.** Lyot will not save data under a folder that other accounts can write to. The message names the folders and the `chmod go-w` command that fixes them.
+- **`Lyot can't confirm who owns the path to its saved data`.** The Codex sandbox on Linux hides folder owners, so saved filters and history do not work there. Use `--stateless`, which the skill does by default.
 
 ## When to use jq or gh instead
 

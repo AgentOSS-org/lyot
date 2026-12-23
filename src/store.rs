@@ -8,6 +8,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod accounts;
 pub mod enrollment;
 pub use enrollment::Enrollment;
 mod files;

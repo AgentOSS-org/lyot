@@ -1,4 +1,5 @@
 """Offline release lifecycle using disposable OpenSSH keys and a local curl stub."""
+import errno
 import grp
 import hashlib
 import io
@@ -26,7 +27,7 @@ def private_groups():
     """A group counts as private only if nobody else can hold it."""
     source = INSTALLER.read_text()
     body = re.search(r"(?ms)^def private_group\(.*?(?=^def )", source).group()
-    scope = dict(os=os, pwd=pwd, grp=grp)
+    scope = dict(os=os, pwd=pwd, grp=grp, errno=errno)
     exec(body, scope)
     me = Row(pw_name="dev", pw_gid=1000)
     other = Row(pw_name="eve", pw_gid=1001)
@@ -44,6 +45,12 @@ def private_groups():
             assert scope["private_group"](gid) is expected, label
     with mock.patch.object(grp, "getgrgid", side_effect=KeyError):
         assert scope["private_group"](1000) is False
+    body = re.search(r"(?ms)^def has_acl\(.*?(?=^def )", source).group()
+    exec(body, scope)
+    for result, expected in ((b"acl", True), (OSError(errno.ENODATA, ""), False),
+                             (OSError(errno.EOPNOTSUPP, ""), False), (OSError(errno.EACCES, ""), True)):
+        with mock.patch.object(os, "getxattr", side_effect=[result]):
+            assert scope["has_acl"]("/") is expected, result
     print("PASS private group rules")
     return scope["private_group"](os.getgid())
 

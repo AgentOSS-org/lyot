@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import runpy
 import shutil
 import signal
 import subprocess
@@ -289,23 +290,32 @@ def environment(base, old, new):
     require("Missing server" in fresh.run(new, "server", ok=False), "Missing component")
     require(not fresh.bin.exists() or not any(fresh.bin.iterdir()), "A refused archive installed something")
     fresh.run(new, "client", "--replace-sha256", "0" * 64, ok=False)
-    # A destination through a symlink or owned by a group is refused.
+    # A destination through a symlink or open to other accounts is refused.
     target = fresh.path / "real-bin"
     target.mkdir(mode=0o700)
     (fresh.path / "link-bin").symlink_to(target)
     fresh.run(new, "client", "--dir", "link-bin", ok=False)
     shared = fresh.path / "shared-bin"
     shared.mkdir()
-    shared.chmod(0o775)
+    shared.chmod(0o777)
     fresh.run(new, "client", "--dir", str(shared), ok=False)
     require(not any(target.iterdir()) and not any(shared.iterdir()), "An unsafe directory received a file")
     fresh.run(new, "client", "--dir", str(target))
     require(digest(target / "lyot") == digest(new / "lyot"), "Custom directory")
     fresh.untouched()
     # A home that others can write to breaks the client's data directory. Say so at install time.
-    loose = Home(base, "loose", mode=0o775)
+    loose = Home(base, "loose", mode=0o777)
     out = loose.run(new, "client")
-    require("Installed" in out and f"chmod go-w {loose.path}" in out, "Missing advice for a group-writable home")
+    require("Installed" in out and f"chmod go-w {loose.path}" in out, "Missing advice for a shared home")
+    # Ubuntu's umask 002 makes this mode. It is fine while the group has no other member.
+    usual = Home(base, "usual", mode=0o775)
+    group = tempfile.TemporaryDirectory(dir=base)
+    os.chmod(group.name, 0o775)
+    private = runpy.run_path(str(INSTALLER))["shared"](group.name, os.stat(group.name)) is False
+    require(("Note:" not in usual.run(new, "client")) == private, "Advice for a group-writable home")
+    into = Path(group.name)
+    usual.run(new, "client", "--dir", str(into), ok=private)
+    require((into / "lyot").exists() == private, "Group-writable directory")
     require("Note:" not in home.run(old, "client", "--dir", str(home.path / "second")), "Unneeded advice")
     # Stock Python 3.10 is enough, for example on Ubuntu 22.04.
     tried = []
