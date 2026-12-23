@@ -14,7 +14,7 @@ lyot --stateless --rows /failures --keep job,error --format table < report.json
 
 - `--rows` is the JSON Pointer to the list. Leave it out when the whole input is the list.
 - `--keep` also reads nested values, as in `user.login`. If some records lack a field, write `'note?'`. It shows null there.
-- `--where job!=search` or `job=search` keeps only matching records, and `note!=null` those that have one. `?` works here too.
+- `--where job!=search` or `job=search` keeps only matching records, and `note!=null` those that have one, even an empty list. `?` works here too.
 - `--retain status,metadata` adds top-level fields you must not miss, such as errors, warnings and paging.
 - Use `jq` to compute, sort or compare sizes, or for a quick question about JSON you know. Ask the source for fewer fields if it can, as in `gh pr list --json number,title`.
 
