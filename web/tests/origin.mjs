@@ -73,7 +73,7 @@ try {
         if(shots) await page.screenshot({path:shots+'/lyot.dev-'+width+'.png'})
         await page.locator('#install').getByRole('link',{name:'Setup guide'}).click()
         assert.equal(page.url(),origin+'/docs#build')
-        assert.equal(await page.locator('#build + p code').innerText(),'~/.local/bin/lyot demo')
+        assert.deepEqual(await page.locator('#build + p code').allInnerTexts(),['~/.local/bin/lyot demo','lyot try'])
         await page.goto(origin+'/')
         assert.equal(await page.locator('#count').innerText(),'30')
         await page.locator('header .guide').click()

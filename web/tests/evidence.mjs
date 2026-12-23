@@ -88,7 +88,7 @@ try{
     }
     // Marking words leaves the text a reader selects or copies untouched.
     await page.goto(site)
-    assert.equal(await page.locator('.steps pre').first().textContent(),
+    assert.equal(await page.locator('.steps pre',{hasText:'--stateless'}).first().textContent(),
       'lyot --stateless --stats --rows /failures --format table --keep job,error < examples/build-report.json')
     await page.close()
   }
