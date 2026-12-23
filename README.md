@@ -74,12 +74,12 @@ referenced_workflows   2,015   2.8%  █▏
 (outside this list)       21  <0.1%  ▏
 
 Swap "lyot try" for this, then change --keep to the fields you need:
-  lyot --stats --rows /workflow_runs --keep id,name,event,status,conclusion
+  lyot --stats --rows /workflow_runs --keep id,name,event,conclusion,created_at
 
   original  ████████████████████████████████████████  71,544 tokens
-  filtered  ▏                                            203 tokens
+  filtered  ▏                                            324 tokens
 
-352x less to read. Keeps 5 of 35 fields, and nothing outside the list.
+220x less to read. Keeps 5 of 35 fields, and nothing outside the list.
 ```
 
 That is a real response from 23 December 2026, so your numbers will differ. `lyot try` prints field names but never values, and saves nothing.
