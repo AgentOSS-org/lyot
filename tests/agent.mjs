@@ -40,7 +40,18 @@ try {
   for (const key of Object.keys(process.env)) {
     if (key.startsWith('FIELDKEEP_') || key === 'LYOT_AGENT') delete process.env[key]
   }
-  assert.ok(invoke(['skill']).length < 360)
+  // Hosts put the description in every session and load the body on demand.
+  const skill = invoke(['skill'])
+  const [, name, about, body] = skill.match(/^---\nname: (.+)\ndescription: (.+)\n---\n([^]+)$/)
+  assert.equal(name, 'lyot')
+  assert.ok(about.length < 200 && body.length < 1800, `${about.length} ${body.length}`)
+  // Run the first documented command exactly as an agent would copy it.
+  const [example] = body.match(/^lyot --stateless .+(?= < report\.json$)/m)
+  assert.equal(invoke(example.split(' ').slice(1), large).trim(),
+    '{"columns":["job","error"],"rows":[["checkout","Payment timeout"],["search","Index missing"],["deploy","Health check failed"]]}')
+  const [retain] = body.match(/--retain \S+(?=`)/)
+  assert.ok(invoke([...example.split(' ').slice(1), ...retain.split(' ')], large).includes('"next_page":null'))
+  assert.match(invoke(['--stateless', '--rows', '/failures', '--keep', 'job,message', '--format', 'table'], large, 2), /Missing field/)
   assert.ok(invoke(['skill', '--full']).includes('Record your changes'))
   const tie = '{"x":1}'
   assert.equal(invoke(['present', 'small'], tie), tie)
@@ -79,6 +90,7 @@ try {
   for (const data of [unsafe, '{"private-value":', '{"a":1,"a":2}']) {
     const shown = await execute(data)
     assert.match(shown, /^Lyot E_INVALID/)
+    assert.match(shown, /only reads.+lyot --stateless --format compact/)
     assert.ok(!shown.includes('private-value'))
   }
   assert.equal(invoke(['usage', '--json']), original)
