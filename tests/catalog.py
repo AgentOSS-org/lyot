@@ -3,7 +3,6 @@ from contextlib import closing
 from http.client import HTTPConnection
 import json
 from pathlib import Path
-import select
 import sqlite3
 import subprocess
 import sys
@@ -11,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples"))
-from team_demo import CHECKS, sandbox
+from team_demo import CHECKS, first_line, sandbox
 
 BIN = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else ROOT / "target/release/lyot"
 
@@ -117,8 +116,7 @@ class Catalog(unittest.TestCase):
         with subprocess.Popen([BIN, "--json", "team", "watch"], env=lab.env("bob"),
                               stdout=subprocess.PIPE) as proc:
             try:
-                self.assertTrue(select.select([proc.stdout], [], [], 20)[0])
-                watched = json.loads(proc.stdout.readline())
+                watched = json.loads(first_line(proc, 20))
                 self.assertEqual(len(watched["profiles"]), 25)
                 self.assertEqual(watched["summary"], {"pinned": 1, "unchanged": 10001})
             finally:

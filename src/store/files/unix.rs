@@ -142,6 +142,7 @@ fn private_dir(path: &Path) -> Result<OwnedFd> {
 // relative to ~ only. Other paths stay out of the message.
 fn shared_parents(path: &Path, first: &Path) -> String {
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = crate::os::real(&home);
     let shared = |dir: &&Path| {
         fs::open(*dir, DIRECTORY, Mode::empty())
             .and_then(|dir| Ok(accounts::shared(&dir, &fs::fstat(&dir)?)))

@@ -68,7 +68,7 @@ class Windows(unittest.TestCase):
             out = self.call("run", "--", name, "pr", "list")
             self.assertEqual(out["source"], "gh.pr.list")
             self.assertNotIn("hidden", out["output"]["text"])
-        self.assertIn("PATH", self.call("run", "--", "lyot-missing", ok=False)["error"]["message"])
+        self.assertIn("Check PATH", self.call("run", "--", "lyot-missing", ok=False)["error"]["message"])
 
     def test_a_timeout_stops_every_process(self):
         beat = self.root / "beat"

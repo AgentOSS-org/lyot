@@ -278,7 +278,7 @@ mod platform {
     };
 
     // Ctrl+C ends this process, and the job then ends the rest.
-    pub(super) struct Tree(Job);
+    pub(super) struct Tree(&'static Job);
 
     impl Tree {
         pub(super) fn new() -> Result<Self, String> {
@@ -287,7 +287,9 @@ mod platform {
                 .map_err(|_| "Could not group the command with the processes it starts.".into())
         }
         pub(super) fn start(&self, command: &mut Command) -> io::Result<Child> {
-            command.spawn()
+            command.spawn().inspect_err(|_| {
+                let _ = self.0.release();
+            })
         }
         pub(super) fn interrupted(&self) -> bool {
             false
@@ -300,7 +302,6 @@ mod platform {
         pub(super) fn kill(self, child: &mut Child) {
             let _ = child.kill();
             let _ = child.wait();
-            std::mem::forget(self.0);
         }
     }
 

@@ -36,7 +36,8 @@ pub fn text(mut data: Vec<u8>) -> Option<String> {
             .is_empty()
             .then(|| char::decode_utf16(units).collect::<Result<_, _>>().ok())?;
     }
-    if data.starts_with(b"\xef\xbb\xbf") {
+    // Windows PowerShell can add the mark more than once.
+    while data.starts_with(b"\xef\xbb\xbf") {
         data.drain(..3);
     }
     String::from_utf8(data).ok()

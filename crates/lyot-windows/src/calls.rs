@@ -145,13 +145,15 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
     done(unsafe { CreateDirectoryW(name.as_ptr(), &rules) })
 }
 
-/// Ties every process started from now on to this one. If this process ends in
-/// any way before `release`, Windows ends them all.
+/// Ties every process started from now on to this one. If this process ends
+/// while it holds the job, Windows ends them all.
 #[derive(Debug)]
 pub struct Job(OwnedHandle);
 
 impl Job {
-    pub fn hold() -> io::Result<Self> {
+    /// This process is in the job too, so closing the handle would end it as
+    /// well. It therefore stays open for as long as the process runs.
+    pub fn hold() -> io::Result<&'static Self> {
         // SAFETY: Both arguments may be null: no special access and no name.
         let job = unsafe { CreateJobObjectW(null(), null()) };
         if job.is_null() {
@@ -160,14 +162,15 @@ impl Job {
         // SAFETY: The call above succeeded, so `job` is open and nothing else
         // will close it.
         let job = Self(unsafe { OwnedHandle::from_raw_handle(job) });
-        job.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
         // SAFETY: Both handles are open. The second is a constant.
         done(unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), GetCurrentProcess()) })?;
+        let job: &'static Self = Box::leak(Box::new(job));
+        job.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
         Ok(job)
     }
 
     /// Let processes that are still running outlive this one.
-    pub fn release(self) -> io::Result<()> {
+    pub fn release(&self) -> io::Result<()> {
         self.limit(0)
     }
 

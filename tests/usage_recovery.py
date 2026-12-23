@@ -4,7 +4,6 @@ from contextlib import closing, contextmanager
 import hashlib
 import os
 from pathlib import Path
-import select
 import sqlite3
 import subprocess
 import sys
@@ -15,7 +14,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples"))
-from team_demo import Lab, CHECKS
+from team_demo import CHECKS, Lab, first_line
 
 BIN = Path(sys.argv.pop(1)).resolve()
 
@@ -35,8 +34,7 @@ class Recovery(unittest.TestCase):
         with subprocess.Popen([self.lab.server, "team", "serve", "--port", self.lab.port],
                               env=self.lab.env(home), stdout=subprocess.PIPE, text=True) as proc:
             try:
-                self.assertTrue(select.select([proc.stdout], [], [], 10)[0])
-                url = urlsplit(proc.stdout.readline().strip())
+                url = urlsplit(first_line(proc, 10).strip())
                 self.assertEqual(url.hostname, "127.0.0.1")
                 self.assertTrue(url.port)
                 self.lab.port = str(url.port)
@@ -63,6 +61,7 @@ class Recovery(unittest.TestCase):
     def total(self):
         return self.run_as("riley", "team", "usage")["totals"]["calls"]
 
+    @unittest.skipUnless(sys.platform == "linux", "The backup tool needs Linux")
     def test_older_server_selection_daily_backfill_and_reset(self):
         run = self.run_as
         with self.host():
@@ -193,8 +192,7 @@ sys.stdin.read(1)
         with subprocess.Popen([sys.executable, "-IB", "-c", script, self.local],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as writer:
             try:
-                self.assertTrue(select.select([writer.stdout], [], [], 10)[0])
-                self.assertEqual(writer.stdout.readline(), b"uncommitted\n")
+                self.assertEqual(first_line(writer, 10).split(), [b"uncommitted"])
                 self.assertGreater(Path(str(self.local) + "-wal").stat().st_size, 32)
             finally:
                 writer.kill()

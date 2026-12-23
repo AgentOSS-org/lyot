@@ -5,6 +5,7 @@ use std::{
 };
 pub(super) fn tempdir() -> std::io::Result<tempfile::TempDir> {
     let mut dir = tempfile::Builder::new();
+    dir.prefix("lyot-");
     // On Windows the folder inherits a private access list from the profile.
     #[cfg(unix)]
     dir.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));

@@ -35,7 +35,8 @@ pub(super) fn home() -> Result<PathBuf> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(_) => Err(NO_ACCESS),
     };
-    let current = data.join("lyot");
+    // The Windows installer keeps the programs in lyot\\bin.
+    let current = data.join(if cfg!(windows) { r"lyot\data" } else { "lyot" });
     let old = data.join("fieldkeep");
     Ok(if !exists(&current)? && exists(&old)? {
         old

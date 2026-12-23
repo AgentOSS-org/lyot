@@ -553,6 +553,7 @@ fn marked_text_from_windows_tools_is_read() {
     for data in [
         json.into(),
         [b"\xef\xbb\xbf", json.as_bytes()].concat(),
+        [b"\xef\xbb\xbf\xef\xbb\xbf", json.as_bytes()].concat(),
         [b"\xff\xfe".as_slice(), &wide(json)].concat(),
     ] {
         assert_eq!(text(data).as_deref(), Some(json));
