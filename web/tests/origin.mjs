@@ -59,12 +59,22 @@ try {
       assert.equal(await page.locator('h1').count(),1)
       await page.evaluate(()=>document.fonts.ready)
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),path)
+      if(path==='/' || path==='/docs'){
+        const command=page.locator('pre[data-copy="Copy install command"]')
+        assert.equal(await command.textContent(),'curl -fsSL https://get.lyot.dev/install.sh | sh')
+        assert.ok(await page.getByRole('button',{name:'Copy install command'}).isVisible())
+        assert.equal(await page.locator('a[href$="/install.sh"]').count(),0)
+      }
       targets.set(path,await page.locator('[id]').evaluateAll(els=>els.map(e=>e.id)))
       for (const href of await page.locator('a').evaluateAll(els=>els.map(a=>a.href))) {
         if(new URL(href).origin===origin)links.add(href)
       }
       if(path==='/'){
         if(shots) await page.screenshot({path:shots+'/lyot.dev-'+width+'.png'})
+        await page.locator('#install').getByRole('link',{name:'Setup guide'}).click()
+        assert.equal(page.url(),origin+'/docs#build')
+        assert.equal(await page.locator('#build + p code').innerText(),'~/.local/bin/lyot demo')
+        await page.goto(origin+'/')
         assert.equal(await page.locator('#count').innerText(),'30')
         await page.locator('header .guide').click()
         assert.equal(page.url(),origin+'/#compare')

@@ -2,7 +2,7 @@
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>{title} · Lyot</title><link rel="icon" href="/brand/mark.svg">
-<link rel="stylesheet" href="/assets/site-6723d32890.css"></head><body>
+<link rel="stylesheet" href="/assets/site-e6e162369b.css"></head><body>
 <main class="mailbox"><article><h1>{title}</h1>{detail}
 <p>This is Lyot’s local test mailbox. No email is sent. The demo expires after ten minutes.</p>
 <a href="/">Return to Lyot</a></article></main><footer>

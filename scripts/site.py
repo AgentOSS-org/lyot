@@ -184,10 +184,18 @@ def answer():
     <details class="extra"><summary>With run IDs · {extended} tokens</summary><p>The deployment failed in run <strong>{failures[-1]['run']}</strong>. Now you know which log to request. The three IDs add {delta} tokens.</p>{table(True)}<pre class="result">{escape(logs['text'])}</pre></details>
     </div>'''
 
+install_command='curl -fsSL https://get.lyot.dev/install.sh | sh'
+install_from_source='cargo install --locked --path . --bin lyot'
+install_example=f'<pre data-copy="Copy install command">{install_command}</pre>'
+
 page('/','Filter JSON before it reaches your AI agent',f'Lyot filters tool output on your machine. See how three errors from a sample build report fit in {cost} tokens instead of {original:,}.',f'''
 <div class="hero">
 <div class="lead"><h1>Give your AI agent <span>just the JSON it needs.</span></h1>
 <p>Lyot filters JSON on your computer before your agent reads it. Here, all three build errors fit in <strong>{cost} tokens</strong> instead of <strong>{original:,}</strong>.</p></div>
+<div class="steps quick-install" id="install">
+<div><strong>Install Lyot</strong> <span>Linux x86-64</span> <a href="/docs#build">Setup guide →</a></div>
+{install_example}
+</div>
 <section id="compare" aria-label="Filter a sample build report" tabindex="-1">
 <div class="input">
 <div class="bar"><strong>Sample build report</strong>
@@ -226,7 +234,7 @@ page('/agents','Agent workflows','Teach a shell agent to extract failed jobs fro
 <p><a href="/docs#agents">Give your agent the CLI instructions →</a></p></div>
 {answer()}</section>
 <section class="walk" id="practice"><div><h2>Make the change yourself.</h2>
-<p>If you have the <a href="/docs#build">command line tool</a>, run these commands from the folder containing the sample’s <code>examples</code> directory. Both reads use the same synthetic file. The saved rule applies only to <code>ci.release</code> in the practice workspace.</p>
+<p><a href="/docs#build">Install Lyot</a>, then run these commands from the folder containing the sample’s <code>examples</code> directory. Both reads use the same synthetic file. The saved rule applies only to <code>ci.release</code> in the practice workspace.</p>
 <p>For a live command with side effects, avoid a second pull. Replay needs an explicitly cached response. Check <a href="/privacy">plaintext storage and retention</a> first.</p></div>
 <div class="steps"><h3>Save a two-column view</h3>
 <pre>export LYOT_WORKSPACE="release-$(date +%s)"
@@ -294,11 +302,18 @@ lyot usage --query release --sort calls</pre>
 page('/docs','Try Lyot with a sample build report','Try the filter in your browser, download the example JSON and learn how to use Lyot from the command line.',f'''<article><h1>Try Lyot in your browser.</h1>
 <p>Open the <a href="/#compare">sample build report</a> and select <strong>Add run IDs</strong>. You’ll see that the failed deployment was run 7843. The extra column takes the filtered response from {cost} to {extended} tokens.</p>
 <p><a href="https://get.lyot.dev/">Download the example files</a> to compare the full report with the two filtered results. You can open all three in a text editor.</p>
-<h2 id="build">Use the command line</h2>
-<p>The Linux installer isn’t public yet. If you already have Lyot, run <code>lyot demo</code> to try a sample inbox offline. The rest of this guide assumes you have the command line tool or a source checkout.</p>
+<h2 id="build">Install Lyot on Linux</h2>
+<p>Run this command on x86-64 Linux. Then try <code>~/.local/bin/lyot demo</code> to filter a sample inbox offline.</p>
+{install_example}
+<p>The shell script verifies the release signatures and checksums, then installs <code>lyot</code> and <code>lyot-server</code> in <code>~/.local/bin</code>. It leaves the server stopped.</p>
+<p>You’ll need glibc 2.34 or newer, libgcc_s, curl, Python 3.8 or newer and OpenSSH with <code>ssh-keygen -Y verify</code> support.</p>
+<p>If your shell can’t find <code>lyot</code>, add the install directory to your path for this session.</p>
+<pre>export PATH="$HOME/.local/bin:$PATH"</pre>
 <p>For instructions your agent can read, open <a href="/llms.txt">llms.txt</a>.</p>
 <h2>Build from source</h2>
-<p>If you have a trusted source checkout, start in its root on Linux x86-64 with Rust 1.100.1 and a C compiler. The first build downloads dependencies. Keep this shell open for the examples.</p>
+<p>To install just the CLI, run this from the root of a trusted source checkout on Linux x86-64 with Rust 1.100.1 and a C compiler.</p>
+<pre data-copy="Copy source install command">{install_from_source}</pre>
+<p>With Cargo’s bin directory on your path, run <code>lyot demo</code>. To build both the CLI and server locally instead, use the following commands. Keep this shell open for the examples.</p>
 <pre>cargo build --release --locked
 export PATH="$PWD/target/release:$PATH"
 lyot demo</pre>
@@ -311,7 +326,7 @@ lyot demo</pre></details>
 <pre class="result">{escape(chat['text'])}</pre>
 <p>For a read-only view of local usage, run <code>lyot-server ui</code> and open the private link on this machine. Press Ctrl+C to stop it.</p>
 <h2 id="report">Filter the full release report</h2>
-<p>Save the sample as <code>examples/build-report.json</code> or use the copy in your checkout. Extract the three failures, then add the run IDs. Look for {original:,} input tokens, {cost} in the first table and {extended} in the second.</p>
+<p>Save the <a href="https://get.lyot.dev/examples/build-report.json">full report</a> as <code>examples/build-report.json</code> or use the copy in your checkout. Extract the three failures, then add the run IDs. Look for {original:,} input tokens, {cost} in the first table and {extended} in the second.</p>
 <pre>{cli()}
 {cli(',run')}</pre>
 <h2>Choose the right view</h2>
@@ -332,7 +347,7 @@ lyot checks &lt; examples/checks.json</pre>
 <pre>lyot --stateless --format compact &lt; examples/checks.json
 lyot undo checks</pre>
 <h2 id="agents">Give an agent control of its view</h2>
-<p>If you have <a href="/docs#build">Lyot installed</a>, check that your shell agent can find <code>lyot</code> on its PATH. For automatic views, see <code>docs/agent.md</code> in the source or client bundle. The optional OpenCode hook filters only the commands you select. A brief hint points to <code>lyot more</code> when fields are hidden. For manual use, load the short skill once with the command below.</p>
+<p><a href="/docs#build">Install Lyot</a> and check that your shell agent can find <code>lyot</code> on its PATH. For automatic views, see <code>docs/agent.md</code> in the source or client bundle. The optional OpenCode hook filters only the commands you select. A brief hint points to <code>lyot more</code> when fields are hidden. For manual use, load the short skill once with the command below.</p>
 <pre>lyot skill</pre>
 <p>Give the agent shell access and let it pipe JSON through Lyot before reading the result. It can use <code>benchmark</code> to compare views, set a token budget and change the rule when its task changes. No service is needed for solo use. Try this in a disposable workspace.</p>
 <pre>export LYOT_WORKSPACE="agent-$(date +%s)"
@@ -397,8 +412,8 @@ page('/downloads','Lyot example files','Download the original build report and t
 <p>Open these samples in a text editor to see exactly what your agent would read. All three describe the same failed build.</p>
 <ul>{"".join(sample_links)}</ul>
 <p>These files use synthetic data. Token counts use <code>o200k_base</code> and exclude the final newline of the filtered output.</p>
-<h2>Looking for the Linux installer?</h2>
-<p>The first Linux release is still in review. You can <a href="/#compare">try the filter in your browser</a> without installing anything.</p></section>''')
+<h2>Run the example yourself</h2>
+<p><a href="/docs#build">Install Lyot on Linux</a> to filter the report in your terminal, or <a href="/#compare">try it in your browser</a>.</p></section>''')
 page('/404','Page unavailable','Return to Lyot.','<article><h1>This page is missing.</h1><a href="/">Return to Lyot</a></article>')
 (site/'robots.txt').write_text(f'User-agent: *\nDisallow: /\nSitemap: {url}/sitemap.xml\n')
 (site/'sitemap.xml').write_text('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+''.join(f'<url><loc>{url}{p}</loc></url>' for p in ['/','/features','/agents','/teams','/docs','/security','/privacy'])+'</urlset>')
@@ -407,11 +422,11 @@ page('/404','Page unavailable','Return to Lyot.','<article><h1>This page is miss
 
 > Lyot filters JSON on your computer before a coding agent reads it. Choose the fields to keep, measure the token count and save the filter for reuse.
 
-The Linux installer is not public yet. Try the browser example or download sample JSON from https://get.lyot.dev/. The CLI works offline. Team sharing is opt-in and uses a separate, self-hosted service.
+The CLI filters JSON offline. Download the sample report from https://get.lyot.dev/examples/build-report.json. Team sharing is opt-in and uses a separate, self-hosted service.
 
 ## First run
 
-- [Command line]({url}/docs#build) — With an existing installation, run `lyot demo`. Save the report under `examples/build-report.json` to reproduce the browser example.
+- [Command line]({url}/docs#build) — On x86-64 Linux, install with `{install_command}` and run `~/.local/bin/lyot demo`. Save the report under `examples/build-report.json` to reproduce the browser example.
 - [Build report]({url}/#compare) — On the synthetic examples/build-report.json, o200k_base measures {original} original tokens, {minimum} minified, {cost} for job and error or {extended} with run IDs. Try `lyot --stateless --stats {args} < examples/build-report.json`. The input already groups failures.
 - [Field selection]({url}/features) — Use `lyot resolve` to check the source before editing. Preserve errors and pagination. Use stateless compact JSON when every field matters.
 - [Add run IDs]({url}/agents#replay) — Agents can save a field with `lyot add`. For automatic views the optional OpenCode hook filters configured commands. `lyot more` lists recent runs. Replay requires an explicitly cached original. Avoid repeating a consuming command.

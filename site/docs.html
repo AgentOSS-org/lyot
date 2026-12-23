@@ -6,18 +6,25 @@
 <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
 <meta property="og:description" content="Try the filter in your browser, download the example JSON and learn how to use Lyot from the command line."><meta property="og:image:alt" content="Lyot filters a synthetic build report from 8,826 to 30 tokens, keeping job names and errors."><meta property="og:title" content="Try Lyot with a sample build report · Lyot"><meta property="og:image" content="https://lyot.dev/brand/og-card.png"><meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="https://lyot.dev/docs"><link rel="icon" href="/brand/mark.svg">
-<link rel="stylesheet" href="/assets/site-6723d32890.css"><script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "name": "Try Lyot with a sample build report", "description": "Try the filter in your browser, download the example JSON and learn how to use Lyot from the command line.", "url": "https://lyot.dev/docs"}</script><script defer src="/assets/demo-99eba6484d.js"></script>
+<link rel="stylesheet" href="/assets/site-e6e162369b.css"><script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "name": "Try Lyot with a sample build report", "description": "Try the filter in your browser, download the example JSON and learn how to use Lyot from the command line.", "url": "https://lyot.dev/docs"}</script><script defer src="/assets/demo-99eba6484d.js"></script>
 </head><body><a class="skip" href="#main">Skip to content</a><header><a href="/" class="brand"><picture><source media="(prefers-color-scheme:dark)" srcset="/brand/logo.reverse.svg"><img src="/brand/logo.svg" width="108" height="36" alt="Lyot"></picture></a>
 <nav aria-label="Main"><a href="/features">Features</a><a href="/agents">Agents</a><a href="/teams">Teams</a><a href="/docs" aria-current="page">Docs</a><a href="/security">Security</a></nav>
 <a class="guide" href="/#compare">Try the filter <span aria-hidden="true">→</span></a></header>
-<main id="main"><div class="reader"><details class="toc" open><summary>On this page</summary><nav aria-label="On this page"><a href="#build">Use the command line</a><a href="#build-from-source">Build from source</a><a href="#check-the-output">Check the output</a><a href="#report">Filter the full release report</a><a href="#choose-the-right-view">Choose the right view</a><a href="#compare-token-counts">Compare token counts</a><a href="#save-a-view-for-build-checks">Save a view for build checks</a><a href="#inspect-a-missing-field">Inspect a missing field</a><a href="#agents">Give an agent control of its view</a><a href="#team">Try a team review</a><a href="#reporting">Report usage to your team</a></nav></details><article><h1>Try Lyot in your browser.</h1>
+<main id="main"><div class="reader"><details class="toc" open><summary>On this page</summary><nav aria-label="On this page"><a href="#build">Install Lyot on Linux</a><a href="#build-from-source">Build from source</a><a href="#check-the-output">Check the output</a><a href="#report">Filter the full release report</a><a href="#choose-the-right-view">Choose the right view</a><a href="#compare-token-counts">Compare token counts</a><a href="#save-a-view-for-build-checks">Save a view for build checks</a><a href="#inspect-a-missing-field">Inspect a missing field</a><a href="#agents">Give an agent control of its view</a><a href="#team">Try a team review</a><a href="#reporting">Report usage to your team</a></nav></details><article><h1>Try Lyot in your browser.</h1>
 <p>Open the <a href="/#compare">sample build report</a> and select <strong>Add run IDs</strong>. You’ll see that the failed deployment was run 7843. The extra column takes the filtered response from 30 to 41 tokens.</p>
 <p><a href="https://get.lyot.dev/">Download the example files</a> to compare the full report with the two filtered results. You can open all three in a text editor.</p>
-<h2 id="build">Use the command line</h2>
-<p>The Linux installer isn’t public yet. If you already have Lyot, run <code>lyot demo</code> to try a sample inbox offline. The rest of this guide assumes you have the command line tool or a source checkout.</p>
+<h2 id="build">Install Lyot on Linux</h2>
+<p>Run this command on x86-64 Linux. Then try <code>~/.local/bin/lyot demo</code> to filter a sample inbox offline.</p>
+<pre data-copy="Copy install command">curl -fsSL https://get.lyot.dev/install.sh | sh</pre>
+<p>The shell script verifies the release signatures and checksums, then installs <code>lyot</code> and <code>lyot-server</code> in <code>~/.local/bin</code>. It leaves the server stopped.</p>
+<p>You’ll need glibc 2.34 or newer, libgcc_s, curl, Python 3.8 or newer and OpenSSH with <code>ssh-keygen -Y verify</code> support.</p>
+<p>If your shell can’t find <code>lyot</code>, add the install directory to your path for this session.</p>
+<pre>export PATH="$HOME/.local/bin:$PATH"</pre>
 <p>For instructions your agent can read, open <a href="/llms.txt">llms.txt</a>.</p>
 <h2 id="build-from-source">Build from source</h2>
-<p>If you have a trusted source checkout, start in its root on Linux x86-64 with Rust 1.100.1 and a C compiler. The first build downloads dependencies. Keep this shell open for the examples.</p>
+<p>To install just the CLI, run this from the root of a trusted source checkout on Linux x86-64 with Rust 1.100.1 and a C compiler.</p>
+<pre data-copy="Copy source install command">cargo install --locked --path . --bin lyot</pre>
+<p>With Cargo’s bin directory on your path, run <code>lyot demo</code>. To build both the CLI and server locally instead, use the following commands. Keep this shell open for the examples.</p>
 <pre>cargo build <span class="word">--release</span> <span class="word">--locked</span>
 export PATH="$PWD/target/release:$PATH"
 lyot demo</pre>
@@ -32,7 +39,7 @@ lyot demo</pre></details>
 [1 more message]</pre>
 <p>For a read-only view of local usage, run <code>lyot-server ui</code> and open the private link on this machine. Press Ctrl+C to stop it.</p>
 <h2 id="report">Filter the full release report</h2>
-<p>Save the sample as <code>examples/build-report.json</code> or use the copy in your checkout. Extract the three failures, then add the run IDs. Look for 8,826 input tokens, 30 in the first table and 41 in the second.</p>
+<p>Save the <a href="https://get.lyot.dev/examples/build-report.json">full report</a> as <code>examples/build-report.json</code> or use the copy in your checkout. Extract the three failures, then add the run IDs. Look for 8,826 input tokens, 30 in the first table and 41 in the second.</p>
 <pre>lyot <span class="word">--stateless</span> <span class="word">--stats</span> <span class="word">--rows</span> /failures <span class="word">--format</span> table <span class="word">--keep</span> job,error &lt; <span class="word">examples/build-report.json</span>
 lyot <span class="word">--stateless</span> <span class="word">--stats</span> <span class="word">--rows</span> /failures <span class="word">--format</span> table <span class="word">--keep</span> job,error,run &lt; <span class="word">examples/build-report.json</span></pre>
 <h2 id="choose-the-right-view">Choose the right view</h2>
@@ -53,7 +60,7 @@ lyot checks &lt; examples/checks.json</pre>
 <pre>lyot <span class="word">--stateless</span> <span class="word">--format</span> compact &lt; examples/checks.json
 lyot undo checks</pre>
 <h2 id="agents">Give an agent control of its view</h2>
-<p>If you have <a href="/docs#build">Lyot installed</a>, check that your shell agent can find <code>lyot</code> on its PATH. For automatic views, see <code>docs/agent.md</code> in the source or client bundle. The optional OpenCode hook filters only the commands you select. A brief hint points to <code>lyot more</code> when fields are hidden. For manual use, load the short skill once with the command below.</p>
+<p><a href="/docs#build">Install Lyot</a> and check that your shell agent can find <code>lyot</code> on its PATH. For automatic views, see <code>docs/agent.md</code> in the source or client bundle. The optional OpenCode hook filters only the commands you select. A brief hint points to <code>lyot more</code> when fields are hidden. For manual use, load the short skill once with the command below.</p>
 <pre>lyot skill</pre>
 <p>Give the agent shell access and let it pipe JSON through Lyot before reading the result. It can use <code>benchmark</code> to compare views, set a token budget and change the rule when its task changes. No service is needed for solo use. Try this in a disposable workspace.</p>
 <pre>export <span class="word">LYOT_WORKSPACE="agent-$(date</span> +%s)"

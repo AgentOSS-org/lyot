@@ -243,6 +243,20 @@ mark{background:var(--tint);color:var(--key);font-weight:650}
 .lead h1 span{display:block}
 .lead p{margin:0;font-size:clamp(17px,1.43vw,20px);line-height:1.48;max-width:44ch}
 .lead strong{color:var(--ink);font-weight:625;white-space:nowrap}
+.quick-install{display:flex;align-items:center;justify-content:space-between;gap:8px 24px;flex-wrap:wrap;margin:0 0 clamp(24px,3vw,40px);padding:14px 0;border-block:1px solid var(--rule)}
+.quick-install>div:first-child{display:flex;align-items:baseline;gap:3px 12px;flex-wrap:wrap;font-size:15px;color:var(--muted)}
+.quick-install strong{color:var(--ink);font-size:17px}
+.quick-install a{color:var(--key);font-weight:550}
+.quick-install>.command,.quick-install>pre{flex:1 1 52ch;max-width:620px;margin:0}
+.quick-install .command{align-items:center}
+.quick-install pre{font-size:15px;letter-spacing:-.02em;user-select:all}
+@media(max-width:880px){
+ .quick-install>.command,.quick-install>pre{max-width:none}
+ .quick-install>div:first-child{width:100%;gap:4px 8px;font-size:14px}
+ .quick-install a{margin-left:auto}
+ .quick-install .command{padding:6px}
+ .quick-install pre{font-size:14px}
+}
 #compare{display:grid;grid-template-columns:1fr 1fr;align-items:stretch;position:relative;isolation:isolate;scroll-margin-top:14px}
 #compare:focus{outline:none}
 #compare:focus-visible{outline:2px solid var(--key);outline-offset:6px}

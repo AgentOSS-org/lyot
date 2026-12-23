@@ -11,6 +11,7 @@ const dir=process.env.LYOT_SCREENSHOTS
 const report=await readFile(new URL('../../examples/build-report.json',import.meta.url),'utf8')
 const failures=JSON.parse(report).failures
 const cmd='lyot --stateless --stats --rows /failures --format table --keep job,error < examples/build-report.json'
+const install='curl -fsSL https://get.lyot.dev/install.sh | sh'
 async function checkOutput(page,ids){
   const fields=ids?['job','error','run']:['job','error']
   const rows=failures.map(row=>fields.map(key=>row[key]))
@@ -118,6 +119,12 @@ try{
         assert.ok(await page.locator('#raw').evaluate(el=>el.scrollHeight>25*el.clientHeight))
         await checkOutput(page,false)
         await checkHero(page,width)
+        assert.equal(await page.locator('#install pre').textContent(),install)
+        const setup=page.locator('#install').getByRole('link',{name:'Setup guide'})
+        assert.equal(await setup.getAttribute('href'),'/docs#build')
+        await activate(page,page.getByRole('button',{name:'Copy install command'}))
+        await page.locator('#install').getByText('Copied to clipboard.').waitFor()
+        assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),install)
         assert.deepEqual(await page.locator('.log li').evaluateAll(list=>list.map(li=>[...li.children].map(el=>el.textContent))),[
           ['v1','keep job, error','30 tokens','Find release blockers'],
           ['v2','+ run','41 tokens','Locate failed runs'],
@@ -159,7 +166,7 @@ try{
         }
         const copy=page.getByRole('button',{name:'Copy commands for Find the failed jobs'})
         await activate(page,copy)
-        await page.getByText('Copied to clipboard.').waitFor()
+        await page.locator('#local').getByText('Copied to clipboard.').waitFor()
         assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),cmd)
       }
       if(route==='agents'){
@@ -212,11 +219,13 @@ try{
         await page.waitForLoadState('load')
         await activate(page,page.locator('#agents + p a').first())
         await page.waitForURL(origin+'docs#build')
-        const preview=page.locator('#build + p')
-        assert.match(await preview.innerText(),/lyot demo/)
+        const instructions=page.locator('#build + p')
+        assert.equal(await page.locator('#build').innerText(),'Install Lyot on Linux')
+        assert.equal(await instructions.locator('code').innerText(),'~/.local/bin/lyot demo')
         assert.equal(await page.locator('a[href="https://get.lyot.dev/install.sh"]').count(),0)
-        assert.match(await page.locator('#build + p').innerText(),/installer isn’t public yet/)
-        assert.ok(await preview.evaluate(p=>p.getBoundingClientRect().top>=0 && p.getBoundingClientRect().bottom<=innerHeight))
+        assert.equal(await page.locator('[data-copy="Copy install command"]').textContent(),install)
+        assert.equal(await page.locator('[data-copy="Copy source install command"]').textContent(),'cargo install --locked --path . --bin lyot')
+        assert.ok(await instructions.evaluate(p=>p.getBoundingClientRect().top>=0 && p.getBoundingClientRect().bottom<=innerHeight))
         await page.goto(origin+'docs#agents')
         assert.equal(await page.locator('#agents ~ .command pre').first().textContent(),'lyot skill')
         await activate(page,page.locator('#agents ~ details summary').first())
@@ -259,6 +268,8 @@ try{
     assert.match(guide.headers()['content-type'],/^text\/plain/)
     const markdown=await guide.text()
     assert.match(markdown,/^# Lyot\n\n> /)
+    assert.ok(markdown.includes(install))
+    assert.ok(markdown.includes('~/.local/bin/lyot demo'))
     assert.match(markdown,/8826 original tokens, 5862 minified, 30 for job and error or 41 with run IDs/)
     assert.match(markdown,/Reporting is optional/)
     const links=[...markdown.matchAll(/\]\((https:\/\/[^)]+)\)/g)]
@@ -295,6 +306,7 @@ try{
   assert.equal(await nojs.locator('.map i').isVisible(),false)
   assert.match(await nojs.locator('#action').innerText(),/Add the run IDs/)
   assert.equal(await nojs.locator('.command button').count(),0)
+  assert.equal(await nojs.locator('#install pre').textContent(),install)
   assert.equal(await nojs.locator('#raw').textContent(),report)
   await activate(nojs,nojs.locator('#minified summary'))
   assert.deepEqual(JSON.parse(await nojs.locator('#compact').textContent()),JSON.parse(report))
@@ -337,7 +349,7 @@ try{
       document.querySelector('header').replaceChildren(document.querySelector('.brand'),host)
       const hero = document.querySelector('.hero')
       const label = hero.querySelector('.footnote span')
-      for(const extra of document.querySelectorAll('footer,.hero~*,.lead p,.links,.footnote,.switch,.jump,#add-run,#action,.wire,.extra,.map i'))extra.remove()
+      for(const extra of document.querySelectorAll('footer,.hero~*,.lead p,.quick-install,.links,.footnote,.switch,.jump,#add-run,#action,.wire,.extra,.map i'))extra.remove()
       label.className = 'label'
       hero.querySelector('.answer').append(label)
     })
