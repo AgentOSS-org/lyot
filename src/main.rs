@@ -394,13 +394,14 @@ fn execute(opts: &Cli) -> Result<String, String> {
                     | Action::Resolve { .. }
                     | Action::Benchmark { id: None }
                     | Action::Demo
+                    | Action::Try
                     | Action::Doctor
                     | Action::Skill { .. }
             )
         )
     {
         return Err(
-            "Stateless mode supports only filters, run, resolve, demo, doctor, skill and stdin benchmarks."
+            "Stateless mode supports only filters, run, resolve, demo, try, doctor, skill and stdin benchmarks."
                 .into(),
         );
     }
@@ -428,6 +429,20 @@ fn execute(opts: &Cli) -> Result<String, String> {
                 engine::render(INBOX, &profiles::apply(opts, Profile::default())?)?,
                 None,
             );
+        }
+        Some(Action::Try) => {
+            if io::stdin().is_terminal() {
+                return Err(
+                    "Pipe JSON in: your-command | lyot try, or lyot try < data.json.".into(),
+                );
+            }
+            let costs = engine::costs(&read_input()?)?;
+            return if machine {
+                encoded(&costs, true)
+            } else {
+                let person = terminal::attached();
+                terminal::costs(&costs, person, person && terminal::styled())
+            };
         }
         Some(Action::Doctor) => {
             let o = engine::render(INBOX, &Profile::default())?;
@@ -730,6 +745,12 @@ fn main() -> ExitCode {
                     "Do not rerun a consuming command. Inspect a saved response with lyot schema diff SOURCE. Verify field meaning before repair.",
                 ),
                 Some(Action::Team { action }) => team::recovery(action, &e),
+                Some(Action::Try) if e.starts_with("Invalid JSON") => Some(
+                    "Some tools print JSON only with a flag, such as --json or -o json. Check for extra text around it.",
+                ),
+                Some(Action::Try) if e.starts_with("Input exceeds") => Some(
+                    "Ask for fewer records if the command has a limit, such as --limit 20 or per_page=20.",
+                ),
                 Some(Action::Run { .. }) if e.starts_with("Ambiguous saved rule") => Some(
                     "Check lyot resolve -- PROGRAM ARGS. Use lyot run --source NAME -- PROGRAM ARGS.",
                 ),

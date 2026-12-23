@@ -10,7 +10,8 @@ use std::{ffi::OsString, path::PathBuf};
     about = "Filter JSON locally before it reaches an agent",
     override_usage = "lyot [OPTIONS] [SOURCE]
        lyot [OPTIONS] <COMMAND> [ARGS]...",
-    before_help = "Try lyot demo or pipe one JSON value into lyot [SOURCE].",
+    before_help = "Try lyot demo or pipe one JSON value into lyot [SOURCE].
+New to your JSON? your-command | lyot try shows what each field costs.",
     after_help = "Filter your own JSON
   docker inspect web | lyot --stats --keep Name,State
   kubectl get pods -o json | lyot --stats --rows /items --keep metadata,status
@@ -108,6 +109,7 @@ fn scoped_help(cmd: Command) -> Command {
                 "workspace" => !matches!(
                     name,
                     "demo"
+                        | "try"
                         | "site"
                         | "doctor"
                         | "skill"
@@ -249,6 +251,11 @@ Clients set LYOT_TEAM_TOKEN_FILE to an absolute, private token file.
 filter a small sample inbox instead."
     )]
     Demo,
+    /// See which fields of your JSON cost the most, and get a filter to start from.
+    #[command(after_help = "Try docker inspect web | lyot try
+It prints field names, never values, and saves nothing. The filter it suggests
+is picked by size and common names. You decide which fields matter.")]
+    Try,
     /// Explain which local rule would apply without executing a command or reading stdin.
     #[command(after_help = "Try lyot resolve -- gh pr list --json title,state
 Use lyot resolve --source ci.checks to check a named pipe.

@@ -1,5 +1,9 @@
 # Changes
 
+## 0.1.1 · Unreleased
+
+Added `lyot try`. Pipe in JSON you don't know yet and it shows what each field costs, then gives you a filter to start from with its measured token count. It prints field names, never values, and saves nothing. Use `--source try` for existing stdin sources with that name.
+
 ## 0.1.0 · 23 December 2026
 
 The first public release, signed and available for Linux x86-64 from [get.lyot.dev](https://get.lyot.dev/). The notes below cover everything added since the first internal version.

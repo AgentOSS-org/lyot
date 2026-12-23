@@ -8,6 +8,14 @@ The `lyot` client handles local edits, filtering, replay and team membership. Th
 
 ## Filter your own JSON
 
+If you don't know the fields yet, start with `lyot try`.
+
+```sh
+kubectl get pods -o json | lyot try
+```
+
+It finds the main list, shows what each field costs in tokens and ends with a filter you can paste. The counts for that filter are measured, not estimated. Lyot picks its fields by size and common names, so check them against what you need. `try` prints field names but never values, and saves nothing. Use `lyot --json try` for the same facts in a script. Filter an existing stdin source called try with `--source try`.
+
 Pipe any command that prints JSON. `--stats` shows the token counts on stderr.
 
 ```sh
@@ -48,6 +56,7 @@ For a simple stdin filter use `lyot [SOURCE] [OPTIONS]`. Place Lyot options befo
 
 | Goal | Use |
 | --- | --- |
+| See what each field costs before choosing any | `lyot try` on stdin |
 | Filter without reading profiles or writing history | `--stateless` on stdin, `run` or a stdin benchmark |
 | Retain input and output for recovery | `--cache-hours 1` on stdin or `run` in a workspace |
 | Explain a rule before running anything | `lyot resolve -- PROGRAM ARGS` or `lyot resolve --source NAME` |

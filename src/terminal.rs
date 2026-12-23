@@ -2,7 +2,7 @@
 //! and agents keep the plain output. Every line fits 80 columns and still
 //! reads correctly with styling off.
 use lyot::{
-    engine::{self, Profile},
+    engine::{self, Costs, Profile},
     store::{Recap, Stats, Tally},
 };
 use std::{
@@ -14,6 +14,9 @@ use std::{
 const REPORT: &str = include_str!("../examples/build-report.json");
 const COLUMNS: usize = 80;
 const BAR: i64 = 40;
+/// Rows and name width that leave room for the rest on an 80x24 screen.
+const FIELDS: usize = 6;
+const NAME: usize = 38;
 
 pub fn attached() -> bool {
     io::stdout().is_terminal()
@@ -124,15 +127,163 @@ pub fn demo(style: bool) -> Result<String, String> {
         "{} All three errors are still there.
 Sample data, counted just now with {}. Nothing was saved or sent.
 
-Try your own JSON. Name the source, then the fields to keep:
-  your-command | lyot my.source --stats --keep id,status
-  lyot stats",
+See what your own JSON costs:
+  your-command | lyot try",
         strong(
             &format!("{}x less to read.", commas(input / output.max(1))),
             style
         ),
         profile.tokenizer,
     );
+    Ok(text)
+}
+
+/// Break a sentence at spaces so it fits the screen.
+fn fold(text: &str) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for word in text.split(' ') {
+        let len = word.chars().count();
+        if used > 0 && used + 1 + len > COLUMNS {
+            out.push('\n');
+            used = 0;
+        } else if used > 0 {
+            out.push(' ');
+            used += 1;
+        }
+        out.push_str(word);
+        used += len;
+    }
+    out
+}
+
+/// Costs of an unfamiliar document. `wrap` breaks a long command for a person.
+/// Without it the command stays on one line, for scripts and agents.
+pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
+    let count = |n: usize| i64::try_from(n).map_err(|_| "Invalid token count.".to_owned());
+    let input = count(c.input_tokens)?;
+    let total = plural(input, "token");
+    if c.records == 0 {
+        let note = c.note.as_deref().unwrap_or_default();
+        return Ok(fold(&format!("{total}. {note}")));
+    }
+    let place = if c.rows.is_empty() {
+        String::new()
+    } else {
+        format!(" at {}", c.rows)
+    };
+    let mut text = format!(
+        "{}{place}. The whole input is {total}.\n\n",
+        plural(count(c.records)?, "record")
+    );
+
+    let shown = &c.fields[..c.fields.len().min(FIELDS)];
+    let mut rows = Vec::with_capacity(shown.len() + 2);
+    let mut partial = false;
+    for f in shown {
+        let mark = if f.records < c.records { "*" } else { "" };
+        partial |= !mark.is_empty();
+        rows.push((format!("{}{mark}", f.name), count(f.tokens)?));
+    }
+    let listed: i64 = rows.iter().map(|r| r.1).sum();
+    let outside = count(c.outside_tokens)?;
+    let hidden = count(c.field_count - shown.len())?;
+    if hidden > 0 {
+        rows.push((plural(hidden, "more field"), input - listed - outside));
+    }
+    if outside > 0 {
+        let label = if c.rows.is_empty() {
+            "(brackets and spacing)"
+        } else {
+            "(outside this list)"
+        };
+        rows.push((label.into(), outside));
+    }
+    let largest = rows.iter().map(|r| r.1).max().unwrap_or_default();
+    let name = rows
+        .iter()
+        .map(|r| r.0.chars().count())
+        .filter(|n| *n <= NAME)
+        .max()
+        .unwrap_or_default()
+        .max(5);
+    let width = total.len() - " tokens".len();
+    let width = width.max(6);
+    let _ = writeln!(text, "{:<name$}  {:>width$}  SHARE", "FIELD", "TOKENS");
+    for (label, tokens) in &rows {
+        // A long name gets its own line. Cutting it would hide what to type.
+        if label.chars().count() > name {
+            let _ = write!(text, "{label}\n{:name$}", "");
+        } else {
+            let _ = write!(text, "{label:<name$}");
+        }
+        let bar: String = bar(*tokens, largest * 2);
+        let share = crate::usage::share(*tokens, input);
+        let line = format!("  {:>width$}  {share:>5}  {bar}", commas(*tokens));
+        let _ = writeln!(text, "{}", line.trim_end());
+    }
+    if partial {
+        text.push_str("* Missing from some records, so --keep cannot use it.\n");
+    }
+
+    if let Some(note) = &c.note {
+        let _ = write!(text, "\n{}", fold(note));
+    }
+    let Some(s) = &c.suggestion else {
+        return Ok(text);
+    };
+    let output = count(s.output_tokens)?;
+    let less = if input / output.max(1) >= 2 {
+        format!("{}x less to read.", commas(input / output.max(1)))
+    } else {
+        format!("{} less to read.", crate::usage::reduction(input, output))
+    };
+    let mut command = s.command.clone();
+    if wrap && command.chars().count() > COLUMNS - 2 {
+        command = command.replacen(" --keep", " \\\n    --keep", 1);
+    }
+    if s.keep.is_empty() {
+        let _ = write!(
+            text,
+            "
+A tighter layout still helps, and it keeps every field. Swap \"lyot try\" for:
+  {command}
+
+{}
+
+{} Nothing was saved or sent.",
+            bars(input, output),
+            strong(&less, style),
+        );
+    } else {
+        let _ = write!(
+            text,
+            "\nSwap \"lyot try\" for this, then change --keep to the fields you need:
+  {command}
+
+{}
+
+{} Keeps {} of {}{}.
+{}
+Picked by size and common name. Nothing was saved or sent.",
+            bars(input, output),
+            strong(&less, style),
+            s.keep.len(),
+            plural(count(c.field_count)?, "field"),
+            if c.rows.is_empty() {
+                ""
+            } else {
+                ", and nothing outside the list"
+            },
+            fold(&match c.fields.iter().find(|f| !s.keep.contains(&f.name)) {
+                Some(f) => format!(
+                    "Biggest field left out: {}. You decide what matters.",
+                    f.name
+                ),
+                None => "You decide what matters.".into(),
+            }),
+        );
+    }
     Ok(text)
 }
 
@@ -283,6 +434,39 @@ mod tests {
                 .replace("\u{1b}[0m", ""),
             text
         );
+    }
+
+    #[test]
+    fn costs_fit_the_screen_and_name_no_values() {
+        let long = "n".repeat(60);
+        let mut record = format!(
+            r#""id":7,"{long}":"canary","maybe":"canary","big":"{}""#,
+            "canary ".repeat(200)
+        );
+        for i in 0..40 {
+            let _ = write!(record, r#","extra_{i}":"canary {i}""#);
+        }
+        let other = record.replace(r#""maybe":"canary","#, "");
+        let input = format!(r#"{{"page":1,"items":[{{{record}}},{{{other}}}]}}"#);
+        let text = costs(&engine::costs(&input).unwrap(), true, false).unwrap();
+        fits(&text);
+        assert!(text.lines().count() <= 24, "{text}");
+        assert!(text.contains("Biggest field left out: big. You decide"));
+        assert!(!text.contains("canary"));
+        assert!(text.starts_with("2 records at /items."));
+        for part in [
+            "38 more fields",
+            "(outside this list)",
+            "You decide what matters",
+            "\n  lyot --stats --rows /items --keep id",
+        ] {
+            assert!(text.contains(part), "{part}\n{text}");
+        }
+        for input in ["[1,2,3]", "7", "[]", "{}", r#"[{"a":1},2]"#] {
+            let text = costs(&engine::costs(input).unwrap(), true, false).unwrap();
+            fits(&text);
+            assert!(!text.contains("less to read"), "{text}");
+        }
     }
 
     #[test]

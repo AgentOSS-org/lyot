@@ -12,7 +12,7 @@ some-command | lyot --stateless --keep id,state --format table
 
 - `--rows` is the JSON Pointer to the list. Leave it out when the whole input is the list.
 - `--keep` takes field names from each row, not nested paths. Keep the parent to get a nested value.
-- To see field names first, save the output and run `jq '.failures[0] | keys' report.json`.
+- To see field names and what each costs, save the output and run `lyot try < report.json`. It prints names, not values, and a filter to start from. You still choose the fields.
 - Add `--retain status,metadata` for top-level fields you must not miss, such as errors, warnings and paging.
 - Use `jq` to pick rows by value, compute or reach nested fields. Ask the source for fewer fields if it can, as in `gh pr list --json number,title`.
 

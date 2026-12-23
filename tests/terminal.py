@@ -28,12 +28,19 @@ class Terminal(unittest.TestCase):
         return subprocess.run([BIN, *args], env=self.env, input=data, check=True,
                               capture_output=True, timeout=30).stdout.decode()
 
-    def screen(self, *args, **env):
+    def screen(self, *args, data=None, status=0, **env):
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-        with subprocess.Popen([BIN, *args], env=self.env | env, stdin=slave,
+        source = slave
+        if data is not None:
+            source = tempfile.TemporaryFile()
+            source.write(data)
+            source.seek(0)
+        with subprocess.Popen([BIN, *args], env=self.env | env, stdin=source,
                               stdout=slave, stderr=slave) as child:
             os.close(slave)
+            if data is not None:
+                source.close()
             data = b""
             while True:
                 try:
@@ -44,7 +51,7 @@ class Terminal(unittest.TestCase):
                     break
                 data += chunk
             os.close(master)
-        self.assertEqual(child.returncode, 0, data)
+        self.assertEqual(child.returncode, status, data)
         text = data.decode().replace("\r\n", "\n")
         for line in text.splitlines() if "--json" not in args else ():
             self.assertLessEqual(len(line.replace("\x1b[1m", "").replace("\x1b[0m", "")), 80, line)
@@ -60,6 +67,7 @@ class Terminal(unittest.TestCase):
         text = self.screen("demo")
         self.assertIn("8,826 tokens", text)
         self.assertIn("294x less to read.", text)
+        self.assertTrue(text.endswith("\n  your-command | lyot try\n"), text)
         self.assertNotIn("\x1b", text)
         self.assertLess(len(text.splitlines()), 24)
         self.assertFalse((self.root / "state").exists())
@@ -68,6 +76,47 @@ class Terminal(unittest.TestCase):
         # Documented forms keep the sample inbox, even on a terminal.
         self.assertIn("137 → 23 tokens", self.screen("demo", "--stats"))
         self.assertEqual(json.loads(self.screen("demo", "--json"))["output"]["input_tokens"], 137)
+
+    def test_try_keeps_its_promise(self):
+        big = [{"id": i, "it's $HOME": i, "note": "canary words " * 30} for i in range(4)]
+        shapes = [REPORT, json.dumps(big, indent=2).encode(),
+                  json.dumps({"data": {"items": big, "next": None}}).encode()]
+        shell = self.env | {"PATH": f"{BIN.parent}:/usr/bin:/bin"}
+        for data in shapes:
+            facts = json.loads(self.pipe("--json", "try", data=data))
+            told = facts["suggestion"]
+            self.assertEqual(sum(f["tokens"] for f in facts["fields"]) + facts["unlisted_tokens"]
+                             + facts["outside_tokens"], facts["input_tokens"])
+            text = self.pipe("try", data=data)
+            self.assertIn(f"  {told['command']}\n", text)
+            self.assertNotIn("canary", text + json.dumps(facts))
+            self.assertNotIn("\x1b", text)
+            self.assertFalse((self.root / "state").exists())
+            # Paste it the way a person would, then compare with the promise.
+            result = subprocess.run(["sh", "-c", told["command"]], env=shell, input=data,
+                                    capture_output=True, check=True, timeout=30)
+            self.assertIn(f"{facts['input_tokens']} → {told['output_tokens']} tokens",
+                          result.stderr.decode())
+            for name in told["keep"]:
+                self.assertIn(name, result.stdout.decode())
+            subprocess.run(["rm", "-r", self.root / "state"], check=True)
+        # A source with the same name stays reachable.
+        self.assertEqual(self.pipe("--source", "try", data=b'{"a":1}'), '{"a":1}\n')
+
+    def test_try_on_a_screen(self):
+        text = self.screen("try", data=REPORT)
+        self.assertLess(len(text.splitlines()), 24)
+        self.assertIn("3 records at /failures.", text)
+        self.assertIn("You decide what matters.", text)
+        for args, data, hint in (((), b"<html>", "--json or -o json"), ((), b" ", "No JSON on stdin"),
+                                 ((), b'{"a":1}\n{"a":2}\n', "jq -s"),
+                                 ((), b" " * (2 << 20) + b"{}", "--limit 20")):
+            result = subprocess.run([BIN, "try", *args], env=self.env, input=data,
+                                    capture_output=True, timeout=30)
+            self.assertEqual((result.returncode, result.stdout), (2, b""))
+            self.assertIn(hint, result.stderr.decode())
+        # Typed without a pipe, it answers instead of waiting for input.
+        self.assertIn("your-command | lyot try", self.screen("try", status=2))
 
     def test_stats_card_names_nothing(self):
         self.assertIn("Nothing counted yet.", self.screen("stats"))

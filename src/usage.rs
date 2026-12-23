@@ -189,6 +189,15 @@ fn calendar(data: &Value, style: bool) -> Result<String, String> {
     );
     Ok(text)
 }
+/// Part of a whole, never rounded to nothing or to everything.
+pub fn share(part: i64, whole: i64) -> String {
+    match (part * 1000 + whole / 2).checked_div(whole) {
+        None => "—".into(),
+        Some(0) if part > 0 => "<0.1%".into(),
+        Some(1000) if part < whole => ">99.9%".into(),
+        Some(t) => format!("{}.{}%", t / 10, t % 10),
+    }
+}
 // Round the same way as the dashboard. Keep very small changes visible.
 pub fn reduction(input: i64, output: i64) -> String {
     if input == 0 {

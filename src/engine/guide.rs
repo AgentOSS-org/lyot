@@ -5,6 +5,8 @@ use std::fmt::Write;
 
 const NAMES: usize = 40;
 const ROWS: usize = 5;
+/// Enough for a GraphQL response, such as /data/repository/issues/nodes.
+const DEPTH: usize = 5;
 
 /// Return nothing when every row and field in the selection resolves.
 pub fn guide(input: &str, p: &Profile) -> Option<String> {
@@ -92,11 +94,12 @@ fn rows(doc: &Node<'_>, pointer: &str) -> String {
     out
 }
 
-/// Suggest arrays of objects reachable through object keys alone.
-fn lists(doc: &Node<'_>, out: &mut String) {
+/// Arrays of objects reachable through object keys alone, nearest first. An
+/// array can still hold other values after its first object.
+pub(super) fn record_lists<'a>(doc: &'a Node<'a>) -> Vec<(Vec<String>, &'a [Node<'a>])> {
     let mut found = Vec::new();
-    let mut level = vec![(String::new(), doc)];
-    for _ in 0..3 {
+    let mut level = vec![(Vec::new(), doc)];
+    for _ in 0..DEPTH {
         let mut next = Vec::new();
         for (path, node) in level {
             let Node::Object(fields) = node else { continue };
@@ -104,23 +107,33 @@ fn lists(doc: &Node<'_>, out: &mut String) {
                 if !printable(key) {
                     continue;
                 }
-                let path = format!("{path}/{}", escape(key));
+                let mut path: Vec<String> = path.clone();
+                path.push(key.clone());
                 match value {
                     Node::Array(items) if matches!(items.first(), Some(Node::Object(_))) => {
-                        found.push(format!("--rows {} ({})", shell(&path), items.len()));
+                        found.push((path, items.as_slice()));
                     }
                     Node::Object(_) => next.push((path, value)),
                     _ => (),
                 }
             }
         }
-        if found.len() >= ROWS {
-            break;
-        }
         level = next;
     }
+    found
+}
+
+pub(super) fn pointer(path: &[String]) -> String {
+    path.iter().map(|key| format!("/{}", escape(key))).collect()
+}
+
+fn lists(doc: &Node<'_>, out: &mut String) {
+    let found: Vec<_> = record_lists(doc)
+        .iter()
+        .take(ROWS)
+        .map(|(path, items)| format!("--rows {} ({})", shell(&pointer(path)), items.len()))
+        .collect();
     if !found.is_empty() {
-        found.truncate(ROWS);
         let _ = write!(out, "\nLists of records: {}", found.join(", "));
     }
 }
@@ -141,7 +154,7 @@ fn names<'a>(keys: impl ExactSizeIterator<Item = &'a String>) -> String {
     }
 }
 
-fn printable(key: &str) -> bool {
+pub(super) fn printable(key: &str) -> bool {
     !key.is_empty() && key.len() <= 64 && !key.chars().any(unsafe_char)
 }
 
@@ -150,13 +163,14 @@ fn quote(text: &str) -> String {
     format!("\"{}\"", super::escape_controls(&short))
 }
 
-fn escape(key: &str) -> String {
+pub(super) fn escape(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
 
-fn shell(path: &str) -> String {
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/_.-~".contains(&b);
-    if path.bytes().all(plain) {
+/// Quote one argument for a POSIX shell. A leading ~ would name a home.
+pub(super) fn shell(path: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/_.,-~".contains(&b);
+    if !path.is_empty() && !path.starts_with('~') && path.bytes().all(plain) {
         path.into()
     } else {
         format!("'{}'", path.replace('\'', r"'\''"))
