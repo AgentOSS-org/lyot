@@ -8,11 +8,11 @@
 
 Never post real data, tokens or private paths. Report security problems [privately](SECURITY.md).
 
-We will announce when pull requests open. You will need to sign the [contributor agreement](https://github.com/AgentOSS-org/.github/blob/main/CLA.md) once before we can merge outside code or documentation. Until then, please hold off on writing a patch for us.
+We will announce when pull requests open. You will need to agree to a [contributor license agreement](https://github.com/AgentOSS-org/.github/blob/main/CLA.md) first. There is nothing to sign today, so please hold off on writing a patch for us.
 
 ## Maintainer setup
 
-Sign off every commit with `git commit -s` to certify the [Developer Certificate of Origin](https://developercertificate.org/). The email must match the commit author. AI tools are welcome, but never list one as an author or co-author.
+AI tools are welcome, but never list one as an author or co-author. GitHub refuses any commit that does.
 
 Branch from `develop` and open a pull request back into `develop`. The release owner promotes a verified revision to `main` separately. Start from a clean source checkout. Use Rust 1.100.1 with cargo, rustfmt, Clippy and a C toolchain for SQLite. Use Node 26 with npm and Python 3.11+ for browser and command tests. Obtain dependencies on an isolated machine without production secrets.
 
