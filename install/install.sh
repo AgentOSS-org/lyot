@@ -5,15 +5,22 @@ umask 077
 # Public release keys maintained by AgentOSS sync-signers.sh.
 ALLOWED_SIGNERS_CONTENT='release@agentoss.org namespaces="agentoss-release" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBMrdSYLBZWaQgO4WOl00abt04bTMEe2we2Z8uOQH/rYv/XVSTiK42z2TlhLn3ZYpcekBecAFqTJuVkOJ5JvOvLU=
 release@agentoss.org namespaces="agentoss-release" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPgbvJxlLB1rXyDaTJ2s2CBWQrOzMBv7tqCkdUP9Eo9whoEuFv6HIR+iTS2xruaj7oGCwD0fZz81Mxs/HSFnjiM='
+command -v python3 >/dev/null 2>&1 || {
+    echo "error: Lyot's installer needs Python 3.8 or newer. Install python3, then run it again." >&2
+    exit 1
+}
 exec python3 -IB - "$ALLOWED_SIGNERS_CONTENT" "$@" <<'PY'
 import argparse
 import fcntl
+import grp
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import pwd
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -68,6 +75,9 @@ def verified(work, name):
 
 
 def download(work, requested):
+    require(shutil.which("curl"), "needs curl. Install it, then run this again.")
+    require(shutil.which("ssh-keygen"), "needs ssh-keygen to check the release signature. "
+            "Install openssh-client (Debian, Ubuntu) or openssh-clients (Fedora), then run this again.")
     (work / "signers").write_text(pins + "\n")
     index = json.loads(verified(work, "releases.json"))
     require(index["schema"] == 1 and index["slug"] == "lyot" and
@@ -114,13 +124,44 @@ def stage_files(stage, version, archive):
     (stage / RECEIPT).write_text(json.dumps(dict(version=version, hashes=hashes)))
 
 
+def private_group(gid):
+    # Many distributions give each user a group of their own and umask 002, so
+    # mkdir -p makes ~/.local/bin group-writable without sharing it with anyone.
+    user = pwd.getpwuid(os.getuid())
+    try:
+        group = grp.getgrgid(gid)
+    except KeyError:
+        return False
+    return (gid == user.pw_gid and group.gr_name == user.pw_name and
+            set(group.gr_mem) <= {user.pw_name} and
+            all(u.pw_name == user.pw_name for u in pwd.getpwall() if u.pw_gid == gid))
+
+
+def next_steps(directory, demo):
+    found = shutil.which("lyot")
+    ready = found and os.path.realpath(found) == os.path.realpath(directory / "lyot")
+    quoted = shlex.quote(str(directory))
+    if not ready:
+        if found:
+            print("Another lyot comes first on your PATH:", found)
+        else:
+            print("Your shell can't find lyot yet. Run this, and add it to your shell's startup file:")
+        print("  export PATH=" + quoted + ':"$PATH"')
+    if demo:
+        print("Try:", "lyot" if ready else shlex.quote(str(directory / "lyot")), "demo")
+
+
 def update(directory, package):
     if package is None and not directory.exists():
         return
     directory.mkdir(parents=True, exist_ok=True)
     info = directory.lstat()
-    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and
-            not info.st_mode & 0o022, "use an owned, non-shared bin directory")
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid(),
+            str(directory) + " must be a directory you own, not a symlink")
+    require(not info.st_mode & 0o002 and
+            (not info.st_mode & 0o020 or private_group(info.st_gid)),
+            "other accounts can write to " + str(directory) + ". Run: chmod go-w " +
+            shlex.quote(str(directory)))
     lock = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -172,7 +213,8 @@ def main():
     args = parser.parse_args()
     if args.uninstall:
         update(args.bin_dir, None)
-        print("Lyot uninstalled. Local data preserved.")
+        print("Lyot uninstalled. Saved filters and history stay in ~/.local/share/lyot, "
+              "or in LYOT_HOME if you set it.")
         return
     require(platform.system() == "Linux" and platform.machine() == "x86_64" and
             os.confstr("CS_GNU_LIBC_VERSION"), "requires Linux x86_64 with glibc")
@@ -183,8 +225,7 @@ def main():
         package = download(Path(tmp), requested)
         update(args.bin_dir, package)
     print("Installed verified Lyot", package[0], "in", args.bin_dir)
-    if not args.no_run_demo:
-        print("Try:", args.bin_dir / "lyot", "demo")
+    next_steps(args.bin_dir.absolute(), not args.no_run_demo)
 
 
 try:
