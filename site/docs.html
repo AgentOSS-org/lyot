@@ -17,6 +17,7 @@
 <p>Run this command on x86-64 Linux. Then try <code>~/.local/bin/lyot demo</code> to see a build report filtered offline. Pipe your own JSON into <code>lyot try</code> to see what each field costs.</p>
 <pre data-copy="Copy install command">curl -fsSL https://get.lyot.dev/install.sh | sh</pre>
 <p>The shell script verifies the release signatures and checksums, then installs <code>lyot</code> and <code>lyot-server</code> in <code>~/.local/bin</code>. It leaves the server stopped.</p>
+<p>To update later, run <code>lyot update</code>. Lyot never checks for updates on its own.</p>
 <p>You’ll need glibc 2.34 or newer, libgcc_s, curl, Python 3.8 or newer and OpenSSH with <code>ssh-keygen -Y verify</code> support.</p>
 <p>If your shell can’t find <code>lyot</code>, add the install directory to your path for this session.</p>
 <pre>export PATH="$HOME/.local/bin:$PATH"</pre>

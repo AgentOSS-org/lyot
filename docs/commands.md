@@ -65,6 +65,7 @@ For a simple stdin filter use `lyot [SOURCE] [OPTIONS]`. Place Lyot options befo
 | Goal | Use |
 | --- | --- |
 | See what each field costs before choosing any | `lyot try` on stdin |
+| Update Lyot itself | `lyot update`, or `lyot update --check` to only look |
 | Filter without reading profiles or writing history | `--stateless` on stdin, `run` or a stdin benchmark |
 | Retain input and output for recovery | `--cache-hours 1` on stdin or `run` in a workspace |
 | Explain a rule before running anything | `lyot resolve -- PROGRAM ARGS` or `lyot resolve --source NAME` |
@@ -186,6 +187,23 @@ Search uses cached input or source labels. The time filter supports positive int
 For filtering and replay, `--json` emits an object containing source, entry (possibly null) and output. Output includes text, format, input_tokens, output_tokens, fields, omitted and notes. Use output.text as the model input if the metadata is unnecessary. Lists and profile commands return their requested records directly. Raw in JSON mode is a string in input. Show returns the selected JSON value. The local server commands print their URL for a human.
 
 A failure in JSON mode emits an error object on stderr with code, message and hint. Exit 0 means success, 1 a runtime failure, 2 invalid input, options or budget, 4 unavailable record or field, and 5 a conflict or busy store. For example, `lyot --json team rollback ci.checks 1` exits 2 and names the missing `--expected` option. Inspect `team state` to find the current published revision. A usage error occurs before any wrapped command or write starts. For an interrupted request or a missing reply, check the resulting state first. Never automatically repeat a mutating producer after a failure.
+
+## Update Lyot
+
+```sh
+lyot update --check
+lyot update
+```
+
+`lyot update` works on Linux copies that came from `install.sh`. It asks get.lyot.dev for the signed release list, verifies the signature with the keys built into your copy, and replaces `lyot` and `lyot-server` together. It never installs an older version. If a download or a check fails, your copy stays as it was. Filters and history are not touched. Restart `lyot-server` afterwards if it is running, and copy the [agent skill](agent.md) again if you keep one in your agent's folder.
+
+These are the only `lyot` commands that contact get.lyot.dev, and nothing runs them for you. The request names the version being fetched and carries no data about you or your workspace. With `--json` you get `installed`, `latest`, `available` and `updated`. A failure exits 1 with `E_UPDATE`.
+
+To go back to an earlier release, name it. Data written by a newer version may not open in an older one, so [back up your workspace](storage.md#recover-a-workspace) first.
+
+```sh
+curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --version v0.1.1
+```
 
 ## Find expensive commands
 

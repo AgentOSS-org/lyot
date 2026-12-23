@@ -47,7 +47,13 @@ lyot demo
 <details>
 <summary>Update or uninstall</summary>
 
-To update, back up your [workspace](docs/storage.md#recover-a-workspace), stop any Lyot servers and rerun the installer. To uninstall while keeping your data, run the command below.
+```sh
+lyot update
+```
+
+It verifies the signed release before replacing anything, and keeps your filters and history. Lyot never checks for updates on its own. `lyot update --check` only tells you whether there is a newer version. If you have 0.1.1 or older, rerun the installer once to get this command.
+
+To uninstall while keeping your data:
 
 ```sh
 curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --uninstall

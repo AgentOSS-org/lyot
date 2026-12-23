@@ -44,6 +44,7 @@ integration_checks() {
     python3 -IB tests/terminal.py "$bin"
     python3 -IB tests/installer.py
     tests/install-lifecycle.sh
+    python3 -IB tests/update.py "$bin"
     python3 tests/deploy.py "$bin-server"
     python3 examples/team.py "$bin"
     python3 -IB examples/tour.py --check "$bin"

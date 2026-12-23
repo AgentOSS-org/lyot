@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+Added `lyot update`. It installs the newest signed release over a copy that came from the installer, checks the signature first and keeps your filters and history. `lyot update --check` only reports whether a newer version exists. Lyot contacts get.lyot.dev only when you run one of these. Copies you built yourself are left alone. Use `--source update` or `--source upgrade` for existing stdin sources with those names.
+
+The installer now names the file it could not download or verify, and stops waiting for a connection after 20 seconds.
+
 ## 0.1.1 · 23 December 2026
 
 Added `lyot try`. Pipe in JSON you don't know yet and it shows what each field costs, then gives you a filter to start from with its measured token count. It prints field names, never values, and saves nothing. It never picks a field whose name looks secret, and for objects keyed by name it shows how to make a list first. Use `--source try` for existing stdin sources with that name.

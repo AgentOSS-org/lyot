@@ -43,6 +43,8 @@ To test schema drift, preview a rename and restore the original profile in a tem
 
 If a command says that other accounts can write to a parent of the data directory, run the `chmod go-w` command it prints, or point `LYOT_HOME` at a private directory. The archive’s installer also names that folder when it finishes. A group-writable folder is fine if you are the only member of your own group, as on a standard Ubuntu account.
 
+If you installed with `install.sh`, run [`lyot update`](commands.md#update-lyot). The rest of this section is for copies installed from an extracted archive.
+
 For upgrades, check the release and back up your workspace and existing files. Run the installer from the new archive. It prints the old file’s SHA-256 if the contents differ and says whether that file is the one it installed. After inspecting the current file, repeat with `--replace-sha256 OLD_DIGEST`. This protects local changes from accidental replacement. Verify the new archive separately before installing it.
 
 The installer refuses to replace a newer version it installed with an older one, even with the digest. Data written by a newer client may not open in an older one. To go back anyway, back up the workspace, remove the installed file yourself and install again. A file that was changed, or installed another way, has no known version, so only the digest rule applies to it.

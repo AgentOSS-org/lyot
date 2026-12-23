@@ -8,6 +8,7 @@ mod runner;
 mod schema;
 mod team;
 mod terminal;
+mod update;
 mod usage;
 use args::{Action, Cli, Edit};
 use clap::error::ErrorKind;
@@ -457,6 +458,14 @@ fn execute(opts: &Cli) -> Result<String, String> {
                 machine,
             );
         }
+        Some(Action::Update { check }) => {
+            let done = update::run(*check, terminal::attached() && !machine)?;
+            return if machine {
+                encoded(&done, true)
+            } else {
+                Ok(update::describe(&done))
+            };
+        }
         _ => (),
     }
     let db = if opts.stateless {
@@ -673,6 +682,8 @@ fn report(message: &str, machine: bool, hint: Option<&str>) -> ExitCode {
     let lower = message.to_ascii_lowercase();
     let (code, exit) = if lower.starts_with("schema drift detected") {
         ("E_DRIFT", 2)
+    } else if lower.starts_with("update failed") {
+        ("E_UPDATE", 1)
     } else if lower.contains("not found") || lower.contains("not cached") {
         ("E_ABSENT", 4)
     } else if lower.contains("conflict") || lower.contains("busy") {

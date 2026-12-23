@@ -90,6 +90,9 @@ fn scoped_help(cmd: Command) -> Command {
     // Top-level diff compares rendered output. Team diff reads one proposal.
     let name = if name == "diff" && !cmd.get_arguments().any(|a| a.get_id() == "other") {
         "team-diff"
+    } else if name == "update" && cmd.get_arguments().any(|a| a.get_id() == "check") {
+        // Updating Lyot itself. Profile update is the one that takes view options.
+        "self-update"
     } else {
         name.as_str()
     };
@@ -113,6 +116,7 @@ fn scoped_help(cmd: Command) -> Command {
                         | "site"
                         | "doctor"
                         | "skill"
+                        | "self-update"
                         | "team-diff"
                         | "team"
                         | "grant"
@@ -413,6 +417,18 @@ for retained history only. Use lyot usage to see each source."
     },
     /// Check the offline engine with a known sample.
     Doctor,
+    /// Install the newest signed release over this copy.
+    #[command(
+        visible_alias = "upgrade",
+        after_help = "Contacts get.lyot.dev only when you run it. Lyot never checks on its own.
+It verifies the release signature first and keeps your filters and history.
+To see what is new without installing it, use lyot update --check"
+    )]
+    Update {
+        /// Only report whether a newer version exists.
+        #[arg(long)]
+        check: bool,
+    },
     /// Print the agent skill as Markdown.
     Skill {
         /// Show the full on-demand reference for tuning and sharing rules.

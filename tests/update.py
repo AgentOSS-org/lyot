@@ -1,0 +1,165 @@
+"""Run `lyot update` end to end with a local release, signed by a throwaway key.
+
+    python3 -IB tests/update.py target/release/lyot
+
+The built program keeps its real release keys. A stand-in ssh-keygen checks the fixture signature
+with the throwaway key instead, and a stand-in curl reads the release from disk. No network.
+"""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+BIN = Path(sys.argv[1]).resolve()
+ARCHIVE = "lyot-x86_64-unknown-linux-gnu.tar.gz"
+RECEIPT = ".lyot-install.json"
+HERE = subprocess.run([BIN, "--version"], capture_output=True, text=True, check=True).stdout.split()[1]
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class Release:
+    def __init__(self, root):
+        self.root, self.site, self.tools = root, root / "site", root / "tools"
+        self.tools.mkdir()
+        self.key, self.log = root / "key", root / "requests"
+        real = shutil.which("ssh-keygen")
+        subprocess.run([real, "-q", "-t", "ecdsa", "-N", "", "-f", self.key], check=True)
+        signers = root / "signers"
+        signers.write_text('release@agentoss.org namespaces="agentoss-release" '
+                           + self.key.with_suffix(".pub").read_text())
+        self.tool("ssh-keygen", f'test "$1 $2 $3" = "-Y verify -f"\nshift 4\nexec {real} -Y verify -f {signers} "$@"')
+        self.tool("curl", f'''while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done
+echo "$1" >> {self.log}
+[ -e {root}/offline ] && {{ echo "curl: (6) Could not resolve host" >&2; exit 6; }}
+exec cp "{self.site}/${{1#https://get.lyot.dev/}}" "$out"''')
+
+    def tool(self, name, body):
+        path = self.tools / name
+        path.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
+        path.chmod(0o755)
+
+    def sign(self, path):
+        Path(str(path) + ".sig").unlink(missing_ok=True)
+        subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", self.key, "-n", "agentoss-release", path], check=True)
+
+    def publish(self, version, says=None):
+        shutil.rmtree(self.site, ignore_errors=True)
+        folder = self.site / ("v" + version)
+        folder.mkdir(parents=True)
+        with tarfile.open(folder / ARCHIVE, "w:gz") as tar:
+            for name in ("lyot", "lyot-server"):
+                body = f"#!/bin/sh\necho {name} {says or version}\n".encode()
+                member = tarfile.TarInfo("./" + name)
+                member.mode, member.size = 0o755, len(body)
+                tar.addfile(member, io.BytesIO(body))
+        data = (folder / ARCHIVE).read_bytes()
+        (folder / "SHA256SUMS").write_text(f"{digest(data)}  {ARCHIVE}\n")
+        artifact = dict(name=ARCHIVE, path=f"v{version}/{ARCHIVE}", sha256=digest(data), bytes=len(data))
+        (self.site / "releases.json").write_text(json.dumps(dict(
+            schema=1, slug="lyot", domain="lyot.dev", download_host="get.lyot.dev", latest="v" + version,
+            releases=[dict(version="v" + version, artifacts=[artifact])])))
+        self.sign(folder / "SHA256SUMS")
+        self.sign(self.site / "releases.json")
+
+
+def main(root):
+    release = Release(root)
+    folder = root / "my bin"
+    lyot, server, data = folder / "lyot", folder / "lyot-server", root / "data"
+
+    def install(managed=True):
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(mode=0o700)
+        shutil.copy(BIN, lyot)
+        server.write_text("old server")
+        if managed:
+            hashes = {p.name: digest(p.read_bytes()) for p in (lyot, server)}
+            (folder / RECEIPT).write_text(json.dumps(dict(version="v" + HERE, hashes=hashes)))
+
+    def run(*args, code=0, stand_in=True, changed=False):
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        path = "/usr/bin:/bin"
+        env = dict(HOME=str(root), TMPDIR=str(root), LYOT_HOME=str(data), PATH=f"{release.tools}:{path}" if stand_in else path)
+        done = subprocess.run([lyot, *args], env=env, capture_output=True, text=True, timeout=60)
+        assert done.returncode == code, (args, done.returncode, done.stdout, done.stderr)
+        assert "Traceback" not in done.stderr and "[" not in done.stderr, done.stderr
+        now = {p.name: p.read_bytes() for p in folder.iterdir()}
+        assert (now != before) == changed, args
+        assert not data.exists(), "an update must not open the workspace"
+        return done.stdout if code == 0 else done.stderr
+
+    install()
+    release.publish(HERE)
+    assert run("update") == f"Lyot {HERE} is the latest version.\n"
+    assert json.loads(run("--json", "update")) == dict(installed=HERE, latest=HERE, available=False, updated=False)
+    release.publish("0.0.1")
+    assert "newer than the latest release, 0.0.1" in run("update")
+    print("PASS nothing to do, and never a downgrade")
+
+    release.publish("99.10.0")
+    text = run("update", "--check")
+    assert text.startswith(f"Lyot 99.10.0 is available. You have {HERE}.\n") and text.endswith("lyot update\n"), text
+    assert json.loads(run("update", "--check", "--json")) == dict(installed=HERE, latest="99.10.0", available=True, updated=False)
+    release.log.unlink()
+    run("--version")
+    run("demo")
+    assert not release.log.exists(), "only update may use the network"
+    print("PASS check only reports, other commands stay offline")
+
+    text = run("update", changed=True)
+    assert text.startswith(f"Updated Lyot from {HERE} to 99.10.0."), text
+    assert "releases/tag/v99.10.0" in text and "restart" in text
+    assert "99.10.0" in lyot.read_text() and "99.10.0" in server.read_text()
+    assert json.loads((folder / RECEIPT).read_text())["version"] == "v99.10.0"
+    install()
+    assert json.loads(run("upgrade", "--json", changed=True)) == dict(installed="99.10.0", latest="99.10.0", available=False, updated=True)
+    print("PASS update replaces both programs and their receipt")
+
+    install()
+    index = release.site / "releases.json"
+    index.write_bytes(index.read_bytes() + b" ")
+    text = run("update", code=1)
+    assert text.startswith("E_UPDATE  Update failed: the signature on releases.json is not valid"), text
+    release.publish("99.10.0")
+    archive = release.site / "v99.10.0" / ARCHIVE
+    archive.write_bytes(archive.read_bytes() + b"x")
+    assert "mismatch" in run("update", code=1)
+    release.publish("99.10.0")
+    (release.tools / "ssh-keygen").rename(release.tools / "off")
+    assert "is not valid" in run("update", code=1), "the built-in keys must refuse another signer"
+    (release.tools / "off").rename(release.tools / "ssh-keygen")
+    print("PASS a changed list, a changed archive and another signer are refused")
+
+    (root / "offline").touch()
+    text = run("update", code=1)
+    assert "cannot download releases.json from get.lyot.dev" in text and "connection" in text, text
+    error = json.loads(run("update", "--check", "--json", code=1))["error"]
+    assert error["code"] == "E_UPDATE", error
+    (root / "offline").unlink()
+    server.write_text("my own change")
+    assert "refusing to replace" in run("update", code=1)
+    install(managed=False)
+    text = run("update", code=1)
+    assert "did not come from Lyot's installer" in text and "cargo install" in text, text
+    assert "is available" in run("update", "--check")
+    print("PASS offline, edited and self-built copies are left alone")
+
+    install()
+    release.publish("99.10.0", says="broken")
+    text = run("update", code=1, changed=True)
+    assert "does not start here" in text and f"--version {HERE}" in text and str(folder) in text, text
+    print("PASS a release that does not start names the way back")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="lyot-update.") as tmp:
+        main(Path(tmp))
