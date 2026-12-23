@@ -228,8 +228,21 @@ esac
     data = dest / "user-data"
     data.write_text("keep")
     curl.unlink()
-    run("offline uninstall", "--uninstall")
-    run("repeat uninstall", "--uninstall")
+    # Name what stays behind, but never remove it.
+    guide = root / ".claude/skills/lyot"
+    guide.mkdir(parents=True)
+    shutil.copy2("/bin/sleep", root / "sleep")
+    os.replace(root / "sleep", server)
+    with subprocess.Popen([server, "60"]) as busy:
+        server.unlink()
+        server.write_bytes(b"newlyot-server")
+        server.chmod(0o755)
+        text = run("offline uninstall", "--uninstall")
+        busy.kill()
+    assert f"kill {busy.pid}\n" in text and f"rm -r {guide}\n" in text and guide.is_dir(), text
+    guide.rmdir()
+    text = run("repeat uninstall", "--uninstall")
+    assert "rm -r" not in text and "kill" not in text, text
     assert list(dest.iterdir()) == [data] and data.read_text() == "keep"
     server.symlink_to(data)
     run("destination symlink", "--uninstall", fail=True)

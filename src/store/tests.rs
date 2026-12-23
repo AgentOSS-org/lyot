@@ -19,6 +19,7 @@ fn fixture() -> Output {
         fields: vec!["privatePath".into()],
         omitted: vec!["omittedPath".into()],
         notes: vec!["sample".into()],
+        warnings: Vec::new(),
     }
 }
 

@@ -14,9 +14,13 @@ use std::{
 const REPORT: &str = include_str!("../examples/build-report.json");
 const COLUMNS: usize = 80;
 const BAR: i64 = 40;
-/// Rows and name width that leave room for the rest on an 80x24 screen.
 const FIELDS: usize = 6;
+/// Rows of fields, nested ones included.
+const LINES: usize = 8;
+/// Name width that leaves room for the rest on an 80x24 screen.
 const NAME: usize = 38;
+/// Smaller fields, by name only.
+const NAMES: usize = 60;
 
 pub fn attached() -> bool {
     io::stdout().is_terminal()
@@ -138,6 +142,10 @@ See what your own JSON costs:
     Ok(text)
 }
 
+fn wrapped(text: &str, wrap: bool) -> String {
+    if wrap { fold(text) } else { text.into() }
+}
+
 /// Break a sentence at spaces so it fits the screen.
 fn fold(text: &str) -> String {
     let mut out = String::new();
@@ -181,15 +189,29 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
         }
     );
 
-    let shown = &c.fields[..c.fields.len().min(FIELDS)];
-    let mut rows = Vec::with_capacity(shown.len() + 2);
-    let mut partial = false;
-    for f in shown {
-        let mark = if f.records < c.records { "*" } else { "" };
-        partial |= !mark.is_empty();
-        rows.push((format!("{}{mark}", f.name), count(f.tokens)?));
+    let mark = |f: &engine::Field| if f.records < c.records { "*" } else { "" };
+    let mut rows = Vec::with_capacity(LINES + 2);
+    let mut partial = None;
+    let (mut top, mut listed) = (0, 0);
+    // A person gets one screen. Captured output has room for a little more.
+    let lines = if wrap { LINES - 3 } else { LINES };
+    for f in &c.fields {
+        if rows.len() >= lines || top >= FIELDS {
+            break;
+        }
+        top += 1;
+        partial = partial.or((f.records < c.records).then_some(&f.name));
+        rows.push((format!("{}{}", f.name, mark(f)), count(f.tokens)?));
+        listed += count(f.tokens)?;
+        // Part of the line above, so these never count towards the total.
+        for inner in f.inside.iter().take(if wrap { 1 } else { f.inside.len() }) {
+            rows.push((
+                format!("  {}{}", inner.name, mark(inner)),
+                count(inner.tokens)?,
+            ));
+        }
     }
-    let listed: i64 = rows.iter().map(|r| r.1).sum();
+    let (shown, rest) = c.fields.split_at(top);
     let outside = count(c.outside_tokens)?;
     let hidden = count(c.field_count - shown.len())?;
     if hidden > 0 {
@@ -228,8 +250,31 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
         let line = format!("  {:>width$}  {share:>5}  {bar}", commas(*tokens));
         let _ = writeln!(text, "{}", line.trim_end());
     }
-    if partial {
-        text.push_str("* Missing from some records, so --keep cannot use it.\n");
+    if !rest.is_empty() {
+        let names: Vec<_> = rest
+            .iter()
+            .take(NAMES)
+            .map(|f| format!("{}{}", f.name, mark(f)))
+            .collect();
+        let list = |n: usize| {
+            let more = match c.field_count - top - n {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            format!("Also here: {}{more}.", names[..n].join(", "))
+        };
+        let fits = |n: &usize| !wrap || fold(&list(*n)).lines().count() <= 2;
+        let most = (1..=names.len()).rev().find(fits).unwrap_or(1);
+        partial = partial.or(rest[..most]
+            .iter()
+            .find(|f| f.records < c.records)
+            .map(|f| &f.name));
+        let _ = writeln!(text, "{}", wrapped(&list(most), wrap));
+    }
+    if let Some(name) = partial {
+        let note =
+            format!("* Missing from some records. Add ? to keep one anyway, as in \"{name}?\".");
+        let _ = writeln!(text, "{}", wrapped(&note, wrap));
     }
 
     if let Some(note) = &c.note {
@@ -291,7 +336,11 @@ Picked by size and common name. Nothing was saved or sent.",
             } else {
                 ", and nothing outside the list"
             },
-            fold(&match c.fields.iter().find(|f| !s.keep.contains(&f.name)) {
+            fold(&match c
+                .fields
+                .iter()
+                .find(|f| !s.keep.iter().any(|k| engine::bare(k) == f.name))
+            {
                 Some(f) => format!(
                     "Biggest field left out: {}. You decide what matters.",
                     f.name
@@ -471,13 +520,25 @@ mod tests {
         assert!(!text.contains("canary"));
         assert!(text.starts_with("2 records at /items."));
         for part in [
-            "38 more fields",
+            "39 more fields",
+            " and 25 more.",
             "(outside this list)",
             "You decide what matters",
             "\n  lyot --stats --rows /items --keep id",
         ] {
             assert!(text.contains(part), "{part}\n{text}");
         }
+        // Whoever captures this may need any name, so it lists them all.
+        let text = costs(&engine::costs(&input).unwrap(), false, false).unwrap();
+        for part in [
+            "38 more fields",
+            "extra_39, ",
+            "maybe*.",
+            "as in \"maybe?\"",
+        ] {
+            assert!(text.contains(part), "{part}\n{text}");
+        }
+        assert!(!text.contains("canary"));
         let secret = format!(r#"[{{"token":"{}"}}]"#, "canary ".repeat(60));
         let map = r#"{"dependencies":{"canary-a":{"name":"x","size":1},"canary-b":{"name":"y","size":2}}}"#;
         for input in ["[1,2,3]", "7", "[]", "{}", r#"[{"a":1},2]"#, &secret, map] {

@@ -1,12 +1,12 @@
 use super::{
     Checked, Entry, Output, Profile, Recommendation, Result, Saved, Settings, Stats, Store, label,
 };
-use crate::engine::INPUT_LIMIT;
 use rand::{RngCore, rngs::OsRng};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 // These limits bound cached plaintext, independent of the metadata count.
 // SQLite also uses pages for its search index, revisions and journal.
+const KEPT_INPUT: usize = 2 * 1024 * 1024;
 const MAX_ITEM: usize = 16 * 1024 * 1024;
 const MAX_CACHE: i64 = 64 * 1024 * 1024;
 const MAX_HOURS: u32 = 720;
@@ -183,9 +183,6 @@ impl Store {
     ) -> Result<Entry> {
         label(source)?;
         label(&out.format)?;
-        if input.len() > INPUT_LIMIT {
-            return Err("Input exceeds the 2 MiB limit.".into());
-        }
         let mut random = [0u8; 8];
         OsRng
             .try_fill_bytes(&mut random)
@@ -196,6 +193,9 @@ impl Store {
             let config = settings(tx)?;
             let hours = hours.unwrap_or(config.retention_hours);
             let expires = if hours > 0 {Some(deadline(now, hours)?)} else {None};
+            if expires.is_some() && input.len() > KEPT_INPUT {
+                return Err("Input exceeds 2 MiB, the most that history keeps. Use --cache-hours 0 to filter it without keeping it.".into());
+            }
             let input_tokens = sql_int(out.input_tokens)?;
             let output_tokens = sql_int(out.output_tokens)?;
             tx.execute(

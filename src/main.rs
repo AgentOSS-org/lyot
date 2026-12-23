@@ -18,6 +18,7 @@ use serde_json::json;
 use std::{
     collections::BTreeMap,
     env,
+    fmt::Write as _,
     io::{self, IsTerminal, Read, Write},
     process::ExitCode,
 };
@@ -52,7 +53,7 @@ fn read_input() -> Result<String, String> {
         .read_to_end(&mut data)
         .map_err(|_| "Unable to read stdin.")?;
     if data.len() > engine::INPUT_LIMIT {
-        return Err("Input exceeds 2 MiB. Request a smaller page.".into());
+        return Err(engine::TOO_LARGE.into());
     }
     if data.iter().all(u8::is_ascii_whitespace) {
         return Err(
@@ -80,6 +81,11 @@ fn view(opts: &Cli, source: &str, output: Output, entry: Option<&Entry>) -> Resu
             output.input_tokens,
             output.output_tokens
         );
+    }
+    if !opts.json {
+        for warning in &output.warnings {
+            let _ = writeln!(io::stderr().lock(), "Note: {warning}");
+        }
     }
     if opts.json {
         encoded(
@@ -187,13 +193,11 @@ fn risky_omission(out: &Output) -> bool {
         })
     })
 }
-/// Show the available names to a person who typed this selection in a terminal.
-/// Field names can be private, so captured stderr and saved rules never get them.
-fn explain(opts: &Cli, input: &str, profile: &Profile, error: String) -> String {
-    let typed = opts.rows.is_some() || opts.keep.is_some() || opts.exclude.is_some();
-    let selection =
-        error.starts_with("Missing field at row") || error.starts_with("The rows pointer");
-    if !typed || !selection || opts.json || !io::stderr().is_terminal() {
+/// Add the field names that do exist, so a script or an agent can correct the
+/// selection too. They come from input the caller already has, without values.
+fn explain(input: &str, profile: &Profile, error: String) -> String {
+    let selection = ["Missing field at", "Missing top-level", "The rows pointer"];
+    if !selection.iter().any(|start| error.starts_with(start)) {
         return error;
     }
     match engine::guide(input, profile) {
@@ -201,6 +205,47 @@ fn explain(opts: &Cli, input: &str, profile: &Profile, error: String) -> String 
         None => error,
     }
 }
+
+/// A mistyped filter name must never print the whole input. Naming the fields
+/// in the same command, or using --source, says that no saved filter is meant.
+fn check_name(opts: &Cli, db: Option<&Store>, resolution: &Resolution) -> Result<(), String> {
+    let saved = resolution.version.is_some() || resolution.guard.is_some();
+    let typed = opts.rules.is_some()
+        || opts.rows.is_some()
+        || opts.keep.is_some()
+        || opts.exclude.is_some();
+    let wanted = opts.name.as_ref().or(opts.source.as_ref());
+    let Some(wanted) = wanted.filter(|_| !saved && !typed) else {
+        return Ok(());
+    };
+    let names = db.map(Store::names).transpose()?.unwrap_or_default();
+    let near = engine::nearest(wanted, names.iter());
+    if opts.name.is_none() {
+        if let Some(name) = near {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "Note: No filter is saved for this source, so nothing is left out. Did you mean {name}?"
+            );
+        }
+        return Ok(());
+    }
+    let commands = args::commands();
+    let first = if db.is_none() {
+        "--stateless skips saved filters, so this name would leave nothing out.".to_owned()
+    } else if let Some(name) = near {
+        format!("Saved filter not found. Did you mean {name}?")
+    } else if let Some(name) = engine::nearest(wanted, commands.iter()) {
+        format!("Saved filter not found. Did you mean the command lyot {name}?")
+    } else if names.is_empty() {
+        "Saved filter not found. This workspace has none yet.".into()
+    } else {
+        "Saved filter not found. Check lyot profile list.".into()
+    };
+    Err(format!(
+        "{first}\nChoose fields with --keep, or use --source NAME to label input that has no filter."
+    ))
+}
+
 fn filter(
     opts: &Cli,
     db: Option<&Store>,
@@ -212,13 +257,28 @@ fn filter(
         return Err("Ambiguous saved rule. Choose an explicit --source for this JSON shape or use --stateless. No command ran.".into());
     }
     let profile = &resolution.profile;
+    let ran = run.is_some();
     let input = if let Some((args, seconds)) = run {
         runner::capture(args, seconds)?
     } else {
         read_input()?
     };
     let out = engine::guarded(&input, profile, resolution.guard.as_ref().map(|g| &g.shape))
-        .map_err(|e| explain(opts, &input, profile, e))?;
+        .map_err(|e| {
+            let mut text = explain(&input, profile, e);
+            if text.contains('\n') && resolution.version.is_some() {
+                let _ = write!(
+                    text,
+                    "\nThis filter is saved. See it with lyot profile show {source}."
+                );
+            }
+            if text.contains('\n') && ran {
+                text.push_str(
+                    "\nThe command already ran. Check what it changed before you repeat it.",
+                );
+            }
+            text
+        })?;
     if resolution.guard.is_none()
         && resolution.inferred()
         && resolution.version.is_some()
@@ -263,7 +323,7 @@ fn history(opts: &Cli, entries: &[Entry]) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 fn alternatives(opts: &Cli, input: &str, p: &Profile) -> Result<String, String> {
-    let alternatives = engine::benchmark(input, p)?;
+    let alternatives = engine::benchmark(input, p).map_err(|e| explain(input, p, e))?;
     if opts.json {
         return encoded(&alternatives, true);
     }
@@ -420,8 +480,8 @@ fn execute(opts: &Cli) -> Result<String, String> {
                 Ok(guide.into())
             };
         }
-        Some(Action::Demo) if terminal::attached() && !(machine || opts.stats || overriding) => {
-            return terminal::demo(terminal::styled());
+        Some(Action::Demo) if !(machine || opts.stats || overriding) => {
+            return terminal::demo(terminal::attached() && terminal::styled());
         }
         Some(Action::Demo) => {
             return view(
@@ -475,12 +535,9 @@ fn execute(opts: &Cli) -> Result<String, String> {
     };
     let command = match &opts.command {
         None => {
-            return filter(
-                opts,
-                db.as_ref(),
-                &Resolution::new(opts, db.as_ref(), &[])?,
-                None,
-            );
+            let resolution = Resolution::new(opts, db.as_ref(), &[])?;
+            check_name(opts, db.as_ref(), &resolution)?;
+            return filter(opts, db.as_ref(), &resolution, None);
         }
         Some(Action::Resolve { argv }) => {
             return Resolution::new(opts, db.as_ref(), argv)?.explain(
@@ -491,6 +548,7 @@ fn execute(opts: &Cli) -> Result<String, String> {
         }
         Some(Action::Run { timeout, argv }) => {
             let resolution = Resolution::new(opts, db.as_ref(), argv)?;
+            check_name(opts, db.as_ref(), &resolution)?;
             return filter(opts, db.as_ref(), &resolution, Some((argv, *timeout)));
         }
         Some(Action::Benchmark { id: None }) => {
@@ -771,9 +829,9 @@ fn main() -> ExitCode {
                 Some(Action::Profile { .. }) if e.contains("conflict") => Some(
                     "Check lyot profile show SOURCE and reconcile your edits before changing --expected.",
                 ),
-                _ if e.starts_with("Missing field at row") => Some(
-                    "Check lyot profile show SOURCE. To list the names in a saved input, filter it with --stateless --keep NAME.",
-                ),
+                _ if e.starts_with("Rendered view exceeds") => {
+                    Some("lyot try shows what each field costs, whatever the size.")
+                }
                 _ => None,
             };
             // Guidance quotes the input, so never classify the failure by it.

@@ -1,4 +1,5 @@
 //! Validate saved profiles even when no input is available for a preview.
+use super::select::bare;
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{Error, MapAccess, Visitor},
@@ -9,7 +10,10 @@ use std::{
 };
 
 /// Rules applied to every invocation of one source. The empty pointer selects
-/// the root. All selectors refer to original names, before renaming.
+/// the root. All selectors refer to original names, before renaming. A trailing
+/// ? in keep, remove or retain allows input without that field. Dots in keep
+/// reach nested values. Older clients read both literally, so they stop with a
+/// missing field instead of printing something else.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Profile {
     pub format: String,
@@ -110,14 +114,31 @@ impl Profile {
             || !self.transform.is_empty()
     }
 
-    pub(super) fn selected(&self, key: &str) -> bool {
-        (self.keep.is_empty() || self.keep.iter().any(|item| item == key))
-            && self.remove.iter().all(|item| item != key)
+    fn selected(&self, key: &str) -> bool {
+        (self.keep.is_empty() || has(&self.keep, key)) && !has(&self.remove, key)
     }
 
-    pub(super) fn renamed<'a>(&'a self, key: &'a str) -> &'a str {
-        self.rename.get(key).map_or(key, String::as_str)
+    /// The rule for one selected name, however either side marks it.
+    pub(super) fn rule<'a>(rules: &'a BTreeMap<String, String>, key: &str) -> Option<&'a String> {
+        rules.get(key).or_else(|| {
+            let same = |(k, _): &(&String, _)| bare(k) == bare(key);
+            rules.iter().find(same).map(|(_, v)| v)
+        })
     }
+
+    pub(super) fn renamed<'a>(&'a self, key: &str, name: &'a str) -> &'a str {
+        Self::rule(&self.rename, key).map_or(name, String::as_str)
+    }
+
+    pub(super) fn retains(&self, key: &str) -> bool {
+        self.retain
+            .iter()
+            .any(|item| item == key || bare(item) == key)
+    }
+}
+
+fn has(keys: &[String], key: &str) -> bool {
+    keys.iter().any(|item| bare(item) == bare(key))
 }
 
 pub fn unsafe_char(c: char) -> bool {
@@ -142,7 +163,8 @@ pub fn validate(p: &Profile) -> Result<(), String> {
     }
     check_pointer(&p.rows)?;
     for keys in [&p.keep, &p.remove, &p.retain] {
-        if keys.len() > 128 || keys.iter().collect::<BTreeSet<_>>().len() != keys.len() {
+        let distinct: BTreeSet<_> = keys.iter().map(|k| bare(k)).collect();
+        if keys.len() > 128 || distinct.len() != keys.len() {
             return Err("Choose up to 128 distinct keys per field list.".into());
         }
     }
@@ -159,7 +181,7 @@ pub fn validate(p: &Profile) -> Result<(), String> {
     {
         return Err("Use up to 128 rules with nonempty field names up to 256 bytes and no control characters.".into());
     }
-    if p.keep.iter().any(|k| p.remove.contains(k)) {
+    if p.keep.iter().any(|k| has(&p.remove, k)) {
         return Err("A field cannot be both kept and removed.".into());
     }
     // Keeping a parent object would re-introduce every removed descendant.
@@ -169,11 +191,13 @@ pub fn validate(p: &Profile) -> Result<(), String> {
         .and_then(|path| path.split('/').next())
     {
         let key = parent.replace("~1", "/").replace("~0", "~");
-        if p.retain.contains(&key) {
+        if has(&p.retain, &key) {
             return Err("Retain only siblings of the selected rows. Retaining a parent would also restore hidden fields.".into());
         }
     } else if p.retain.iter().any(|key| {
-        p.remove.contains(key) || p.rename.contains_key(key) || p.transform.contains_key(key)
+        has(&p.remove, key)
+            || Profile::rule(&p.rename, key).is_some()
+            || Profile::rule(&p.transform, key).is_some()
     }) {
         return Err("An edited or removed root field cannot also be retained unchanged.".into());
     }
@@ -189,7 +213,7 @@ pub fn validate(p: &Profile) -> Result<(), String> {
     if p.rename.values().collect::<BTreeSet<_>>().len() != p.rename.len()
         || p.keep
             .iter()
-            .map(|k| p.renamed(k))
+            .map(|k| p.renamed(k, bare(k)))
             .collect::<BTreeSet<_>>()
             .len()
             != p.keep.len()

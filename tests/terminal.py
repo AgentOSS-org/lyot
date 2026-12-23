@@ -145,7 +145,7 @@ class Terminal(unittest.TestCase):
         self.assertIn("You decide what matters.", text)
         for args, data, hint in (((), b"<html>", "--json or -o json"), ((), b" ", "No JSON on stdin"),
                                  ((), b'{"a":1}\n{"a":2}\n', "jq -s"),
-                                 ((), b" " * (2 << 20) + b"{}", "--limit 20")):
+                                 ((), b" " * (16 << 20) + b"{}", "--limit 20")):
             result = subprocess.run([BIN, "try", *args], env=self.env, input=data,
                                     capture_output=True, timeout=30)
             self.assertEqual((result.returncode, result.stdout), (2, b""))
@@ -173,8 +173,9 @@ class Terminal(unittest.TestCase):
 
     def test_pipes_are_unchanged(self):
         self.fill()
-        self.assertEqual(self.pipe("demo"), "@build: The build passed on Linux.\n"
-                         "@build: Check the docs before merging.\n[1 more message]\n")
+        # An agent that captures the demo sees the same comparison as a person.
+        self.assertIn("294x less to read.", self.pipe("demo"))
+        self.assertNotIn("\x1b", self.pipe("demo"))
         self.assertEqual(self.pipe("stats"), '{\n  "runs": 2,\n  "input_tokens": 17652,\n'
                          '  "output_tokens": 60,\n  "cached": 0\n}\n')
         self.assertEqual(self.pipe("stats", "--json"), self.screen("stats", "--json"))

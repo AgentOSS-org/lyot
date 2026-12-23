@@ -1,13 +1,13 @@
 //! Show what each field of an unfamiliar document costs, then measure one
 //! filter to start from. Only key names leave this module, never values.
 use super::{
-    INPUT_LIMIT, Profile, Request,
+    Profile, Request, check_size,
     document::Node,
     guide::{pointer, printable, record_lists, shell},
     private::{holds_secret, looks_secret},
     tokens, validate,
 };
-use jiter::{Jiter, JiterError};
+use jiter::{Jiter, JiterError, Peek};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tiktoken_rs::{CoreBPE, o200k_base_singleton};
@@ -15,6 +15,8 @@ use tiktoken_rs::{CoreBPE, o200k_base_singleton};
 /// Too little to be worth a filter.
 const SMALL: usize = 50;
 const LISTED: usize = 200;
+/// Nested fields shown for one large field.
+const INSIDE: usize = 3;
 /// Names that usually say what a record is or how it went, most useful first.
 const COMMON: [&str; 26] = [
     "id",
@@ -50,8 +52,12 @@ const COMMON: [&str; 26] = [
 pub struct Field {
     pub name: String,
     pub tokens: usize,
-    /// How many records have it. A filter can only keep a field they all have.
+    /// How many records have it. If some lack it, --keep needs a ? after it.
     pub records: usize,
+    /// The largest fields inside this one, already part of its tokens. Each
+    /// name is a path that --keep accepts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inside: Vec<Self>,
 }
 
 /// A command and the size of exactly what it prints.
@@ -89,9 +95,7 @@ struct Seen<'a> {
 }
 
 pub fn costs(input: &str) -> Result<Costs, String> {
-    if input.len() > INPUT_LIMIT {
-        return Err("Input exceeds 2 MiB. Select a smaller page.".into());
-    }
+    check_size(input)?;
     let doc = Node::parse(input).map_err(|e| if by_line(input) { LINES.into() } else { e })?;
     let tokenizer = o200k_base_singleton();
     let ids = tokens(tokenizer, input)?;
@@ -203,16 +207,21 @@ fn subject(doc: &Node<'_>) -> Result<Subject, String> {
         Node::Object(fields) if fields.is_empty() => Err("This object is empty.".into()),
         Node::Object(_) => {
             let whole = size(doc)?;
-            let largest = record_lists(doc)
-                .into_iter()
-                .filter(|(path, items)| objects(items) == items.len() && !one_of_many(doc, path))
-                .map(|(path, items)| Ok((size(items)?, path, items.len())))
-                .collect::<Result<Vec<_>, String>>()?
+            let mut lists = Vec::new();
+            for (path, items) in record_lists(doc) {
+                let bytes = size(items)?;
+                // Checking a path is slow, so check only lists that can win.
+                if bytes * 2 >= whole
+                    && objects(items) == items.len()
+                    && !one_of_many(doc, &path)
+                {
+                    lists.push((bytes, path, items.len()));
+                }
+            }
+            let largest = lists
                 .into_iter()
                 .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
-            if let Some((bytes, path, records)) = largest
-                && bytes * 2 >= whole
-            {
+            if let Some((_, path, records)) = largest {
                 return Ok(list(path, records));
             }
             if let Some((path, entries)) = keyed(doc, whole)? {
@@ -264,7 +273,7 @@ fn keyed<'a>(
 }
 
 /// Tell a map of records from an object with a few sections of its own.
-fn alike(entries: &Fields<'_>) -> bool {
+pub(super) fn alike(entries: &Fields<'_>) -> bool {
     let mut uses: HashMap<&str, usize> = HashMap::new();
     let mut total = 0;
     for entry in entries.values() {
@@ -386,13 +395,22 @@ fn empty_list(doc: &Node<'_>) -> Option<String> {
         .map(|(k, _)| pointer(std::slice::from_ref(k)))
 }
 
-/// Byte ranges in the original text. Each starts where the previous value
-/// ended, so a field also pays for its own name, comma and indentation.
-fn spans(
-    input: &str,
-    path: &[String],
-    keyed: bool,
-) -> Result<Vec<(String, usize, usize)>, JiterError> {
+/// One field of one record, and the same for any objects directly inside it.
+struct Span {
+    name: String,
+    start: usize,
+    end: usize,
+    inside: Vec<Self>,
+    /// Objects directly in this value, whose fields are inside.
+    objects: usize,
+    /// It also holds something that has no fields, other than null.
+    plain: bool,
+}
+
+/// Byte ranges in the original text, for each record. Each starts where the
+/// previous value ended, so a field also pays for its own name, comma and
+/// indentation.
+fn spans(input: &str, path: &[String], keyed: bool) -> Result<Vec<Vec<Span>>, JiterError> {
     let mut parser = Jiter::new(input.as_bytes());
     for step in path {
         let mut found = parser.next_object()?.map(str::to_owned);
@@ -402,80 +420,173 @@ fn spans(
         }
     }
     let mut out = Vec::new();
-    if parser.peek()? == jiter::Peek::Array {
-        let mut next = parser.known_array()?;
+    let p = &mut parser;
+    let mut record = |p: &mut Jiter<'_>| -> Result<(), JiterError> {
+        let mut fields = Vec::new();
+        p.peek()?;
+        entries(p, 1, &mut fields)?;
+        out.push(fields);
+        Ok(())
+    };
+    if p.peek()? == Peek::Array {
+        let mut next = p.known_array()?;
         while next.is_some() {
-            record(&mut parser, &mut out)?;
-            next = parser.array_step()?;
+            record(p)?;
+            next = p.array_step()?;
         }
     } else if keyed {
-        let mut next = parser.known_object()?.is_some();
+        let mut next = p.known_object()?.is_some();
         while next {
-            record(&mut parser, &mut out)?;
-            next = parser.next_key()?.is_some();
+            record(p)?;
+            next = p.next_key()?.is_some();
         }
     } else {
-        record(&mut parser, &mut out)?;
+        record(p)?;
     }
     Ok(out)
 }
 
-fn record(p: &mut Jiter<'_>, out: &mut Vec<(String, usize, usize)>) -> Result<(), JiterError> {
-    p.peek()?;
+/// The fields of the object that starts here, with this many levels inside.
+fn entries(p: &mut Jiter<'_>, levels: usize, out: &mut Vec<Span>) -> Result<(), JiterError> {
     let mut start = p.current_index() + 1;
     let mut key = p.known_object()?.map(str::to_owned);
     while let Some(name) = key {
-        p.next_skip()?;
-        let end = p.current_index();
-        out.push((name, start, end));
-        start = end;
+        let mut span = Span {
+            name,
+            start,
+            end: 0,
+            inside: Vec::new(),
+            objects: 0,
+            plain: false,
+        };
+        let kind = p.peek()?;
+        if kind == Peek::Array && levels > 0 {
+            let mut next = p.known_array()?;
+            while let Some(kind) = next {
+                value(p, kind, levels, &mut span)?;
+                next = p.array_step()?;
+            }
+        } else {
+            value(p, kind, levels, &mut span)?;
+        }
+        span.end = p.current_index();
+        start = span.end;
+        out.push(span);
         key = p.next_key()?.map(str::to_owned);
     }
     Ok(())
+}
+
+fn value(p: &mut Jiter<'_>, kind: Peek, levels: usize, span: &mut Span) -> Result<(), JiterError> {
+    if kind == Peek::Object && levels > 0 {
+        span.objects += 1;
+        return entries(p, levels - 1, &mut span.inside);
+    }
+    span.plain |= kind != Peek::Null;
+    p.known_skip(kind)
 }
 
 /// Give each token of the original text to the field where it starts. Fields
 /// come back in the order they first appear.
 fn measure<'a>(
     input: &'a str,
-    spans: &[(String, usize, usize)],
+    records: &[Vec<Span>],
     tokenizer: &CoreBPE,
     ids: &[u32],
 ) -> Option<Vec<Seen<'a>>> {
+    let mut starts = Vec::with_capacity(ids.len());
+    let mut offset = 0;
+    for id in ids {
+        starts.push(offset);
+        offset += tokenizer.decode_bytes(&[*id]).ok()?.len();
+    }
+    let before = |at: usize| starts.partition_point(|s| *s < at);
+    let cost = |span: &Span| before(span.end) - before(span.start);
     let mut seen: Vec<Seen<'a>> = Vec::new();
     let mut index: HashMap<&str, usize> = HashMap::new();
-    let mut ids = ids.iter();
-    let mut offset = 0;
-    for (name, start, end) in spans {
-        while offset < *start {
-            offset += tokenizer.decode_bytes(&[*ids.next()?]).ok()?.len();
-        }
-        let mut tokens = 0;
-        while offset < *end {
-            offset += tokenizer.decode_bytes(&[*ids.next()?]).ok()?.len();
-            tokens += 1;
-        }
+    for span in records.iter().flatten() {
         let value = input
-            .get(*start..*end)?
+            .get(span.start..span.end)?
             .trim_start_matches(|c: char| c == ',' || c.is_ascii_whitespace());
-        let slot = *index.entry(name).or_insert_with(|| {
+        let slot = *index.entry(&span.name).or_insert_with(|| {
             seen.push(Seen {
-                field: Field {
-                    name: name.clone(),
-                    tokens: 0,
-                    records: 0,
-                },
+                field: Field::new(&span.name),
                 value,
                 constant: true,
             });
             seen.len() - 1
         });
         let entry = &mut seen[slot];
-        entry.field.tokens += tokens;
+        entry.field.tokens += cost(span);
         entry.field.records += 1;
         entry.constant &= entry.value == value;
     }
+    let total = ids.len();
+    for entry in &mut seen {
+        if entry.field.tokens * 10 >= total {
+            entry.field.inside = inside(records, &entry.field.name, total, &cost);
+        }
+    }
     Some(seen)
+}
+
+/// The largest fields inside one field. Leave out names that few records
+/// share, because those are more like data.
+fn inside(
+    records: &[Vec<Span>],
+    parent: &str,
+    total: usize,
+    cost: &impl Fn(&Span) -> usize,
+) -> Vec<Field> {
+    #[derive(Default)]
+    struct Uses {
+        tokens: usize,
+        some: usize,
+        all: usize,
+    }
+    // Null and empty lists have nothing inside, but a path still reads them.
+    let (mut empty, mut full) = (0, 0);
+    let mut names: BTreeMap<&str, Uses> = BTreeMap::new();
+    for span in records.iter().flatten().filter(|s| s.name == parent) {
+        if span.objects == 0 {
+            empty += usize::from(!span.plain);
+            continue;
+        }
+        full += 1;
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for child in &span.inside {
+            names.entry(&child.name).or_default().tokens += cost(child);
+            *counts.entry(&child.name).or_default() += 1;
+        }
+        for (name, count) in counts {
+            let uses = names.entry(name).or_default();
+            uses.some += 1;
+            uses.all += usize::from(count == span.objects && !span.plain);
+        }
+    }
+    let mut out: Vec<_> = names
+        .into_iter()
+        .filter(|(name, u)| u.tokens * 20 >= total && u.some * 2 > full && printable(name))
+        .map(|(name, u)| Field {
+            tokens: u.tokens,
+            records: u.all + empty,
+            ..Field::new(&format!("{parent}.{name}"))
+        })
+        .collect();
+    out.sort_by_key(|f| std::cmp::Reverse(f.tokens));
+    out.truncate(INSIDE);
+    out
+}
+
+impl Field {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            tokens: 0,
+            records: 0,
+            inside: Vec::new(),
+        }
+    }
 }
 
 /// Pick by size and common names. This cannot know which fields matter, so
@@ -493,9 +604,10 @@ fn pick(
     let mut usable: Vec<_> = seen
         .iter()
         .enumerate()
-        // --keep splits on commas and needs the field in every record.
+        // --keep splits on commas. An unusual field that some records lack
+        // says little about the others.
         .filter(|(_, s)| {
-            s.field.records == records
+            (s.field.records == records || rank(s).is_some())
                 && printable(&s.field.name)
                 && !s.field.name.contains(',')
                 && !withheld.contains(s.field.name.as_str())
@@ -538,7 +650,10 @@ fn pick(
     chosen.sort_unstable();
     chosen
         .into_iter()
-        .map(|i| seen[i].field.name.clone())
+        .map(|i| match &seen[i].field {
+            f if f.records == records => f.name.clone(),
+            f => format!("{}?", f.name),
+        })
         .collect()
 }
 
@@ -576,8 +691,11 @@ fn suggest(
             ..Profile::default()
         };
         validate(&profile)?;
-        let output_tokens = request.render_for(&profile, false)?.output_tokens;
-        if worthwhile(output_tokens) {
+        // A view that is too large to print is not worth suggesting.
+        if let Ok(view) = request.render_for(&profile, false)
+            && worthwhile(view.output_tokens)
+        {
+            let output_tokens = view.output_tokens;
             let mut argv = vec!["lyot".to_owned(), "--stats".into()];
             if !rows.is_empty() {
                 argv.extend(["--rows".into(), rows.into()]);
@@ -606,10 +724,11 @@ fn suggest(
         format: "compact".into(),
         ..Profile::default()
     };
-    let output_tokens = request.render_for(&compact, false)?.output_tokens;
+    let view = request.render_for(&compact, false).ok();
     let argv = ["lyot", "--stats", "--format", "compact"].map(str::to_owned);
     Ok((
-        worthwhile(output_tokens).then(|| Suggestion::new(argv.into(), Vec::new(), output_tokens)),
+        view.filter(|v| worthwhile(v.output_tokens))
+            .map(|v| Suggestion::new(argv.into(), Vec::new(), v.output_tokens)),
         Some(reason.into()),
     ))
 }
@@ -695,9 +814,9 @@ mod tests {
         assert!(c.fields.iter().all(|f| f.name != "\u{1b}[31m"));
         assert!(c.unlisted_tokens > 0);
         let s = c.suggestion.unwrap();
-        assert_eq!(s.keep, ["-x", "$(id) 'q'"]);
+        assert_eq!(s.keep, ["-x", "$(id) 'q'", "id?"]);
         assert!(
-            s.command.ends_with(r"'--keep=-x,$(id) '\''q'\'''"),
+            s.command.ends_with(r"'--keep=-x,$(id) '\''q'\'',id?'"),
             "{}",
             s.command
         );

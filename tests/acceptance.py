@@ -57,7 +57,7 @@ class TestLyot(unittest.TestCase):
         self.assertIn(b'One pull. Original view restored.',result)
 
     def test_replay_and_field_recovery(self):
-        run=self.read('inbox','--cache-hours','1',data=INBOX)
+        run=self.read('--source','inbox','--cache-hours','1',data=INBOX)
         ident=run['entry']['id']
         self.assertIn('/conversations/*/messages/*/id',self.read('inspect',ident)['omitted'])
         self.assertEqual(self.read('search','passed on Linux','--since','1h')[0]['id'],ident)
@@ -92,7 +92,7 @@ class TestLyot(unittest.TestCase):
     def test_default_privacy(self):
         secret=b'sentinelPrivacy171385'
         data=b'{"a":"'+secret+b'"}'
-        run=self.read('safe',data=data)
+        run=self.read('--source','safe',data=data)
         self.assertFalse(run['entry']['cached'])
         self.run_cli('raw',run['entry']['id'],exit=4)
         self.assertEqual(self.read('search',secret.decode()),[])
@@ -131,7 +131,7 @@ class TestLyot(unittest.TestCase):
         self.assertEqual(json.loads(self.run_cli('ci','--format','compact',data=CHECKS).stdout),json.loads(CHECKS))
 
     def test_reject_and_recover(self):
-        for data in [b'{}{}',b'{"x":1,"x":2}',b'\xff',b'["privateExample",',b'0'*(2097152+1)]:
+        for data in [b'{}{}',b'{"x":1,"x":2}',b'\xff',b'["privateExample",',b'0'*((16<<20)+1)]:
             err=self.run_cli('--json',data=data,exit=2).stderr
             self.assertEqual(json.loads(err)['error']['code'],'E_INVALID')
             self.assertNotIn(b'privateExample',err)
@@ -223,7 +223,7 @@ class TestLyot(unittest.TestCase):
             self.assertEqual(api('usage',{'limit':101})[0],400)
             for private in ('state','get','record','history','replay','clear','run','save'):
                 self.assertEqual(api(private,{})[0],404)
-            self.read("inbox",data=INBOX)
+            self.read("--source","inbox",data=INBOX)
             status,_,body=api('usage',{})
             self.assertEqual(status,200)
             overview=json.loads(body)

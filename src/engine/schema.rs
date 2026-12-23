@@ -1,7 +1,12 @@
 //! A bounded inventory of source paths. Collapse ordinary array indexes into
 //! one wildcard. Keep indexes above a specific rows selection distinguishable.
-use super::{Profile, document::Node, escape_controls};
-use std::collections::BTreeSet;
+use super::{
+    Profile,
+    document::Node,
+    escape_controls,
+    select::{Selection, split},
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Schema {
     pub fields: BTreeSet<String>,
@@ -19,6 +24,8 @@ enum Scope<'a> {
     Chat,
     Descend(&'a str),
     Record,
+    /// Only these paths, relative to here, are kept.
+    Nested(&'a [&'a str]),
 }
 
 impl Schema {
@@ -38,11 +45,20 @@ impl Schema {
         } else {
             Scope::Whole
         };
-        summary.visit(doc, p, scope, &mut String::new());
+        let records = match doc.at(&p.rows) {
+            Some(Node::Array(items)) => items.as_slice(),
+            Some(node) => std::slice::from_ref(node),
+            None => &[],
+        };
+        let rules = Rules {
+            p,
+            selection: Selection::new(p, records),
+        };
+        summary.visit(doc, &rules, scope, &mut String::new());
         summary
     }
 
-    fn visit(&mut self, node: &Node<'_>, p: &Profile, scope: Scope<'_>, path: &mut String) {
+    fn visit(&mut self, node: &Node<'_>, rules: &Rules<'_>, scope: Scope<'_>, path: &mut String) {
         self.work += path.len();
         if self.work > 8 * 1024 * 1024
             || path.len() > 4096
@@ -69,7 +85,7 @@ impl Schema {
                         path.push('*');
                         scope
                     };
-                    self.visit(item, p, next, path);
+                    self.visit(item, rules, next, path);
                     path.truncate(parent_len);
                     if self.limited {
                         break;
@@ -77,15 +93,32 @@ impl Schema {
                 }
             }
             Node::Object(map) if !map.is_empty() => {
+                let p = rules.p;
+                let kept = rules.kept(map, scope);
                 for (name, value) in map {
                     if name.len() > 4096 {
                         self.limited = true;
                         break;
                     }
                     let escaped = name.replace('~', "~0").replace('/', "~1");
+                    let mut rest = Vec::new();
                     let next = match scope {
-                        _ if path.is_empty() && p.retain.contains(name) => Scope::Whole,
-                        Scope::Record if !p.selected(name) => Scope::Hidden,
+                        _ if path.is_empty() && p.retains(name) => Scope::Whole,
+                        Scope::Nested(_) | Scope::Record if kept.is_some() => {
+                            let mut whole = false;
+                            for (_, inner) in kept.iter().flatten().filter(|(k, _)| k == name) {
+                                match inner {
+                                    Some(path) => rest.push(*path),
+                                    None => whole = true,
+                                }
+                            }
+                            match rest.as_slice() {
+                                _ if whole => Scope::Whole,
+                                [] => Scope::Hidden,
+                                paths => Scope::Nested(paths),
+                            }
+                        }
+                        Scope::Record if rules.selection.drops(name) => Scope::Hidden,
                         Scope::Record
                             if p.transform.get(name).is_some_and(|op| op == "length")
                                 && matches!(value, Node::Array(_) | Node::Object(_)) =>
@@ -109,7 +142,7 @@ impl Schema {
                     }
                     path.push('/');
                     path.push_str(&escaped.replace('*', "~2"));
-                    self.visit(value, p, next, path);
+                    self.visit(value, rules, next, path);
                     path.truncate(parent_len);
                     if self.limited {
                         break;
@@ -121,11 +154,46 @@ impl Schema {
                 if self.fields.insert(display.clone()) {
                     self.bytes += display.len();
                 }
-                if matches!(scope, Scope::Hidden) {
+                // A path that cannot enter a plain value shows null instead of it.
+                let unread = matches!(scope, Scope::Nested(_))
+                    && !node.is_null()
+                    && matches!(node, Node::Text(_) | Node::Literal(_));
+                if unread || matches!(scope, Scope::Hidden) {
                     self.omitted.insert(display);
                 }
             }
             _ => (),
+        }
+    }
+}
+
+struct Rules<'a> {
+    p: &'a Profile,
+    selection: Selection<'a>,
+}
+
+/// A field that is kept, and which part of it if not all.
+type Kept<'a> = (&'a str, Option<&'a str>);
+
+impl<'a> Rules<'a> {
+    /// Nothing means that this object has no list of kept fields.
+    fn kept(&self, map: &BTreeMap<String, Node<'_>>, scope: Scope<'a>) -> Option<Vec<Kept<'a>>> {
+        match scope {
+            Scope::Nested(paths) => Some(paths.iter().filter_map(|p| split(map, p)).collect()),
+            Scope::Record if !self.p.keep.is_empty() => {
+                // A length says nothing about what it counted.
+                let counted = |key: &str, name: &str| {
+                    Profile::rule(&self.p.transform, key).is_some_and(|op| op == "length")
+                        && matches!(map.get(name), Some(Node::Array(_) | Node::Object(_)))
+                };
+                let columns = self.selection.columns.iter();
+                Some(
+                    columns
+                        .filter_map(|c| c.enter(map).filter(|(name, _)| !counted(c.key, name)))
+                        .collect(),
+                )
+            }
+            _ => None,
         }
     }
 }

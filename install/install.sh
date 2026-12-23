@@ -227,6 +227,26 @@ def update(directory, package):
         os.close(lock)
 
 
+def left_behind(directory):
+    """What uninstalling does not touch, but someone may expect to be gone."""
+    names = {os.path.realpath(directory / name) for name in ("lyot", "lyot-server")}
+    running = []
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            program = os.readlink(entry / "exe")
+        except OSError:
+            continue
+        if program.replace(" (deleted)", "") in names:
+            running.append(entry.name)
+    if running:
+        yield ("Lyot is still running. To stop it: kill " + " ".join(sorted(running, key=int)))
+    guides = [str(path) for path in (Path.home() / ".claude/skills/lyot", Path.home() / ".agents/skills/lyot",
+                                     Path.home() / ".gemini/config/skills/lyot") if path.is_dir()]
+    if guides:
+        yield ("Agents still have the Lyot guide and will try to use it. To remove it: rm -r " +
+               " ".join(map(shlex.quote, guides)))
+
+
 def main():
     parser = argparse.ArgumentParser(prog="install.sh", allow_abbrev=False,
                                      description="Install signed Lyot binaries for Linux x86_64 GNU")
@@ -241,6 +261,8 @@ def main():
         update(args.bin_dir, None)
         print("Lyot uninstalled. Saved filters and history stay in ~/.local/share/lyot, "
               "or in LYOT_HOME if you set it.")
+        for note in left_behind(args.bin_dir):
+            print(note)
         return
     require(platform.system() == "Linux" and platform.machine() == "x86_64" and
             os.confstr("CS_GNU_LIBC_VERSION"), "requires Linux x86_64 with glibc")

@@ -5,6 +5,9 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 
+/// Bounds memory, since one byte of input can become a value.
+const VALUES: usize = 1_000_000;
+
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(super) enum Node<'a> {
@@ -17,7 +20,7 @@ pub(super) enum Node<'a> {
 impl<'a> Node<'a> {
     pub(super) fn parse(input: &'a str) -> Result<Self, String> {
         let mut parser = Jiter::new(input.as_bytes());
-        let node = Self::read(&mut parser, 0, &mut 100_000)?;
+        let node = Self::read(&mut parser, 0, &mut { VALUES })?;
         parser.finish().map_err(|_| syntax(&parser))?;
         Ok(node)
     }
@@ -27,7 +30,7 @@ impl<'a> Node<'a> {
         if (depth >= 64 && matches!(kind, Peek::Array | Peek::Object)) || *remaining == 0 {
             return Err(problem(
                 "Document is too complex",
-                "Limit input to 64 levels and 100000 values.",
+                "Limit input to 64 levels and 1,000,000 values.",
             ));
         }
         *remaining -= 1;
@@ -107,6 +110,10 @@ impl<'a> Node<'a> {
             };
         }
         Some(cursor)
+    }
+
+    pub(super) fn is_null(&self) -> bool {
+        matches!(self, Self::Literal(v) if v.get() == "null")
     }
 
     pub(super) fn field(&self, key: &str) -> Option<&Self> {

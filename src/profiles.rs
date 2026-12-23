@@ -173,9 +173,13 @@ pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
             if p.format == "chat" && p.keep.is_empty() {
                 p.keep = vec!["from".into(), "body".into()];
             }
-            let was_removed = p.remove.contains(field);
-            p.remove.retain(|k| k != field);
-            if !p.keep.contains(field) && (!was_removed || !p.keep.is_empty()) {
+            let same = |k: &String| engine::bare(k) == engine::bare(field);
+            let was_removed = p.remove.iter().any(same);
+            p.remove.retain(|k| !same(k));
+            if let Some(kept) = p.keep.iter_mut().find(|k| same(k)) {
+                // Adding it again with or without ? changes whether it is optional.
+                kept.clone_from(field);
+            } else if !was_removed || !p.keep.is_empty() {
                 if p.keep.is_empty() {
                     return Err("This profile includes all other fields. Use profile update with --keep to switch modes.".into());
                 }
@@ -186,8 +190,9 @@ pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
             if p.format == "chat" && (p.keep.is_empty() || field == "from" || field == "body") {
                 return Err("Chat always includes from and body. Use a custom projection to select different fields.".into());
             }
+            let same = |k: &String| engine::bare(k) == engine::bare(field);
             if !p.keep.is_empty() {
-                if !p.keep.contains(field) {
+                if !p.keep.iter().any(same) {
                     return Err("The field is already excluded.".into());
                 }
                 if p.keep.len() == 1 {
@@ -196,17 +201,21 @@ pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
                             .into(),
                     );
                 }
-                p.keep.retain(|k| k != field);
-            } else if !p.remove.contains(field) {
+                p.keep.retain(|k| !same(k));
+            } else if !p.remove.iter().any(same) {
                 p.remove.push(field.clone());
             }
-            p.rename.remove(field);
-            p.transform.remove(field);
+            p.rename.retain(|k, _| !same(k));
+            p.transform.retain(|k, _| !same(k));
         }
         Action::Rename { field, to, .. } => {
+            p.rename
+                .retain(|k, _| engine::bare(k) != engine::bare(field));
             p.rename.insert(field.clone(), to.clone());
         }
         Action::Transform { field, op, .. } => {
+            p.transform
+                .retain(|k, _| engine::bare(k) != engine::bare(field));
             p.transform.insert(field.clone(), op.clone());
         }
         _ => return Err("Choose a profile edit.".into()),

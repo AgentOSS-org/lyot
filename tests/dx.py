@@ -98,18 +98,80 @@ class FirstRun(unittest.TestCase):
         # A field called storage must not turn this into a runtime error.
         self.assertTrue(self.terminal_error("--rows", "/runs", "--keep", "storages", data=data)
                         .startswith("E_INVALID"))
-        # Logs, pipes and agents capture stderr. They never receive field names.
+        # Agents and scripts capture stderr. They need the names just as much.
         for flags in ((), ("--json",)):
             err = self.cli(*flags, "--rows", "/runs", "--keep", "nmae", data=data, status=2)
-            for name in ("nmae", "storage"):
-                self.assertNotIn(name, err)
-        self.assertNotIn("storage", self.terminal_error(
-            "--json", "--rows", "/runs", "--keep", "nmae", data=data))
+            for name in ("nmae", "name", "storage"):
+                self.assertIn(name, err)
+            self.assertNotIn("private", err)
+        hint = json.loads(err)["error"]["hint"]
+        self.assertIn('Did you mean "name"?\nFields: name, storage', hint)
         self.cli("profile", "update", "ci", "--rows", "/runs", "--keep", "name,gone")
-        err = self.terminal_error("ci", data=data)
-        self.assertNotIn("storage", err)
-        self.assertIn("profile show", err)
+        for err in (self.terminal_error("ci", data=data), self.cli("ci", data=data, status=2)):
+            self.assertIn("Fields: name, storage", err)
+            self.assertIn("lyot profile show ci.", err)
+            self.assertNotIn("private", err)
+        # A command that already ran must not look safe to repeat.
+        ran = self.cli("run", "--source", "ci", "--", "echo", '{"runs":[{"name":"private-3"}]}', status=2)
+        self.assertIn("already ran", ran)
+        self.assertNotIn("private", ran)
         self.assertIn("like /checks", self.cli("--rows", "runs", data=data, status=2))
+
+    def test_optional_and_nested_fields(self):
+        data = (b'[{"id":1,"user":{"login":"ana"},"labels":[{"name":"bug"},{"name":"ui"}],"note":"x"},'
+                b'{"id":2,"user":null,"labels":[]}]')
+        keep = "id,user.login,labels.name,note?"
+        view = json.loads(self.cli("--keep", keep, "--format", "table", data=data))
+        self.assertEqual(view, {"columns": ["id", "user.login", "labels.name", "note"],
+                                "rows": [[1, "ana", ["bug", "ui"], "x"], [2, None, [], None]]})
+        # What is left out stays visible, down to the part of a field.
+        shown = json.loads(self.cli("--json", "--keep", "id,user.login", data=data))["output"]
+        self.assertEqual(shown["omitted"], ["/*/labels", "/*/labels/*/name", "/*/note"])
+        # Without the ?, one record that lacks a field still stops everything.
+        self.assertIn('Use "note?"', self.cli("--keep", "id,note", data=data, status=2))
+        # A saved filter behaves the same, and edits accept either spelling.
+        self.cli("profile", "update", "people", "--keep", keep)
+        self.cli("rename", "people", "note", "remark")
+        self.cli("add", "people", "id?")
+        saved = json.loads(self.cli("profile", "show", "people"))["profile"]
+        self.assertEqual(saved["keep"], ["id?", "user.login", "labels.name", "note?"])
+        self.assertEqual(json.loads(self.cli("people", data=data))["columns"][-1], "remark")
+        self.cli("remove", "people", "note")
+        self.assertNotIn("note", self.cli("profile", "export", "people"))
+        # An optional name that no record has may be a slip, so say so.
+        out = subprocess.run([BIN, "--stateless", "--keep", "id,ntoe?"], env=self.env, input=data,
+                             capture_output=True, timeout=20)
+        self.assertEqual(out.returncode, 0)
+        self.assertIn(b'No record here has "ntoe", so it shows null. Did you mean "note"?', out.stderr)
+
+    def test_unknown_filter_names_print_nothing(self):
+        data = b'{"runs":[{"name":"private-1"}]}'
+        self.cli("profile", "update", "ci.runs", "--rows", "/runs", "--keep", "name")
+        for name, said in (("ci.runz", "Did you mean ci.runs?"), ("tryy", "the command lyot try?"),
+                           ("something", "lyot profile list")):
+            result = subprocess.run([BIN, name], env=self.env, cwd=self.root, input=data,
+                                    capture_output=True, timeout=20)
+            self.assertEqual((result.returncode, result.stdout), (4, b""), name)
+            self.assertIn(said, result.stderr.decode())
+        self.assertIn("skips saved filters", self.cli("--stateless", "ci.runs", data=data, status=2))
+        self.assertIn("private-1", self.cli("ci.runs", data=data))
+        self.assertIn("private-1", self.cli("--source", "something", data=data))
+        self.assertIn("private-1", self.cli("something", "--rows", "/runs", data=data))
+        # An option close to a real one is named. What was typed never is.
+        err = self.cli("--kep", "id", data=data, status=2)
+        self.assertIn("Did you mean --keep?", err)
+        self.assertNotIn("--kep ", err)
+
+    def test_large_input(self):
+        row = {"id": 1, "note": "word " * 40, "tags": [1, 2, 3]}
+        data = json.dumps({"items": [row] * 12000}).encode()
+        self.assertGreater(len(data), 2 << 20)
+        self.assertIn("12,000 records at /items", self.cli("try", data=data))
+        out = self.cli("--rows", "/items", "--keep", "id", "--format", "table", data=data)
+        self.assertEqual(len(json.loads(out)["rows"]), 12000)
+        # Local storage keeps a smaller copy than a filter can read.
+        self.assertIn("--cache-hours 0", self.cli("--rows", "/items", "--keep", "id", "--cache-hours", "1",
+                                                  data=data, status=2))
 
     def test_data_directory_errors_say_what_to_run(self):
         del self.env["LYOT_HOME"]

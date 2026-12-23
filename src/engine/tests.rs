@@ -139,7 +139,7 @@ fn enforce_bounds_and_reject_duplicates_and_truncation() {
     for input in [
         "{} {}".into(),
         nested(65),
-        format!("[{}1]", "1,".repeat(99_999)),
+        format!("[{}1]", "1,".repeat(999_999)),
         " ".repeat(INPUT_LIMIT + 1),
         r#"{"x":1,"\u0078":2}"#.into(),
         r#"{"x":[0,1"#.into(),
@@ -366,4 +366,71 @@ fn contract_bounded_diagnostics_do_not_accept_wide_inputs() {
     assert!(delta.truncated);
     assert!(!format!("{delta:?} {b:?}").contains("sensitive"));
     assert!(!json!(delta).to_string().contains("untrusted"));
+}
+
+#[test]
+fn an_exact_name_wins_over_a_path_or_a_mark() {
+    let input = r#"[{"a.b":1,"a":{"b":2,"c.d/e":3},"q?":4,"q":5},{"a.b":6,"a":{"b":7,"c.d/e":8},"q?":9,"q":0}]"#;
+    let p = profile(r#"{"keep":["a.b","a.c.d/e","q?"],"format":"table"}"#);
+    let view = render(input, &p).unwrap();
+    assert_eq!(
+        view.text,
+        r#"{"columns":["a.b","a.c.d/e","q?"],"rows":[[1,3,4],[6,8,9]]}"#
+    );
+    // The inventory agrees with the output about what was left out.
+    assert_eq!(view.omitted, ["/*/a/b", "/*/q"]);
+    // A name that some record has exactly is never read as a path elsewhere.
+    let mixed = r#"[{"a.b":1},{"a":{"b":2}}]"#;
+    let error = render(mixed, &profile(r#"{"keep":["a.b"]}"#)).unwrap_err();
+    assert!(error.contains("row 2, column 1"), "{error}");
+}
+
+#[test]
+fn a_missing_field_stops_unless_it_is_marked() {
+    let input = r#"[{"id":1,"note":"x","by":{"name":"a"}},{"id":2,"by":null}]"#;
+    for strict in [
+        r#"["id","note"]"#,
+        r#"["id","by.name","gone"]"#,
+        r#"["by.gone"]"#,
+    ] {
+        let p = profile(&format!(r#"{{"keep":{strict}}}"#));
+        assert!(render(input, &p).unwrap_err().starts_with("Missing field"));
+    }
+    let p = profile(
+        r#"{"keep":["id","note?","by.name"],"rename":{"note":"text"},"transform":{"note":"upper"},"format":"compact"}"#,
+    );
+    let view = render(input, &p).unwrap();
+    assert_eq!(
+        view.text,
+        r#"[{"id":1,"text":"X","by.name":"a"},{"id":2,"text":null,"by.name":null}]"#
+    );
+    assert!(view.warnings.is_empty());
+    // An unmatched optional name is allowed, and never silent.
+    let view = render(input, &profile(r#"{"keep":["id","noet?","by.x?"]}"#)).unwrap();
+    assert_eq!(view.warnings.len(), 2);
+    assert!(view.warnings[0].ends_with(r#"Did you mean "note"?"#));
+    assert!(view.notes.ends_with(&view.warnings));
+    // Leaving a field out, or keeping a sibling, takes the same mark.
+    let doc = r#"{"rows":[{"id":1,"x":2},{"id":3}],"next":null}"#;
+    let p = profile(r#"{"rows":"/rows","remove":["x?"],"retain":["next","error?"]}"#);
+    assert_eq!(
+        render(doc, &p).unwrap().text,
+        r#"{"records":[{"id":1},{"id":3}],"retained":{"error":null,"next":null}}"#
+    );
+    assert!(render(doc, &profile(r#"{"rows":"/rows","remove":["x"]}"#)).is_err());
+    for clash in [
+        r#"{"keep":["a","a?"]}"#,
+        r#"{"keep":["a?"],"remove":["a"]}"#,
+    ] {
+        assert!(validate(&profile(clash)).is_err(), "{clash}");
+    }
+}
+
+#[test]
+fn a_guarded_view_notices_signals_beside_a_nested_field() {
+    let input = r#"[{"status":{"phase":"up","error":"disk"}}]"#;
+    let p = profile(r#"{"keep":["status.phase"]}"#);
+    assert_eq!(render(input, &p).unwrap().omitted, ["/*/status/error"]);
+    assert!(super::preview_guarded(input, &p).is_err());
+    assert!(super::preview_guarded(&input.replace(r#""disk""#, "null"), &p).is_ok());
 }

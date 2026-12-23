@@ -69,16 +69,17 @@ pub struct Cli {
     /// Apply an explicit JSON profile file instead of the stored profile.
     #[arg(long, global = true)]
     pub rules: Option<PathBuf>,
-    /// Select these fields, separated by commas.
+    /// Keep these fields, separated by commas. Use user.login for a nested one and
+    /// note? for one that some records lack.
     #[arg(long, global = true, visible_alias = "include", value_delimiter = ',')]
     pub keep: Option<Vec<String>>,
     /// Select records by JSON Pointer, e.g. /checks.
     #[arg(long, global = true, allow_hyphen_values = false)]
     pub rows: Option<String>,
-    /// Exclude these keys, separated by commas.
+    /// Leave out these fields, separated by commas. Use note? for one that some records lack.
     #[arg(long, global = true, value_delimiter = ',')]
     pub exclude: Option<Vec<String>>,
-    /// Preserve top-level keys alongside selected records.
+    /// Preserve top-level keys alongside selected records. Use next? for one that can be absent.
     #[arg(long, global = true, value_delimiter = ',')]
     pub retain: Option<Vec<String>>,
 }
@@ -148,6 +149,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, clap::Erro
     Cli::from_arg_matches_mut(&mut matches)
 }
 
+/// Command names, for suggesting one.
+pub fn commands() -> Vec<String> {
+    let cli = Cli::command();
+    let shown = cli.get_subcommands().filter(|c| !c.is_hide_set());
+    shown.map(|c| c.get_name().to_owned()).collect()
+}
+
 // Never print the raw parser diagnostic. Unknown arguments and rejected
 // values can include credentials, private paths or the wrapped command.
 pub fn usage_error(error: &clap::Error) -> (String, String) {
@@ -190,7 +198,11 @@ pub fn usage_error(error: &clap::Error) -> (String, String) {
                 format!("Supply an integer for {arg}.")
             }
         }
-        _ => "Unexpected argument or option.".into(),
+        // Only ever repeats an option that Lyot has, never what was typed.
+        _ => match context(ContextKind::SuggestedArg) {
+            near if near.is_empty() => "Unexpected argument or option.".into(),
+            near => format!("Unexpected option. Did you mean {near}?"),
+        },
     };
     let usage = context(ContextKind::Usage);
     let hint = if usage.is_empty() {
@@ -251,8 +263,7 @@ Clients set LYOT_TEAM_TOKEN_FILE to an absolute, private token file.
     },
     /// See a sample build report before and after filtering. Nothing is saved.
     #[command(
-        after_help = "The comparison appears on a terminal. Pipes, --json, --stats and view options
-filter a small sample inbox instead."
+        after_help = "With --json, --stats or view options it filters a small sample inbox instead."
     )]
     Demo,
     /// See which fields of your JSON cost the most, and get a filter to start from.
