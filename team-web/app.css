@@ -1,17 +1,17 @@
 @font-face{font-family:Instrument;src:url('/instrument.woff2') format('woff2');font-weight:400 700;font-display:swap}
-/* Neutral surfaces and ink. Green marks tokens saved, the current selection and the one primary action. */
+/* Cobalt marks tokens saved, the current selection and the primary action. Warnings and destructive actions keep separate colors. */
 :root{
  color-scheme:light dark;
- --paper:light-dark(#f6f7f9,#0e1014);--surface:light-dark(#fff,#15181e);
- --ink:light-dark(#151920,#eef0f4);--soft:light-dark(#3b4453,#cdd3de);--muted:light-dark(#596375,#a4adbd);
- --rule:light-dark(#e2e5ea,#2a2f39);--edge:light-dark(#858e9d,#6e7888);
- --key:light-dark(#0a6548,#83f7b3);--tint:light-dark(#e2f3eb,#17382f);
- --subtle:light-dark(#f0f2f5,#1c2027);--hover:light-dark(#eaedf2,#232831);
- --danger:light-dark(#a52d2a,#ffb5a6);--rose:light-dark(#fdeeea,#43231f);
- --warn:light-dark(#744105,#ffda9b);--amber:light-dark(#fdf3df,#40311a);
- --focus:light-dark(#06704d,#91f4c4);--onkey:light-dark(#fff,#0c2b23);
- --bar:light-dark(#566175,#a9b2c2);--ctx:light-dark(#8791a3,#626b7c);
- --shade:light-dark(#1018280a,#0000);
+ --paper:light-dark(#f9f8f1,#0d1526);--surface:light-dark(#fff,#14223d);
+ --ink:light-dark(#141e35,#f3f6ff);--soft:light-dark(#354560,#cfdaef);--muted:light-dark(#505a6d,#acbbd5);
+ --rule:light-dark(#d9dfea,#31415f);--edge:light-dark(#788299,#7e90b0);
+ --key:light-dark(#214cda,#a9c3ff);--tint:light-dark(#e8effd,#203763);
+ --subtle:light-dark(#f0f3fa,#1b2a47);--hover:light-dark(#e9eef9,#24395f);
+ --danger:light-dark(#a32a2d,#ffb8ad);--rose:light-dark(#fff0ec,#492631);
+ --warn:light-dark(#774408,#ffcb8c);--amber:light-dark(#fff3d4,#41301e);
+ --focus:light-dark(#203fb3,#c2d5ff);--onkey:light-dark(#fff,#0d1c3b);
+ --bar:light-dark(#536581,#b1bfd4);--ctx:light-dark(#7b89a2,#788cad);
+ --shade:light-dark(#141e350a,#0000);
  --mono:ui-monospace,'SFMono-Regular','SF Mono',Menlo,Consolas,'Liberation Mono',monospace;
  --sans:Instrument,system-ui,sans-serif;
  --h:34px;
@@ -20,7 +20,7 @@
 :root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
-body{background:#f6f7f9;color:#151920;background:var(--paper);color:var(--ink);font:14px/1.45 var(--sans);margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+body{background:#f9f8f1;color:#141e35;background:var(--paper);color:var(--ink);font:14px/1.45 var(--sans);margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 [hidden]{display:none!important}
 h1,h2,h3,p{margin:0}
 h1,h2,h3{line-height:1.2;font-weight:650;letter-spacing:-.022em;word-spacing:.07em}
