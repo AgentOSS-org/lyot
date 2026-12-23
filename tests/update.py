@@ -150,8 +150,37 @@ def main(root):
     install(managed=False)
     text = run("update", code=1)
     assert "did not come from Lyot's installer" in text and "cargo install" in text, text
-    assert "is available" in run("update", "--check")
+    assert run("update", "--check").endswith("Install it the way you installed this copy.\n")
     print("PASS offline, edited and self-built copies are left alone")
+
+    # Copies from a package manager. An old receipt in a shared folder must not win over it.
+    site = Path("lib/python3.12/site-packages/lyot-9.dist-info/METADATA")
+    for where, marker, command in (
+        ("npm/node_modules/@agentoss/lyot-linux-x64/bin", None, "npm install -g @agentoss/lyot@latest"),
+        ("uv/tools/lyot/bin", Path("uv-receipt.toml"), "uv tool upgrade lyot"),
+        ("pipx/venvs/lyot/bin", Path("pipx_metadata.json"), "pipx upgrade lyot"),
+        ("local/bin", site, "pip install -U lyot"),
+    ):
+        place = root / where
+        place.mkdir(parents=True)
+        if marker:
+            for note in {marker, site}:
+                (place.parent / note).parent.mkdir(parents=True, exist_ok=True)
+                (place.parent / note).touch()
+        (place / RECEIPT).write_text("{}")
+        shutil.copy(BIN, place / "lyot")
+        # Package managers put a link on the PATH.
+        link = root / "link"
+        link.unlink(missing_ok=True)
+        link.symlink_to(place / "lyot")
+        env = dict(HOME=str(root), TMPDIR=str(root), LYOT_HOME=str(data), PATH=f"{release.tools}:/usr/bin:/bin")
+        release.log.unlink(missing_ok=True)
+        done = subprocess.run([link, "update"], env=env, capture_output=True, text=True, timeout=60)
+        assert done.returncode == 1 and done.stderr.endswith(f"left alone.\nUpdate it with: {command}\n"), done
+        assert not release.log.exists() and digest((place / "lyot").read_bytes()) == digest(BIN.read_bytes())
+        done = subprocess.run([link, "update", "--check"], env=env, capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0 and done.stdout.endswith(f"Install it with: {command}\n"), done
+    print("PASS copies from npm, uv, pipx and pip name the command that updates them")
 
     install()
     release.publish("99.10.0", says="broken")

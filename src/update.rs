@@ -4,7 +4,7 @@
 //! update never runs a script it has just downloaded.
 use serde::Serialize;
 use std::{
-    env,
+    env, fs,
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -13,6 +13,7 @@ use std::{
 const INSTALLER: &str = include_str!("../install/install.sh");
 const RECEIPT: &str = ".lyot-install.json";
 const HERE: &str = env!("CARGO_PKG_VERSION");
+const NPM: &str = "npm install -g @agentoss/lyot@latest";
 const NOTES: &str = "https://github.com/AgentOSS-org/lyot/releases/tag/v";
 
 #[derive(Debug, Serialize)]
@@ -22,6 +23,9 @@ pub struct Report {
     latest: String,
     available: bool,
     updated: bool,
+    /// What brings this copy up to date. Unknown for one that somebody built.
+    #[serde(skip)]
+    command: Option<&'static str>,
 }
 
 /// Order releases. A trial such as 1.2.0-rc.1 comes before 1.2.0.
@@ -55,21 +59,62 @@ fn installer(args: &[&std::ffi::OsStr]) -> Result<String, String> {
     Err(format!("Update failed: {reason}"))
 }
 
-/// The folder of a copy that Lyot's installer manages. Other copies are never replaced.
-fn managed() -> Result<PathBuf, String> {
-    env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_owned))
-        .filter(|dir| dir.join(RECEIPT).is_file())
-        .ok_or_else(|| {
-            "Update failed: this copy did not come from Lyot's installer, so it was left alone.\n\
-             Update it the way you installed it, for example with git pull and cargo install."
-                .into()
-        })
+/// What updates a copy in this folder. A package manager keeps its own record of the files, so
+/// look for one first.
+fn command(dir: &Path) -> Option<&'static str> {
+    if dir
+        .components()
+        .any(|part| part.as_os_str() == "node_modules")
+    {
+        return Some(NPM);
+    }
+    // uv and pipx give each tool a folder of its own and leave a note in it.
+    let home = dir.parent()?;
+    if home.join("uv-receipt.toml").is_file() {
+        return Some("uv tool upgrade lyot");
+    }
+    if home.join("pipx_metadata.json").is_file() {
+        return Some("pipx upgrade lyot");
+    }
+    if packaged(home) {
+        return Some("pip install -U lyot");
+    }
+    dir.join(RECEIPT).is_file().then_some("lyot update")
+}
+
+/// Whether a Python here lists Lyot, as in lib/python3.12/site-packages/lyot-0.1.2.dist-info.
+fn packaged(home: &Path) -> bool {
+    let list = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().flatten();
+    let ours = |entry: fs::DirEntry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        name.starts_with("lyot-") && name.ends_with(".dist-info")
+    };
+    list(home.join("lib")).any(|python| {
+        ["site-packages", "dist-packages"]
+            .iter()
+            .any(|kind| list(python.path().join(kind)).any(ours))
+    })
 }
 
 pub fn run(check: bool, progress: bool) -> Result<Report, String> {
-    let dir = if check { None } else { Some(managed()?) };
+    let dir = env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_owned));
+    let command = dir.as_deref().and_then(command);
+    // Only a copy that the installer manages is ever replaced.
+    if !check && command != Some("lyot update") {
+        let hint = command.map_or_else(
+            || {
+                "Update it the way you installed it, for example with git pull and cargo install."
+                    .into()
+            },
+            |command| format!("Update it with: {command}"),
+        );
+        return Err(format!(
+            "Update failed: this copy did not come from Lyot's installer, so it was left alone.\n{hint}"
+        ));
+    }
     let tag = installer(&["--print-latest".as_ref()])?;
     let latest = tag.trim().trim_start_matches('v').to_owned();
     let newer = rank(&latest).ok_or("Update failed: the release list has no usable version.")?
@@ -79,8 +124,9 @@ pub fn run(check: bool, progress: bool) -> Result<Report, String> {
         latest,
         available: newer,
         updated: false,
+        command,
     };
-    let Some(dir) = dir.filter(|_| newer) else {
+    let Some(dir) = dir.filter(|_| newer && !check) else {
         return Ok(report);
     };
     if progress {
@@ -132,7 +178,11 @@ pub fn describe(r: &Report) -> String {
         format!(
             "Lyot {latest} is available. You have {installed}.\n\
              What's new: {NOTES}{latest}\n\
-             Install it with: lyot update"
+             {}",
+            r.command.map_or_else(
+                || "Install it the way you installed this copy.".into(),
+                |command| format!("Install it with: {command}"),
+            )
         )
     } else if installed == latest {
         format!("Lyot {installed} is the latest version.")

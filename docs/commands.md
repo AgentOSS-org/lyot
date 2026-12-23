@@ -218,7 +218,7 @@ lyot update --check
 lyot update
 ```
 
-`lyot update` works on Linux copies that came from `install.sh`. It asks get.lyot.dev for the signed release list, verifies the signature with the keys built into your copy, and replaces `lyot` and `lyot-server` together. It never installs an older version. If a download or a check fails, your copy stays as it was. Filters and history are not touched. Restart `lyot-server` afterwards if it is running, and copy the [agent skill](agent.md) again if you keep one in your agent's folder.
+`lyot update` works on Linux copies that came from `install.sh`. It leaves any other copy alone and tells you how to update it. For its own copies it asks get.lyot.dev for the signed release list, verifies the signature with the keys built into your copy, and replaces `lyot` and `lyot-server` together. It never installs an older version. If a download or a check fails, your copy stays as it was. Filters and history are not touched. Restart `lyot-server` afterwards if it is running, and copy the [agent skill](agent.md) again if you keep one in your agent's folder.
 
 These are the only `lyot` commands that contact get.lyot.dev, and nothing runs them for you. The request names the version being fetched and carries no data about you or your workspace. With `--json` you get `installed`, `latest`, `available` and `updated`. A failure exits 1 with `E_UPDATE`.
 
