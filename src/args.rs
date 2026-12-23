@@ -243,7 +243,11 @@ Clients set LYOT_TEAM_TOKEN_FILE to an absolute, private token file.
         #[command(subcommand)]
         action: crate::schema::Command,
     },
-    /// Try a synthetic inbox. No history or configuration is touched.
+    /// See a sample build report before and after filtering. Nothing is saved.
+    #[command(
+        after_help = "The comparison appears on a terminal. Pipes, --json, --stats and view options
+filter a small sample inbox instead."
+    )]
     Demo,
     /// Explain which local rule would apply without executing a command or reading stdin.
     #[command(after_help = "Try lyot resolve -- gh pr list --json title,state
@@ -321,7 +325,11 @@ The program runs once with your privileges. Check upstream state before retrying
         #[arg(long)]
         yes: bool,
     },
-    /// Show usage and token totals for retained history.
+    /// Show the tokens you saved. Totals only, with no source names or data.
+    #[command(
+        after_help = "On a terminal, totals cover every counted call. Pipes and --json print totals
+for retained history only. Use lyot usage to see each source."
+    )]
     Stats,
     /// List observed sources and review repeated lookups.
     Sources,

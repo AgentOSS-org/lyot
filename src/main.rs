@@ -7,6 +7,7 @@ mod profiles;
 mod runner;
 mod schema;
 mod team;
+mod terminal;
 mod usage;
 use args::{Action, Cli, Edit};
 use clap::error::ErrorKind;
@@ -417,6 +418,9 @@ fn execute(opts: &Cli) -> Result<String, String> {
                 Ok(guide.into())
             };
         }
+        Some(Action::Demo) if terminal::attached() && !(machine || opts.stats || overriding) => {
+            return terminal::demo(terminal::styled());
+        }
         Some(Action::Demo) => {
             return view(
                 opts,
@@ -539,6 +543,9 @@ fn execute(opts: &Cli) -> Result<String, String> {
             if !yes {return Err("This removes local totals and unsent reports. Pass --yes to confirm. Shared totals remain.".into());}
             db.reset_usage()?;
             encoded(&json!({"local_usage_cleared":true}),machine)
+        }
+        Action::Stats if terminal::attached() && !machine => {
+            Ok(terminal::stats(&db.recap()?, db.stats()?, terminal::styled()))
         }
         Action::Stats => encoded(&db.stats()?, machine),
         Action::Sources => {

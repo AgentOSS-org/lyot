@@ -16,6 +16,8 @@ pub use guards::{Guard, Snapshot, Stamp};
 mod history;
 mod profiles;
 pub use profiles::agent_note;
+mod recap;
+pub use recap::{Recap, Tally};
 mod team;
 #[cfg(test)]
 mod tests;
