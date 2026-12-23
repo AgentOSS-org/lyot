@@ -14,7 +14,7 @@
 <p>Open the <a href="/#compare">sample build report</a> and select <strong>Add run IDs</strong>. You’ll see that the failed deployment was run 7843. The extra column takes the filtered response from 30 to 41 tokens.</p>
 <p><a href="https://get.lyot.dev/">Download the example files</a> to compare the full report with the two filtered results. You can open all three in a text editor.</p>
 <h2 id="build">Install Lyot on Linux</h2>
-<p>Run this command on x86-64 Linux. Then try <code>~/.local/bin/lyot demo</code> to filter a sample inbox offline.</p>
+<p>Run this command on x86-64 Linux. Then try <code>~/.local/bin/lyot demo</code> to see a build report filtered offline. Pipe your own JSON into <code>lyot try</code> to see what each field costs.</p>
 <pre data-copy="Copy install command">curl -fsSL https://get.lyot.dev/install.sh | sh</pre>
 <p>The shell script verifies the release signatures and checksums, then installs <code>lyot</code> and <code>lyot-server</code> in <code>~/.local/bin</code>. It leaves the server stopped.</p>
 <p>You’ll need glibc 2.34 or newer, libgcc_s, curl, Python 3.8 or newer and OpenSSH with <code>ssh-keygen -Y verify</code> support.</p>
@@ -33,7 +33,7 @@ lyot demo</pre>
 export PATH="$PWD/target/release:$PATH"
 lyot demo</pre></details>
 <h2 id="check-the-output">Check the output</h2>
-<p>This small smoke test reads a synthetic inbox and leaves your history untouched.</p>
+<p>For a quick smoke test, run <code>lyot demo --stats</code>. It reads a small synthetic inbox and leaves your history untouched.</p>
 <pre class="result">@build: The build passed on Linux.
 @build: Check the docs before merging.
 [1 more message]</pre>
