@@ -31,6 +31,16 @@ export PATH="$HOME/.local/bin:$PATH"
 lyot demo
 ```
 
+You can also use a package manager on Linux x86-64:
+
+```sh
+npm install -g @agentoss/lyot   # lyot
+uv tool install lyot            # lyot and lyot-server
+pipx install lyot               # lyot and lyot-server
+```
+
+These hold the same programs. You need `lyot-server` only for the dashboard or to host a team. Only the installer checks the release signature on your computer.
+
 <details>
 <summary>Build the CLI from source</summary>
 
@@ -51,7 +61,7 @@ lyot demo
 lyot update
 ```
 
-It verifies the signed release before replacing anything, and keeps your filters and history. Lyot never checks for updates on its own. `lyot update --check` only tells you whether there is a newer version. If you have 0.1.1 or older, rerun the installer once to get this command.
+It verifies the signed release before replacing anything, and keeps your filters and history. Lyot never checks for updates on its own. `lyot update --check` only tells you whether there is a newer version. If you have 0.1.1 or older, rerun the installer once to get this command. If you used npm, uv or pipx, it changes nothing and prints the command to run instead.
 
 To uninstall while keeping your data:
 
