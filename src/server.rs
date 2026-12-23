@@ -96,11 +96,7 @@ pub fn serve(workspace: &str, port: u16, website: bool) -> Result<(), String> {
                 "Open the full private link, including #key=…, in your browser within 5 minutes. Stop with Ctrl+C."
             }
         );
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .map_err(|_| "Cannot monitor shutdown.")?;
-        let shutdown = async move {
-            tokio::select! {_ = term.recv()=>{},_ = tokio::signal::ctrl_c()=>{}}
-        };
+        let shutdown = lyot::os::shutdown().map_err(|_| "Cannot monitor shutdown.")?;
         axum::serve(listener, app)
             .with_graceful_shutdown(shutdown)
             .await

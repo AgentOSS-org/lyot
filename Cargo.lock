@@ -611,6 +611,7 @@ dependencies = [
  "clap",
  "flate2",
  "jiter",
+ "lyot-windows",
  "rand",
  "rusqlite",
  "rustix",
@@ -643,6 +644,13 @@ dependencies = [
  "clap",
  "sha2",
  "tokio",
+]
+
+[[package]]
+name = "lyot-windows"
+version = "0.1.2"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

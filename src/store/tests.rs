@@ -1,13 +1,19 @@
 use super::*;
 use std::{
     fs,
-    os::unix::fs::{PermissionsExt, symlink},
     sync::{Arc, Barrier},
 };
-fn tempdir() -> std::io::Result<tempfile::TempDir> {
-    tempfile::Builder::new()
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir()
+pub(super) fn tempdir() -> std::io::Result<tempfile::TempDir> {
+    let mut dir = tempfile::Builder::new();
+    // On Windows the folder inherits a private access list from the profile.
+    #[cfg(unix)]
+    dir.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    dir.tempdir()
+}
+#[cfg(unix)]
+fn mode(path: impl AsRef<Path>) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
 fn fixture() -> Output {
@@ -51,10 +57,8 @@ fn fresh_and_restart() {
     );
     let files = fs::read_dir(&home).unwrap();
     for path in files.map(|p| p.unwrap().path()) {
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        #[cfg(unix)]
+        assert_eq!(mode(&path), 0o600);
         let data = fs::read(path).unwrap();
         for key in [
             "secretcanaryhere",
@@ -70,10 +74,8 @@ fn fresh_and_restart() {
     assert_eq!(reopened.list(None, None, 3).unwrap()[0].id, item.id);
     assert_eq!(reopened.stats().unwrap().input_tokens, 30);
     assert_eq!(reopened.stats().unwrap().output_tokens, 9);
-    assert_eq!(
-        fs::metadata(&home).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
+    #[cfg(unix)]
+    assert_eq!(mode(&home), 0o700);
 }
 
 #[test]
@@ -343,13 +345,42 @@ fn reject_insecure_state_and_external_databases() {
         assert!(Store::open_at(parent, invalid).is_err());
     }
     assert!(Store::open_at(Path::new("relative"), "test").is_err());
+    let unrelated = Connection::open(&db).unwrap();
+    #[cfg(unix)]
+    set_mode(&db, 0o600);
+    unrelated
+        .execute_batch("CREATE TABLE mine(x INTEGER);INSERT INTO mine VALUES(73);")
+        .unwrap();
+    let error = Store::open_at(parent, "demo").err().unwrap();
+    assert!(error.contains("Unknown workspace database"), "{error}");
+    assert_eq!(
+        unrelated
+            .query_row("SELECT x FROM mine", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        73
+    );
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn reject_links_and_open_permissions() {
+    use std::os::unix::fs::symlink;
+    let dir = tempdir().unwrap();
+    let parent = dir.path();
+    let db = parent.join("demo.sqlite3");
     let alias = parent.join("alias");
     symlink(parent, &alias).unwrap();
     assert!(Store::open_at(&alias.join("new"), "demo").is_err());
     assert!(!parent.join("new").exists());
     let target = parent.join("other");
     fs::write(&target, b"private").unwrap();
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    set_mode(&target, 0o600);
     symlink(&target, &db).unwrap();
     assert!(Store::open_at(parent, "demo").is_err());
     fs::remove_file(&db).unwrap();
@@ -361,22 +392,11 @@ fn reject_insecure_state_and_external_databases() {
     assert!(Store::open_at(parent, "demo").is_err());
     assert_eq!(fs::read_to_string(&target).unwrap(), "private");
     fs::remove_file(sidecar).unwrap();
-    fs::set_permissions(&db, fs::Permissions::from_mode(0o644)).unwrap();
+    set_mode(&db, 0o644);
     assert!(Store::open_at(parent, "demo").is_err());
-    fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
-    let unrelated = Connection::open(&db).unwrap();
-    unrelated
-        .execute_batch("CREATE TABLE mine(x INTEGER);INSERT INTO mine VALUES(73);")
-        .unwrap();
-    assert!(Store::open_at(parent, "demo").is_err());
-    assert_eq!(
-        unrelated
-            .query_row("SELECT x FROM mine", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        73
-    );
-    drop(unrelated);
-    fs::set_permissions(parent, fs::Permissions::from_mode(0o755)).unwrap();
+    set_mode(&db, 0o600);
+    assert!(Store::open_at(parent, "demo").is_ok());
+    set_mode(parent, 0o755);
     assert!(Store::open_at(parent, "other").is_err());
 }
 

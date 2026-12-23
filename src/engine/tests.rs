@@ -1,4 +1,4 @@
-use super::{INPUT_LIMIT, Profile, benchmark, render, validate};
+use super::{INPUT_LIMIT, Profile, benchmark, render, text, validate};
 use serde_json::{Value, json};
 
 const INBOX: &str = include_str!("../../examples/inbox.json");
@@ -544,4 +544,25 @@ fn conditions_pick_records_and_never_guess() {
     // A saved rule must never hide records that a reviewer cannot see.
     assert!(!serde_json::to_string(&one).unwrap().contains("where"));
     assert!(serde_json::from_str::<Profile>(r#"{"wheres":["id=1"]}"#).is_err());
+}
+
+#[test]
+fn marked_text_from_windows_tools_is_read() {
+    let json = r#"{"name":"Zoë 🦀"}"#;
+    let wide = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    for data in [
+        json.into(),
+        [b"\xef\xbb\xbf", json.as_bytes()].concat(),
+        [b"\xff\xfe".as_slice(), &wide(json)].concat(),
+    ] {
+        assert_eq!(text(data).as_deref(), Some(json));
+    }
+    assert_eq!(text(Vec::new()).as_deref(), Some(""));
+    for bad in [
+        b"\xff\xfe{".to_vec(),
+        b"\xff\xfe\x00\xd8".to_vec(),
+        b"\xff".to_vec(),
+    ] {
+        assert_eq!(text(bad), None);
+    }
 }

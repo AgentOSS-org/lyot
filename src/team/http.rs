@@ -36,9 +36,7 @@ pub(super) fn serve(project: &str, port: u16) -> Result<(), String> {
                 .local_addr()
                 .map_err(|_| "Cannot read team port.")?
                 .to_string();
-            let mut term =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .map_err(|_| "Cannot handle shutdown.")?;
+            let shutdown = lyot::os::shutdown().map_err(|_| "Cannot handle shutdown.")?;
             println!("http://{host}/");
             std::io::stdout()
                 .flush()
@@ -50,9 +48,7 @@ pub(super) fn serve(project: &str, port: u16) -> Result<(), String> {
                 slots: Arc::new(tokio::sync::Semaphore::new(4)),
             }));
             axum::serve(socket, app)
-                .with_graceful_shutdown(async move {
-                    tokio::select! {_=term.recv()=>{},_=tokio::signal::ctrl_c()=>{}}
-                })
+                .with_graceful_shutdown(shutdown)
                 .await
                 .map_err(|_| "Cannot serve team API.".to_owned())
         })

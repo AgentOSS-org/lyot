@@ -4,13 +4,23 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import select
 import shutil
 import subprocess
 import tempfile
+import threading
 from urllib.parse import urlsplit
 
 CHECKS = Path(__file__).with_name("checks.json").read_bytes()
+
+
+def first_line(process, seconds=15):
+    """Read one line. Windows cannot wait for a pipe with select."""
+    timer = threading.Timer(seconds, process.kill)
+    timer.start()
+    try:
+        return process.stdout.readline()
+    finally:
+        timer.cancel()
 
 
 class Lab:
@@ -20,7 +30,7 @@ class Lab:
         if not client:
             raise RuntimeError("Pass the client path, for example ./lyot")
         self.binary = Path(client).absolute()
-        self.server = self.binary.with_name("lyot-server")
+        self.server = self.binary.with_name("lyot-server" + self.binary.suffix)
         if not os.access(self.server, os.X_OK):
             raise RuntimeError("This demo needs lyot-server next to the client.")
         self.port = "0"
@@ -86,9 +96,7 @@ def sandbox(binary):
         with subprocess.Popen([lab.server,"team","serve","--port","0"],env=lab.env("server"),
                               stdout=subprocess.PIPE, text=True) as proc:
             try:
-                if not select.select([proc.stdout],[],[],15)[0]:
-                    raise RuntimeError("Startup timed out")
-                lab.url = proc.stdout.readline().strip()
+                lab.url = first_line(proc).strip()
                 url = urlsplit(lab.url)
                 if url.hostname != "127.0.0.1" or not url.port:
                     raise RuntimeError("Missing team console address")

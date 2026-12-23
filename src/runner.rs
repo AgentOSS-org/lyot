@@ -1,20 +1,12 @@
 //! Execute one requested argv, with a hard limit on captured output.
 //! The browser has no path to this module.
-use crate::engine::INPUT_LIMIT;
-use rustix::{
-    event::{PollFd, PollFlags, Timespec, poll},
-    process::{Pid, Signal, kill_process_group},
-};
+use crate::engine::{self, INPUT_LIMIT};
 use std::{
     ffi::OsString,
     io::{self, Read},
-    os::unix::process::CommandExt,
     path::Path,
-    process::{Command, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    process::{ChildStdout, Command, Stdio},
+    sync::mpsc::{Receiver, RecvTimeoutError, sync_channel},
     time::{Duration, Instant},
 };
 
@@ -41,12 +33,22 @@ impl Match {
         !matches!(self.kind, "explicit" | "operation")
     }
 }
+// The endings Windows runs, in the order it tries them.
+const PROGRAMS: [&str; 4] = ["com", "exe", "bat", "cmd"];
+fn is_program(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| PROGRAMS.iter().any(|kind| e.eq_ignore_ascii_case(kind)))
+}
 pub fn source(args: &[OsString]) -> Match {
     let mut words = args.iter().map(|s| s.to_str().unwrap_or_default());
-    let program = Path::new(words.next().unwrap_or_default())
-        .file_name()
-        .and_then(|p| p.to_str())
-        .unwrap_or("");
+    let program = Path::new(words.next().unwrap_or_default());
+    // On Windows, gh.exe is the same program as gh.
+    let program = if cfg!(windows) && is_program(program) {
+        program.file_stem()
+    } else {
+        program.file_name()
+    };
+    let program = program.and_then(|p| p.to_str()).unwrap_or("");
     let a = words.next().unwrap_or_default();
     let b = words.next().unwrap_or_default();
     let key = match (program, a, b) {
@@ -122,95 +124,267 @@ pub fn capture(args: &[OsString], seconds: u64) -> Result<String, String> {
     if !(1..=3600).contains(&seconds) {
         return Err("Timeout must be 1 to 3600 seconds.".into());
     }
-    let stop = Arc::new(AtomicBool::new(false));
-    for signal in [
-        signal_hook::consts::SIGTERM,
-        signal_hook::consts::SIGINT,
-        signal_hook::consts::SIGHUP,
-    ] {
-        signal_hook::flag::register(signal, Arc::clone(&stop))
-            .map_err(|_| "Could not register cancellation handlers.")?;
-    }
+    let tree = platform::Tree::new()?;
     let start = Instant::now();
-    let mut child = Command::new(cmd)
+    let limit = Duration::from_secs(seconds);
+    let mut command = Command::new(platform::program(cmd));
+    command
         .args(argv)
         .env_remove("LYOT_TEAM_TOKEN")
         .env_remove("LYOT_TEAM_TOKEN_FILE")
         .env_remove("FIELDKEEP_TEAM_TOKEN")
         .env_remove("FIELDKEEP_TEAM_TOKEN_FILE")
-        .process_group(0)
         .stdin(Stdio::inherit())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    let mut child = tree
+        .start(&mut command)
         .map_err(|_| "Command could not start. Check PATH and executable permissions.")?;
-    let mut reaped = false;
-    let result = (|| -> Result<String, String> {
-        let mut pipe = child.stdout.take().ok_or("Could not capture stdout.")?;
+    let mut ended = false;
+    let result = (|| -> Result<Vec<u8>, String> {
+        let pipe = child.stdout.take().ok_or("Could not capture stdout.")?;
+        let chunks = read(pipe)?;
         let mut data = Vec::new();
-        let mut buf = [0_u8; 16384];
-        let mut eof = false;
+        let mut open = true;
         loop {
-            if stop.load(Ordering::Relaxed) {
+            if tree.interrupted() {
                 return Err("Command interrupted. Check upstream state before retrying.".into());
             }
-            if start.elapsed() >= Duration::from_secs(seconds) {
+            let left = limit.saturating_sub(start.elapsed());
+            if left.is_zero() {
                 return Err("Command timed out. Verify upstream state before retrying.".into());
             }
-            if eof {
-                if let Some(status) = child
-                    .try_wait()
-                    .map_err(|_| "Could not check command status.")?
-                {
-                    reaped = true;
-                    if !status.success() {
-                        return Err(format!(
-                            "Command failed ({status}). Discarded output. Check the producer separately."
-                        ));
-                    }
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(2));
-                continue;
-            }
-            let mut fds = [PollFd::new(&pipe, PollFlags::IN)];
-            match poll(
-                &mut fds,
-                Some(&Timespec {
-                    tv_sec: 0,
-                    tv_nsec: 50_000_000,
-                }),
-            ) {
-                Ok(0) | Err(rustix::io::Errno::INTR) => continue,
-                Err(_) => return Err("Cannot monitor command output.".into()),
-                Ok(_) => (),
-            }
-            match pipe.read(&mut buf) {
-                Ok(0) => eof = true,
-                Ok(n) if data.len() + n <= INPUT_LIMIT => data.extend_from_slice(&buf[..n]),
-                Ok(_) => {
-                    return Err(
+            if open {
+                match chunks.recv_timeout(left.min(Duration::from_millis(50))) {
+                    Ok(Ok(chunk)) if data.len() + chunk.len() <= INPUT_LIMIT => data.extend(chunk),
+                    Ok(Ok(_)) => return Err(
                         "Command exceeded 64 MiB. Check upstream state and ask for fewer records."
                             .into(),
-                    );
+                    ),
+                    Ok(Err(_)) => return Err("Could not read command output.".into()),
+                    Err(RecvTimeoutError::Timeout) => (),
+                    Err(RecvTimeoutError::Disconnected) => open = false,
                 }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => return Err("Could not read command output.".into()),
+                continue;
+            }
+            match child
+                .try_wait()
+                .map_err(|_| "Could not check command status.")?
+            {
+                Some(status) => {
+                    ended = true;
+                    if status.success() {
+                        return Ok(data);
+                    }
+                    return Err(format!(
+                        "Command failed ({status}). Discarded output. Check the producer separately."
+                    ));
+                }
+                None => std::thread::sleep(Duration::from_millis(2)),
             }
         }
-        String::from_utf8(data).map_err(|_| "Command returned invalid UTF-8.".into())
     })();
-    if !reaped {
-        let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
-        let _ = child.kill();
-        let _ = child.wait();
+    // A command that ended may leave a background process running.
+    if ended {
+        tree.release();
+    } else {
+        tree.kill(&mut child);
     }
-    result
+    engine::text(result?).ok_or_else(|| "Command returned invalid UTF-8.".into())
+}
+
+// A read cannot be interrupted on every system, so it gets a thread. The
+// thread ends with the pipe, or with this process.
+fn read(mut pipe: ChildStdout) -> Result<Receiver<io::Result<Vec<u8>>>, String> {
+    let (send, chunks) = sync_channel(4);
+    std::thread::Builder::new()
+        .spawn(move || {
+            let mut buf = [0_u8; 65536];
+            loop {
+                let chunk = match pipe.read(&mut buf) {
+                    Ok(0) => return,
+                    Ok(n) => Ok(buf[..n].to_vec()),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => Err(e),
+                };
+                let failed = chunk.is_err();
+                if send.send(chunk).is_err() || failed {
+                    return;
+                }
+            }
+        })
+        .map_err(|_| "Cannot monitor command output.")?;
+    Ok(chunks)
+}
+
+/// The command and every process it starts.
+#[cfg(unix)]
+mod platform {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    use std::{
+        ffi::{OsStr, OsString},
+        io,
+        os::unix::process::CommandExt,
+        process::{Child, Command},
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    pub(super) struct Tree(Arc<AtomicBool>);
+
+    impl Tree {
+        pub(super) fn new() -> Result<Self, String> {
+            let stop = Arc::new(AtomicBool::new(false));
+            for signal in [SIGTERM, SIGINT, SIGHUP] {
+                signal_hook::flag::register(signal, Arc::clone(&stop))
+                    .map_err(|_| "Could not register cancellation handlers.")?;
+            }
+            Ok(Self(stop))
+        }
+        pub(super) fn start(&self, command: &mut Command) -> io::Result<Child> {
+            command.process_group(0).spawn()
+        }
+        pub(super) fn interrupted(&self) -> bool {
+            self.0.load(Ordering::Relaxed)
+        }
+        pub(super) fn release(self) {}
+        // The child is not reaped yet, even if it ended. That keeps its
+        // process ID taken, so the group cannot be another one.
+        pub(super) fn kill(self, child: &mut Child) {
+            let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    pub(super) fn program(name: &OsStr) -> OsString {
+        name.to_owned()
+    }
+}
+
+/// The command and every process it starts.
+#[cfg(windows)]
+mod platform {
+    use lyot_windows::Job;
+    use std::{
+        env,
+        ffi::{OsStr, OsString},
+        io,
+        path::Path,
+        process::{Child, Command},
+    };
+
+    // Ctrl+C ends this process, and the job then ends the rest.
+    pub(super) struct Tree(Job);
+
+    impl Tree {
+        pub(super) fn new() -> Result<Self, String> {
+            Job::hold()
+                .map(Self)
+                .map_err(|_| "Could not group the command with the processes it starts.".into())
+        }
+        pub(super) fn start(&self, command: &mut Command) -> io::Result<Child> {
+            command.spawn()
+        }
+        pub(super) fn interrupted(&self) -> bool {
+            false
+        }
+        pub(super) fn release(self) {
+            let _ = self.0.release();
+        }
+        // The command stops here. What it started stops when this process
+        // prints the error and exits, because that closes the job.
+        pub(super) fn kill(self, child: &mut Child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            std::mem::forget(self.0);
+        }
+    }
+
+    // Windows itself looks only for .exe files. Tools such as npm and az are
+    // .cmd files, so look for those too, in the order of PATH.
+    pub(super) fn program(name: &OsStr) -> OsString {
+        let path = Path::new(name);
+        if path.components().count() == 1
+            && !super::is_program(path)
+            && let Some(dirs) = env::var_os("PATH")
+        {
+            for dir in env::split_paths(&dirs).filter(|d| d.is_absolute()) {
+                for kind in super::PROGRAMS {
+                    let mut file = dir.join(name).into_os_string();
+                    file.push(".");
+                    file.push(kind);
+                    if Path::new(&file).is_file() {
+                        return file;
+                    }
+                }
+            }
+        }
+        name.to_owned()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn run(line: &str, seconds: u64) -> Result<String, String> {
+        let shell = if cfg!(windows) {
+            ["cmd", "/c"]
+        } else {
+            ["sh", "-c"]
+        };
+        let args: Vec<_> = shell
+            .into_iter()
+            .chain([line])
+            .map(OsString::from)
+            .collect();
+        capture(&args, seconds)
+    }
+
+    #[test]
+    fn captures_output_and_reports_failure() {
+        assert_eq!(run("echo {}", 60).unwrap().trim(), "{}");
+        let error = run("echo {}&& exit 3", 60).unwrap_err();
+        assert!(error.contains("Discarded output"), "{error}");
+        let missing = [OsString::from("lyot-no-such-program")];
+        assert!(capture(&missing, 60).unwrap_err().contains("PATH"));
+    }
+
+    #[test]
+    fn a_process_that_keeps_the_pipe_open_cannot_delay_the_timeout() {
+        let line = if cfg!(windows) {
+            "start /b ping -n 30 127.0.0.1"
+        } else {
+            "sleep 30 & echo {}"
+        };
+        let start = Instant::now();
+        let error = run(line, 1).unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_programs_keep_their_plain_names() {
+        for (cmd, expected) in [
+            (r"C:\tools\GH.EXE pr list", "GH"),
+            ("gh.exe pr list", "gh.pr.list"),
+            ("npm.cmd audit", "npm.audit"),
+            ("report.py", "report.py"),
+        ] {
+            let args: Vec<_> = cmd.split(' ').map(OsString::from).collect();
+            assert_eq!(source(&args).key, expected);
+        }
+        assert!(
+            platform::program("cmd".as_ref())
+                .to_string_lossy()
+                .contains(':')
+        );
+    }
+
     #[test]
     fn infer_safely() {
         for (cmd, expected) in [
