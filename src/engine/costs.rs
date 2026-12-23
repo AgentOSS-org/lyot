@@ -4,11 +4,12 @@ use super::{
     INPUT_LIMIT, Profile, Request,
     document::Node,
     guide::{pointer, printable, record_lists, shell},
+    private::{holds_secret, looks_secret},
     tokens, validate,
 };
 use jiter::{Jiter, JiterError};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use tiktoken_rs::{CoreBPE, o200k_base_singleton};
 
 /// Too little to be worth a filter.
@@ -74,6 +75,9 @@ pub struct Costs {
     pub unlisted_tokens: usize,
     pub outside_tokens: usize,
     pub suggestion: Option<Suggestion>,
+    /// Turns entries keyed by name into a list. Those are records, and a
+    /// filter that kept some of them would hide the others.
+    pub reshape: Option<String>,
     /// Why there is no filter to suggest, or what to do instead.
     pub note: Option<String>,
 }
@@ -100,9 +104,14 @@ pub fn costs(input: &str) -> Result<Costs, String> {
         unlisted_tokens: 0,
         outside_tokens: ids.len(),
         suggestion: None,
+        reshape: None,
         note: None,
     };
-    let (path, records) = match subject(&doc) {
+    let Subject {
+        path,
+        records,
+        keyed,
+    } = match subject(&doc) {
         Ok(found) => found,
         Err(note) => {
             out.note = Some(note);
@@ -110,7 +119,7 @@ pub fn costs(input: &str) -> Result<Costs, String> {
         }
     };
     let lost = "Unable to measure the fields of this input.";
-    let spans = spans(input, &path).map_err(|_| lost)?;
+    let spans = spans(input, &path, keyed.is_some()).map_err(|_| lost)?;
     let seen = measure(input, &spans, tokenizer, &ids).ok_or(lost)?;
     out.rows = pointer(&path);
     out.records = records;
@@ -123,7 +132,12 @@ pub fn costs(input: &str) -> Result<Costs, String> {
         tokenizer,
         input_tokens: ids.len(),
     };
-    if out.input_tokens < SMALL {
+    if let Some(name) = keyed {
+        out.reshape = Some(reshape(&path, &name)?);
+        out.note = Some(format!(
+            "Each entry is a record, not a field. Keeping a few would hide the rest, so turn them into a list first. This needs jq and saves each entry's name as \"{name}\":"
+        ));
+    } else if out.input_tokens < SMALL {
         out.note = Some(match empty_list(&request.doc) {
             Some(path) => format!("The list at {path} is empty. Try again when it has records."),
             None => "This is already short, so a filter would save very little.".into(),
@@ -149,9 +163,22 @@ fn by_line(input: &str) -> bool {
     object() && object()
 }
 
+struct Subject {
+    path: Vec<String>,
+    records: usize,
+    /// Set when records are the values of an object. Holds a field name that
+    /// can take their keys without replacing anything.
+    keyed: Option<String>,
+}
+
 /// Find what repeats. Prefer the list that holds most of the document, then
-/// the document itself as a single record.
-fn subject(doc: &Node<'_>) -> Result<(Vec<String>, usize), String> {
+/// entries keyed by name, then the document itself as a single record.
+fn subject(doc: &Node<'_>) -> Result<Subject, String> {
+    let list = |path, records| Subject {
+        path,
+        records,
+        keyed: None,
+    };
     let objects = |items: &[Node<'_>]| {
         items
             .iter()
@@ -166,7 +193,7 @@ fn subject(doc: &Node<'_>) -> Result<(Vec<String>, usize), String> {
             Err("This list is empty. Try again when it has records.".into())
         }
         Node::Array(items) => match objects(items) {
-            n if n == items.len() => Ok((Vec::new(), n)),
+            n if n == items.len() => Ok(list(Vec::new(), n)),
             0 => Err("This list has no records with named fields, so there is nothing to filter by name.".into()),
             n => Err(format!(
                 "Only {n} of {} entries in this list have named fields. One filter needs every entry to be a record.",
@@ -186,7 +213,14 @@ fn subject(doc: &Node<'_>) -> Result<(Vec<String>, usize), String> {
             if let Some((bytes, path, records)) = largest
                 && bytes * 2 >= whole
             {
-                return Ok((path, records));
+                return Ok(list(path, records));
+            }
+            if let Some((path, entries)) = keyed(doc, whole)? {
+                return Ok(Subject {
+                    path,
+                    records: entries.len(),
+                    keyed: Some(spare_name(entries)),
+                });
             }
             // Step through wrappers such as {"data": {...}}.
             let (mut path, mut node) = (Vec::new(), doc);
@@ -199,10 +233,114 @@ fn subject(doc: &Node<'_>) -> Result<(Vec<String>, usize), String> {
                 path.push(key.clone());
                 node = inner;
             }
-            Ok((path, 1))
+            Ok(list(path, 1))
         }
     }
 }
+
+type Fields<'a> = BTreeMap<String, Node<'a>>;
+
+/// Follow the largest value down to entries that share most of their fields.
+fn keyed<'a>(
+    doc: &'a Node<'a>,
+    whole: usize,
+) -> Result<Option<(Vec<String>, &'a Fields<'a>)>, String> {
+    let (mut path, mut node) = (Vec::new(), doc);
+    while let Node::Object(fields) = node {
+        if alike(fields) {
+            return Ok(Some((path, fields)));
+        }
+        let mut next = None;
+        for (key, value) in fields {
+            if matches!(value, Node::Object(_)) && printable(key) && size(value)? * 2 >= whole {
+                next = Some((key, value));
+            }
+        }
+        let Some((key, value)) = next else { break };
+        path.push(key.clone());
+        node = value;
+    }
+    Ok(None)
+}
+
+/// Tell a map of records from an object with a few sections of its own.
+fn alike(entries: &Fields<'_>) -> bool {
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    let mut total = 0;
+    for entry in entries.values() {
+        let Node::Object(fields) = entry else {
+            return false;
+        };
+        total += fields.len();
+        for key in fields.keys() {
+            *uses.entry(key).or_default() += 1;
+        }
+    }
+    let count = entries.len();
+    uses.retain(|_, n| *n * 2 > count);
+    let common = uses.len();
+    // One shared field could be chance, unless many entries have it.
+    let enough = if count >= 5 { 1 } else { 2 };
+    let fits = entries
+        .values()
+        .filter(|e| uses.keys().filter(|k| e.field(k).is_some()).count() * 2 >= common)
+        .count();
+    count >= 2 && common >= enough && common * count * 2 >= total && fits * 10 >= count * 9
+}
+
+/// "name" reads best. Avoid it where entries already use it for something else.
+fn spare_name(entries: &Fields<'_>) -> String {
+    let same = |key: &String, entry: &Node<'_>| match entry.field("name") {
+        None => true,
+        Some(Node::Text(name)) => name == key,
+        Some(_) => false,
+    };
+    if entries.iter().all(|(key, entry)| same(key, entry)) {
+        return "name".into();
+    }
+    let mut name = "key".to_owned();
+    while entries.values().any(|e| e.field(&name).is_some()) {
+        name = format!("entry_{name}");
+    }
+    name
+}
+
+/// The end of a pipeline: `your-command | ...`.
+fn reshape(path: &[String], name: &str) -> Result<String, String> {
+    let mut filter = String::from("[");
+    for key in path {
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        if key.chars().all(plain)
+            && !key.starts_with(|c: char| c.is_ascii_digit())
+            && !JQ.contains(&key.as_str())
+        {
+            filter.push('.');
+            filter.push_str(key);
+        } else {
+            let text = serde_json::to_string(key).map_err(|_| "Unable to name this path.")?;
+            // jq needs a leading dot before the first bracket only.
+            if !filter.contains('.') {
+                filter.push('.');
+            }
+            filter.push('[');
+            filter.push_str(&text);
+            filter.push(']');
+        }
+    }
+    if !path.is_empty() {
+        filter.push_str(" | ");
+    }
+    filter.push_str("to_entries[] | {");
+    filter.push_str(name);
+    filter.push_str(": .key} + .value]");
+    Ok(format!("jq {} | lyot try", shell(&filter)))
+}
+
+/// Older jq versions cannot use these after a dot.
+const JQ: [&str; 19] = [
+    "and", "as", "catch", "def", "elif", "else", "end", "foreach", "if", "import", "include",
+    "label", "module", "not", "or", "reduce", "then", "try", "__loc__",
+];
 
 /// Whether this path enters one entry of an object keyed by name, such as one
 /// package in an audit. Filtering that entry would hide all the others.
@@ -212,6 +350,9 @@ fn one_of_many(doc: &Node<'_>, path: &[String]) -> bool {
         let (Node::Object(fields), Some(inner)) = (node, node.field(key)) else {
             return false;
         };
+        if alike(fields) {
+            return true;
+        }
         if let Node::Object(entry) = inner {
             let alike = |other: &Node<'_>| {
                 let Node::Object(other) = other else {
@@ -247,7 +388,11 @@ fn empty_list(doc: &Node<'_>) -> Option<String> {
 
 /// Byte ranges in the original text. Each starts where the previous value
 /// ended, so a field also pays for its own name, comma and indentation.
-fn spans(input: &str, path: &[String]) -> Result<Vec<(String, usize, usize)>, JiterError> {
+fn spans(
+    input: &str,
+    path: &[String],
+    keyed: bool,
+) -> Result<Vec<(String, usize, usize)>, JiterError> {
     let mut parser = Jiter::new(input.as_bytes());
     for step in path {
         let mut found = parser.next_object()?.map(str::to_owned);
@@ -262,6 +407,12 @@ fn spans(input: &str, path: &[String]) -> Result<Vec<(String, usize, usize)>, Ji
         while next.is_some() {
             record(&mut parser, &mut out)?;
             next = parser.array_step()?;
+        }
+    } else if keyed {
+        let mut next = parser.known_object()?.is_some();
+        while next {
+            record(&mut parser, &mut out)?;
+            next = parser.next_key()?.is_some();
         }
     } else {
         record(&mut parser, &mut out)?;
@@ -329,7 +480,12 @@ fn measure<'a>(
 
 /// Pick by size and common names. This cannot know which fields matter, so
 /// callers must say that the choice belongs to the reader.
-fn pick(seen: &[Seen<'_>], records: usize, input_tokens: usize) -> Vec<String> {
+fn pick(
+    seen: &[Seen<'_>],
+    records: usize,
+    input_tokens: usize,
+    withheld: &HashSet<&str>,
+) -> Vec<String> {
     let rank = |s: &Seen<'_>| {
         let name = s.field.name.to_lowercase();
         COMMON.iter().position(|c| *c == name)
@@ -339,14 +495,19 @@ fn pick(seen: &[Seen<'_>], records: usize, input_tokens: usize) -> Vec<String> {
         .enumerate()
         // --keep splits on commas and needs the field in every record.
         .filter(|(_, s)| {
-            s.field.records == records && printable(&s.field.name) && !s.field.name.contains(',')
+            s.field.records == records
+                && printable(&s.field.name)
+                && !s.field.name.contains(',')
+                && !withheld.contains(s.field.name.as_str())
         })
         .collect();
     usable.sort_by_key(|(i, s)| {
         let common = rank(s);
         (
-            common.unwrap_or(COMMON.len()),
+            common.is_none(),
+            // What differs tells records apart, so it goes first.
             records > 1 && s.constant,
+            common,
             s.field.tokens,
             *i,
         )
@@ -381,13 +542,31 @@ fn pick(seen: &[Seen<'_>], records: usize, input_tokens: usize) -> Vec<String> {
         .collect()
 }
 
+const WITHHELD: &str = "Lyot will not pick a field whose name, or a name inside it, looks secret. No other choice saves enough here, so there is no filter to suggest. This checks names only. It cannot tell what a value holds.";
+
 fn suggest(
     request: &Request<'_>,
     rows: &str,
     records: usize,
     seen: &[Seen<'_>],
 ) -> Result<(Option<Suggestion>, Option<String>), String> {
-    let keep = pick(seen, records, request.input_tokens);
+    let target = match request.doc.at(rows) {
+        Some(Node::Array(items)) => items.as_slice(),
+        Some(node) => std::slice::from_ref(node),
+        None => &[],
+    };
+    let mut withheld = HashSet::new();
+    for record in target {
+        let Node::Object(fields) = record else {
+            continue;
+        };
+        for (name, value) in fields {
+            if !withheld.contains(name.as_str()) && (looks_secret(name) || holds_secret(value)) {
+                withheld.insert(name.as_str());
+            }
+        }
+    }
+    let keep = pick(seen, records, request.input_tokens, &withheld);
     // A tenth is the least worth changing a command for.
     let worthwhile = |n: usize| n * 10 <= request.input_tokens * 9;
     if !keep.is_empty() && keep.len() < seen.len() {
@@ -411,6 +590,9 @@ fn suggest(
             }
             return Ok((Some(Suggestion::new(argv, keep, output_tokens)), None));
         }
+    }
+    if !withheld.is_empty() {
+        return Ok((None, Some(WITHHELD.into())));
     }
     let reason = if keep.is_empty() {
         "No field is in every record, so one list of fields cannot cover them."
@@ -493,7 +675,8 @@ mod tests {
             entry("b", 2)
         );
         let c = costs(&audit).unwrap();
-        assert_eq!((c.rows.as_str(), c.records), ("", 1));
+        assert_eq!((c.rows.as_str(), c.records), ("/vulnerabilities", 2));
+        assert!(c.suggestion.is_none());
         // A GraphQL wrapper has one way in.
         let row = r#"{"number":1,"title":"some words here","body":"many more words than that"}"#;
         let graph = format!(r#"{{"data":{{"repo":{{"issues":{{"nodes":[{row},{row}]}}}}}}}}"#);
@@ -518,6 +701,77 @@ mod tests {
             "{}",
             s.command
         );
+    }
+
+    #[test]
+    fn secret_names_are_priced_but_never_picked() {
+        let rows = |fields: &str| {
+            let row = |i| format!(r#"{{"id":{i},{fields}}}"#);
+            costs(&format!("[{},{},{}]", row(1), row(2), row(3))).unwrap()
+        };
+        let note = format!(r#""note":"{}""#, "plain words ".repeat(20));
+        let c = rows(&format!(r#""password":"x",{note}"#));
+        assert_eq!(c.suggestion.unwrap().keep, ["id"]);
+        assert!(c.fields.iter().any(|f| f.name == "password"));
+        // With room for one, take the name that tells the records apart.
+        let row = |i| {
+            format!(
+                r#"{{"name":"{}","key":"{}{i}"}}"#,
+                "same ".repeat(9),
+                "some ".repeat(9)
+            )
+        };
+        let c = costs(&format!("[{},{},{}]", row(1), row(2), row(3))).unwrap();
+        assert_eq!(c.suggestion.unwrap().keep, ["key"]);
+        // Keeping a parent would keep the secret inside it.
+        let c = rows(&format!(r#""name":"n","login":[{{"apiKey":"x"}}],{note}"#));
+        assert_eq!(c.suggestion.unwrap().keep, ["id", "name"]);
+        let c = costs(&format!(
+            r#"[{{"token":"x",{note}}},{{"token":"y",{note}}}]"#
+        ))
+        .unwrap();
+        assert!(c.suggestion.is_none(), "{:?}", c.suggestion);
+        assert!(c.note.unwrap().contains("looks secret"));
+        let c = costs(&format!(r#"[{{"secret":"{}"}}]"#, "x ".repeat(90))).unwrap();
+        assert!(c.suggestion.is_none() && c.note.unwrap().contains("looks secret"));
+    }
+
+    #[test]
+    fn entries_keyed_by_name_become_a_list_first() {
+        let map = |n: usize, extra: &str| {
+            let entry = |i| format!(r#""pkg-{i}":{{"a":{i},"b":"text {i}"{extra}}}"#);
+            format!("{{{}}}", (0..n).map(entry).collect::<Vec<_>>().join(","))
+        };
+        for n in [2, 300] {
+            let c = costs(&map(n, "")).unwrap();
+            assert!(c.suggestion.is_none());
+            assert_eq!(
+                (c.records, c.field_count, total(&c)),
+                (n, 2, c.input_tokens)
+            );
+            assert_eq!(
+                c.reshape.unwrap(),
+                "jq '[to_entries[] | {name: .key} + .value]' | lyot try"
+            );
+        }
+        let nested = |key: &str, extra: &str| {
+            let text = format!(r#"{{"ok":true,"{key}":{}}}"#, map(9, extra));
+            costs(&text).unwrap().reshape.unwrap()
+        };
+        assert!(nested("deps", "").contains("'[.deps | to_entries[]"));
+        assert!(nested("my deps", "").contains(r#"'[.["my deps"] | to_entries[]"#));
+        assert!(nested("end", "").contains(r#"[.["end"] | "#));
+        assert!(nested("it's", "").contains(r#".["it'\''s"]"#));
+        // Never replace a name or key that the entries already have.
+        assert!(nested("deps", r#","name":"x""#).contains("{key: .key}"));
+        assert!(nested("deps", r#","name":"x","key":1"#).contains("{entry_key: .key}"));
+        // A few sections of one record are still fields.
+        let c = costs(&format!(
+            r#"{{"meta":{{"id":1,"name":"x"}},"spec":{{"size":2,"text":"{}"}},"status":{{"id":3,"phase":"up","ready":true}}}}"#,
+            "long words ".repeat(20)
+        ))
+        .unwrap();
+        assert!(c.reshape.is_none() && c.suggestion.is_some());
     }
 
     #[test]

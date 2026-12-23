@@ -174,7 +174,11 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
     };
     let mut text = format!(
         "{}{place}. The whole input is {total}.\n\n",
-        plural(count(c.records)?, "record")
+        if c.reshape.is_some() {
+            format!("{} entries keyed by name", commas(count(c.records)?))
+        } else {
+            plural(count(c.records)?, "record")
+        }
     );
 
     let shown = &c.fields[..c.fields.len().min(FIELDS)];
@@ -192,7 +196,9 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
         rows.push((plural(hidden, "more field"), input - listed - outside));
     }
     if outside > 0 {
-        let label = if c.rows.is_empty() {
+        let label = if c.reshape.is_some() {
+            "(entry names and the rest)"
+        } else if c.rows.is_empty() {
             "(brackets and spacing)"
         } else {
             "(outside this list)"
@@ -228,6 +234,16 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
 
     if let Some(note) = &c.note {
         let _ = write!(text, "\n{}", fold(note));
+    }
+    if let Some(end) = &c.reshape {
+        let mut command = format!("your-command | {end}");
+        if wrap && command.chars().count() > COLUMNS - 2 {
+            command = format!(
+                "your-command |\n    {}",
+                end.replace(" | lyot try", " |\n    lyot try")
+            );
+        }
+        let _ = write!(text, "\n  {command}");
     }
     let Some(s) = &c.suggestion else {
         return Ok(text);
@@ -462,10 +478,13 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part}\n{text}");
         }
-        for input in ["[1,2,3]", "7", "[]", "{}", r#"[{"a":1},2]"#] {
+        let secret = format!(r#"[{{"token":"{}"}}]"#, "canary ".repeat(60));
+        let map = r#"{"dependencies":{"canary-a":{"name":"x","size":1},"canary-b":{"name":"y","size":2}}}"#;
+        for input in ["[1,2,3]", "7", "[]", "{}", r#"[{"a":1},2]"#, &secret, map] {
             let text = costs(&engine::costs(input).unwrap(), true, false).unwrap();
             fits(&text);
             assert!(!text.contains("less to read"), "{text}");
+            assert!(!text.contains("canary"), "{text}");
         }
     }
 

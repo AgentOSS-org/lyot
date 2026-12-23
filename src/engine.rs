@@ -5,6 +5,7 @@ pub mod contract;
 mod costs;
 mod document;
 mod guide;
+mod private;
 mod profile;
 mod rows;
 mod schema;

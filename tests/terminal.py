@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import shutil
 import struct
 import subprocess
 import sys
@@ -102,6 +103,40 @@ class Terminal(unittest.TestCase):
             subprocess.run(["rm", "-r", self.root / "state"], check=True)
         # A source with the same name stays reachable.
         self.assertEqual(self.pipe("--source", "try", data=b'{"a":1}'), '{"a":1}\n')
+
+    def test_try_leaves_secret_names_alone(self):
+        rows = [{"id": i, "password": "canary", "note": "some words " * 20} for i in range(3)]
+        text = self.pipe("try", data=json.dumps(rows).encode())
+        self.assertIn("--keep id\n", text)
+        self.assertIn("\npassword ", text)
+        self.assertNotIn("canary", text)
+        text = self.screen("try", data=json.dumps([{"apiKey": "canary " * 90}]).encode())
+        self.assertIn("looks secret", text)
+        self.assertNotIn("Swap", text)
+
+    @unittest.skipUnless(shutil.which("jq", path="/usr/bin:/bin"), "needs jq")
+    def test_try_turns_named_entries_into_a_list(self):
+        entries = {f"pkg-{i}": {"name": "it's", "size": i, "text": "words " * 9} for i in range(30)}
+        shell = self.env | {"PATH": f"{BIN.parent}:/usr/bin:/bin"}
+        for data, place in ((entries, ""), ({"ok": True, "my deps": entries}, "/my deps")):
+            data = json.dumps(data).encode()
+            facts = json.loads(self.pipe("--json", "try", data=data))
+            self.assertEqual((facts["records"], facts["rows"], facts["suggestion"]), (30, place, None))
+            text = self.pipe("try", data=data)
+            self.assertIn(f"  your-command | {facts['reshape']}", text)
+            self.assertNotIn("less to read", text)
+            self.assertNotIn("pkg-", text)
+            listed = subprocess.run(["sh", "-c", facts["reshape"].removesuffix(" | lyot try")],
+                                    env=shell, input=data, capture_output=True, check=True)
+            self.assertEqual(json.loads(listed.stdout),
+                             [{"key": key} | value for key, value in entries.items()])
+            # Paste the lines as a terminal shows them.
+            shown = self.screen("try", data=data)
+            pasted = shown[shown.index("your-command"):].replace("your-command", "cat", 1)
+            result = subprocess.run(["sh", "-c", pasted], env=shell, input=data,
+                                    capture_output=True, check=True, timeout=30)
+            self.assertIn("30 records.", result.stdout.decode())
+            self.assertIn("--keep key\n", result.stdout.decode())
 
     def test_try_on_a_screen(self):
         text = self.screen("try", data=REPORT)

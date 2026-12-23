@@ -2,7 +2,7 @@
 
 ## 0.1.1 · 23 December 2026
 
-Added `lyot try`. Pipe in JSON you don't know yet and it shows what each field costs, then gives you a filter to start from with its measured token count. It prints field names, never values, and saves nothing. Use `--source try` for existing stdin sources with that name.
+Added `lyot try`. Pipe in JSON you don't know yet and it shows what each field costs, then gives you a filter to start from with its measured token count. It prints field names, never values, and saves nothing. It never picks a field whose name looks secret, and for objects keyed by name it shows how to make a list first. Use `--source try` for existing stdin sources with that name.
 
 Lyot now installs and saves data on a standard Ubuntu account without a `chmod`. Folders that are writable by your own private group are accepted when you are its only member. World-writable folders, groups with other members and folders with access lists are still refused. See [files and permissions](docs/storage.md#files-and-permissions).
 

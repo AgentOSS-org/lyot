@@ -16,6 +16,8 @@ kubectl get pods -o json | lyot try
 
 It finds the main list, shows what each field costs in tokens and ends with a filter you can paste. The counts for that filter are measured, not estimated. Lyot picks its fields by size and common names, so check them against what you need. `try` prints field names but never values, and saves nothing. Use `lyot --json try` for the same facts in a script. Filter an existing stdin source called try with `--source try`.
 
+`try` never picks a field whose name looks secret, such as `password`, `apiKey` or `session`, or a field with such a name inside it. That checks names only. It cannot tell what a value holds, so check the fields yourself before you share a result.
+
 Pipe any command that prints JSON. `--stats` shows the token counts on stderr.
 
 ```sh
@@ -48,7 +50,13 @@ lyot undo pods
 
 The guidance shows field names, never values. It appears only on a terminal, when you type `--rows`, `--keep` or `--exclude`. Field names can be private, so captured stderr, `--json` errors and saved profiles report the row and column alone.
 
-`--keep` takes names from the selected records only. Each record must contain every kept field. An object keyed by name, such as `vulnerabilities` in `npm audit --json`, counts as one record.
+`--keep` takes names from the selected records only. Each record must contain every kept field. An object keyed by name, such as `vulnerabilities` in `npm audit --json`, counts as one record. For those, `lyot try` prints a `jq` line that turns the entries into a list and keeps each name:
+
+```sh
+npm audit --json | jq '[.vulnerabilities | to_entries[] | {name: .key} + .value]' | lyot try
+```
+
+jq 1.6 and older round numbers too large for a double, such as some 64-bit IDs.
 
 ## Where options apply
 
