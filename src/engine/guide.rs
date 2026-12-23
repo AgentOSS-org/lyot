@@ -5,7 +5,7 @@ use super::{
     costs::alike,
     document::Node,
     profile::unsafe_char,
-    select::{Selection, bare, split},
+    select::{Condition, Selection, bare, split},
 };
 use std::fmt::Write;
 
@@ -30,7 +30,9 @@ pub fn guide(input: &str, p: &Profile) -> Option<String> {
         _ => return None,
     };
     let selection = Selection::new(p, records);
-    for column in &selection.columns {
+    let conditions = Condition::all(p, records);
+    let tested = conditions.iter().map(|c| &c.column);
+    for column in tested.chain(&selection.columns) {
         let has = |r: &&Node<'_>| column.get(r).is_some();
         if let Some(record) = records.iter().find(|r| !has(r)) {
             let found = records.iter().filter(has).count();
@@ -86,7 +88,8 @@ pub(super) fn unseen(doc: &Node<'_>, p: &Profile) -> Vec<String> {
     let Some(record) = records.first() else {
         return out;
     };
-    for column in Selection::new(p, records).columns {
+    let tested = Condition::all(p, records).into_iter().map(|c| c.column);
+    for column in tested.chain(Selection::new(p, records).columns) {
         if column.optional && !column.seen(records) {
             note("record here", column.path, record);
         }
@@ -345,7 +348,7 @@ pub(super) fn escape(key: &str) -> String {
 }
 
 /// Quote one argument for a POSIX shell. A leading ~ would name a home.
-pub(super) fn shell(path: &str) -> String {
+pub fn shell(path: &str) -> String {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"/_.,-~".contains(&b);
     if !path.is_empty() && !path.starts_with('~') && path.bytes().all(plain) {
         path.into()

@@ -13,7 +13,7 @@ mod select;
 
 pub use costs::{Costs, Field, costs};
 use document::Node;
-pub use guide::{guide, nearest};
+pub use guide::{guide, nearest, shell};
 pub use profile::unsafe_char;
 pub use profile::{Profile, validate};
 use rows::Records;
@@ -319,11 +319,13 @@ impl<'a> Request<'a> {
         if !schema.omitted.is_empty() && format != "chat" {
             notes.push("The selection omits source fields. Check pagination and warnings before using this view.".into());
         }
-        let warnings = if projected.is_some() {
-            guide::unseen(&self.doc, p)
-        } else {
-            Vec::new()
-        };
+        let mut warnings = Vec::new();
+        if let Some(records) = &projected {
+            if let Some((some, all)) = records.matched {
+                warnings.push(format!("{some} of {all} records match."));
+            }
+            warnings.extend(guide::unseen(&self.doc, p));
+        }
         notes.extend_from_slice(&warnings);
         if schema.limited {
             notes.push("Field inventory reached its safety limit and is incomplete. The view itself was not truncated.".into());

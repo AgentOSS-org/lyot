@@ -76,6 +76,10 @@ pub struct Cli {
     /// Select records by JSON Pointer, e.g. /checks.
     #[arg(long, global = true, allow_hyphen_values = false)]
     pub rows: Option<String>,
+    /// Keep records where a field has this value, as in state=open or state!=open. Repeat to add
+    /// conditions. For one command only.
+    #[arg(long = "where", global = true, value_name = "FIELD=VALUE")]
+    pub wheres: Option<Vec<String>>,
     /// Leave out these fields, separated by commas. Use note? for one that some records lack.
     #[arg(long, global = true, value_delimiter = ',')]
     pub exclude: Option<Vec<String>>,

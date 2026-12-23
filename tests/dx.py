@@ -144,6 +144,22 @@ class FirstRun(unittest.TestCase):
         self.assertEqual(out.returncode, 0)
         self.assertIn(b'No record here has "ntoe", so it shows null. Did you mean "note"?', out.stderr)
 
+    def test_conditions_for_one_command(self):
+        data = b'{"runs":[{"id":1,"result":"ok"},{"id":2,"result":"bad"}]}'
+        saved = self.cli("profile", "update", "ci", "--rows", "/runs", "--keep", "id",
+                         "--agent", "ana", "--reason", "Scan")
+        self.assertEqual(saved, "Saved ci as version 1: --rows /runs --keep id\n")
+        out = subprocess.run([BIN, "ci", "--where", "result!=ok"], env=self.env, input=data,
+                             capture_output=True, timeout=20)
+        self.assertEqual((out.stdout, out.stderr), (b'[{"id":2}]\n', b"Note: 1 of 2 records match.\n"))
+        err = self.cli("ci", "--where", "reslt=bad", data=data, status=2)
+        self.assertIn('Did you mean "result"?', err)
+        self.assertIn("cannot hold --where", self.cli("profile", "update", "ci", "--where", "id=1", status=2))
+        self.cli("undo", "ci")
+        self.assertEqual(self.cli("profile", "versions", "ci"),
+                         "2  default view, every field\n1  --rows /runs --keep id (ana: Scan)\n")
+        self.assertEqual(json.loads(self.cli("--json", "reset", "ci"))["version"], 3)
+
     def test_unknown_filter_names_print_nothing(self):
         data = b'{"runs":[{"name":"private-1"}]}'
         self.cli("profile", "update", "ci.runs", "--rows", "/runs", "--keep", "name")

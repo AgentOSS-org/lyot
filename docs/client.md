@@ -22,7 +22,7 @@ export PATH="$HOME/.local/bin:$PATH"
 lyot doctor
 ```
 
-For a different skill directory run `python3 scripts/install.py skill --dir /absolute/path/to/skills` or ask it to read `lyot skill`. Installing the client does not intercept shell commands. For automatic views, follow docs/agent.md and use integrations/lyot.mjs. Run `node examples/agent_demo.mjs ./lyot` for an offline simulation. For manual use, ask the agent to wrap its JSON tools with `lyot run --source NAME -- PROGRAM ARGS` or pipe their output into `lyot NAME`. Use a stable public name for each task and JSON shape.
+For a different skill directory run `python3 scripts/install.py skill --dir /absolute/path/to/skills` or ask it to read `lyot skill`. Installing the client does not intercept shell commands. For automatic views, follow docs/agent.md and use integrations/lyot.mjs. Run `node examples/agent_demo.mjs ./lyot` for an offline simulation. For manual use, ask the agent to wrap its JSON tools with `lyot run --source NAME -- PROGRAM ARGS` or save a filter and pipe their output into `lyot NAME`. Use a stable public name for each task and JSON shape.
 
 Try this in a fresh workspace from the bundle root. Look for the failed lint job and its restored run ID 7843.
 

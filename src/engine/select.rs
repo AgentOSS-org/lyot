@@ -145,3 +145,74 @@ fn partly(node: &Node<'_>, path: &str) -> bool {
         _ => false,
     }
 }
+
+/// One test that a record must pass, such as conclusion!=success.
+pub(super) struct Condition<'a> {
+    pub column: Column<'a>,
+    equal: bool,
+    value: Wanted<'a>,
+}
+
+enum Wanted<'a> {
+    /// Text with this content, or any other single value spelled like this.
+    Bare(&'a str),
+    /// Quoted, so only text matches.
+    Text(String),
+}
+
+/// Split FIELD=VALUE or FIELD!=VALUE. A doubled = is a habit from elsewhere.
+fn condition(text: &str) -> Option<(&str, bool, Wanted<'_>)> {
+    let (field, value) = text.split_once('=')?;
+    let value = value.strip_prefix('=').unwrap_or(value);
+    let (field, equal) = match field.strip_suffix('!') {
+        Some(field) => (field, false),
+        None => (field, true),
+    };
+    let wanted = if value.starts_with('"') {
+        Wanted::Text(serde_json::from_str(value).ok()?)
+    } else {
+        Wanted::Bare(value)
+    };
+    (!field.is_empty()).then_some((field, equal, wanted))
+}
+
+pub(super) fn readable(text: &str) -> bool {
+    condition(text).is_some()
+}
+
+impl<'a> Condition<'a> {
+    pub fn all(p: &'a Profile, records: &[Node<'_>]) -> Vec<Self> {
+        let parts = p.wheres.iter().filter_map(|text| condition(text));
+        parts
+            .map(|(field, equal, value)| Self {
+                column: Column::new(field, records),
+                equal,
+                value,
+            })
+            .collect()
+    }
+
+    /// Whether this value passes. Nothing means that it cannot be compared.
+    pub fn accepts(&self, value: &Value<'_>) -> Option<bool> {
+        self.is(value).map(|found| found == self.equal)
+    }
+
+    /// A list passes if any of its entries does.
+    fn is(&self, value: &Value<'_>) -> Option<bool> {
+        let bare = |text: &str| matches!(self.value, Wanted::Bare(v) if v == text);
+        let any = |found: Option<Vec<bool>>| found.map(|f| f.contains(&true));
+        match value {
+            Value::Null => Some(bare("null")),
+            Value::List(items) => any(items.iter().map(|v| self.is(v)).collect()),
+            Value::Node(Node::Array(items)) => {
+                any(items.iter().map(|n| self.is(&Value::Node(n))).collect())
+            }
+            Value::Node(Node::Literal(raw)) => Some(bare(raw.get())),
+            Value::Node(Node::Text(text)) => Some(match &self.value {
+                Wanted::Bare(v) => v == text,
+                Wanted::Text(v) => v == text,
+            }),
+            Value::Node(Node::Object(_)) => None,
+        }
+    }
+}

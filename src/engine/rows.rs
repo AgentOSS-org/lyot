@@ -4,7 +4,7 @@ use super::{
     Profile,
     document::Node,
     encode,
-    select::{Selection, Value, bare},
+    select::{Condition, Selection, Value, bare},
 };
 use serde::{Serialize, Serializer, ser::SerializeMap};
 use std::collections::{BTreeMap, BTreeSet};
@@ -124,6 +124,27 @@ pub(super) struct Records<'a> {
     array: bool,
     retained: Retained<'a>,
     empty_columns: Vec<&'a str>,
+    /// How many of all records passed every condition, if there were any.
+    pub(super) matched: Option<(usize, usize)>,
+}
+
+/// Every condition needs its field in every record, or a renamed field would
+/// look like a question that nothing answers.
+fn passes(node: &Node<'_>, conditions: &[Condition<'_>], index: usize) -> Result<bool, String> {
+    let mut pass = true;
+    for (i, condition) in conditions.iter().enumerate() {
+        let value = condition
+            .column
+            .get(node)
+            .ok_or_else(|| format!("Missing field at row {index}, condition {}.", i + 1))?;
+        pass &= condition.accepts(&value).ok_or_else(|| {
+            format!(
+                "Condition {} meets an object at row {index}. Compare a field inside it, as in user.login=ana.",
+                i + 1
+            )
+        })?;
+    }
+    Ok(pass)
 }
 
 impl<'a> Records<'a> {
@@ -152,17 +173,37 @@ impl<'a> Records<'a> {
             Node::Object(_) => (std::slice::from_ref(target), false),
             _ => return Err("Select an object or array of objects with the rows pointer.".into()),
         };
+        if !array && !p.wheres.is_empty() {
+            return Err("Use --where on a list of records. Choose one with --rows.".into());
+        }
         let selection = Selection::new(p, items);
-        let rows = items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| Row::project(item, p, &selection, i + 1))
-            .collect::<Result<Vec<_>, _>>()?;
+        let conditions = Condition::all(p, items);
+        let mut rows = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            if passes(item, &conditions, i + 1)? {
+                rows.push(Row::project(item, p, &selection, i + 1)?);
+            }
+        }
+        // Records that do not match cannot show that a kept field is gone.
+        if rows.is_empty()
+            && let Some(i) = selection
+                .columns
+                .iter()
+                .position(|c| !c.optional && !c.seen(items))
+            && !items.is_empty()
+        {
+            return Err(format!(
+                "Missing field at row 1, column {} of the kept fields.",
+                i + 1
+            ));
+        }
+        let matched = (!conditions.is_empty()).then_some((rows.len(), items.len()));
         Ok(Self {
             rows,
             list: None,
             array,
             retained,
+            matched,
             empty_columns: selection
                 .columns
                 .iter()

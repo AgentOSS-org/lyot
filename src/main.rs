@@ -409,7 +409,16 @@ fn execute(opts: &Cli) -> Result<String, String> {
         || opts.keep.is_some()
         || opts.exclude.is_some()
         || opts.retain.is_some()
+        || opts.wheres.is_some()
         || opts.max_tokens.is_some();
+    if opts.wheres.is_some()
+        && matches!(
+            &opts.command,
+            Some(Action::Profile { .. } | Action::Resolve { .. })
+        )
+    {
+        return Err("Saved filters cannot hold --where. Add it when you use one, as in lyot NAME --where state=open.".into());
+    }
     if overriding
         && !matches!(
             &opts.command,
@@ -732,8 +741,24 @@ fn execute(opts: &Cli) -> Result<String, String> {
         ),
         Action::Profile {
             action: Edit::Versions { source },
-        } => encoded(&db.versions(source)?, machine),
-        _ => encoded(&profiles::edit(db, opts, command)?, machine),
+        } => {
+            let list = db.versions(source)?;
+            if machine {
+                encoded(&list, true)
+            } else if list.is_empty() {
+                Err("Profile not found. Check lyot profile list in this workspace.".into())
+            } else {
+                Ok(profiles::versions(&list))
+            }
+        }
+        _ => {
+            let done = profiles::edit(db, opts, command)?;
+            if machine {
+                encoded(&done, true)
+            } else {
+                Ok(profiles::saved(&done))
+            }
+        }
     }
 }
 fn report(message: &str, machine: bool, hint: Option<&str>) -> ExitCode {

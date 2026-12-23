@@ -18,7 +18,7 @@
 <pre data-copy="Copy install command">curl -fsSL https://get.lyot.dev/install.sh | sh</pre>
 <p>The shell script verifies the release signatures and checksums, then installs <code>lyot</code> and <code>lyot-server</code> in <code>~/.local/bin</code>. It leaves the server stopped.</p>
 <p>To update later, run <code>lyot update</code>. Lyot never checks for updates on its own.</p>
-<p>You’ll need glibc 2.34 or newer, libgcc_s, curl, Python 3.8 or newer and OpenSSH with <code>ssh-keygen -Y verify</code> support.</p>
+<p>You’ll need glibc 2.34 or newer, libgcc_s, curl, ca-certificates, Python 3.8 or newer and OpenSSH with <code>ssh-keygen -Y verify</code> support.</p>
 <p>If your shell can’t find <code>lyot</code>, add the install directory to your path for this session.</p>
 <pre>export PATH="$HOME/.local/bin:$PATH"</pre>
 <p>For instructions your agent can read, open <a href="/llms.txt">llms.txt</a>.</p>
@@ -57,7 +57,7 @@ lyot <span class="word">--stateless</span> benchmark &lt; examples/inbox.json</p
 <pre>export <span class="word">LYOT_WORKSPACE="practice-$(date</span> +%s)"
 lyot profile update checks <span class="word">--rows</span> /checks <span class="word">--include</span> name,result <span class="word">--format</span> table
 lyot checks &lt; examples/checks.json</pre>
-<h2 id="inspect-a-missing-field">Inspect a missing field</h2><p>If a selected column disappears, the filter stops before emitting output. Inspect the saved file with all fields, then correct or undo the rule.</p>
+<h2 id="inspect-a-missing-field">Inspect a missing field</h2><p>If a selected column disappears, the filter stops before emitting output and names the fields that exist. Inspect the saved file with all fields, then correct or undo the rule.</p>
 <pre>lyot <span class="word">--stateless</span> <span class="word">--format</span> compact &lt; examples/checks.json
 lyot undo checks</pre>
 <h2 id="agents">Give an agent control of its view</h2>

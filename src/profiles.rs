@@ -70,6 +70,9 @@ pub fn apply(opts: &Cli, mut p: Profile) -> Result<Profile, String> {
     if let Some(rows) = &opts.rows {
         p.rows.clone_from(rows);
     }
+    if let Some(wheres) = &opts.wheres {
+        p.wheres.clone_from(wheres);
+    }
     engine::validate(&p)?;
     Ok(p)
 }
@@ -222,4 +225,66 @@ pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
     }
     engine::validate(&p)?;
     db.save_with(name, &p, Some(expected), note(attribution)?)
+}
+
+/// The rules as options, so one line shows a filter and can recreate most of it.
+fn options(p: &Profile) -> String {
+    let mut out = Vec::new();
+    let mut add = |name: &str, value: String| {
+        if !value.is_empty() {
+            out.push(format!("{name} {}", engine::shell(&value)));
+        }
+    };
+    add("--rows", p.rows.clone());
+    add("--keep", p.keep.join(","));
+    add("--exclude", p.remove.join(","));
+    add("--retain", p.retain.join(","));
+    if p.format != "auto" {
+        add("--format", p.format.clone());
+    }
+    if p.tokenizer != Profile::default().tokenizer {
+        add("--tokenizer", p.tokenizer.clone());
+    }
+    add(
+        "--max-tokens",
+        p.max_tokens.map(|n| n.to_string()).unwrap_or_default(),
+    );
+    for (word, rules) in [("renames", &p.rename), ("transforms", &p.transform)] {
+        for (field, to) in rules {
+            out.push(format!(
+                "{word} {} to {}",
+                engine::shell(field),
+                engine::shell(to)
+            ));
+        }
+    }
+    if out.is_empty() {
+        "default view, every field".into()
+    } else {
+        out.join(" ")
+    }
+}
+
+/// One line for a person or an agent. --json has the complete record.
+pub fn saved(n: &Named) -> String {
+    format!(
+        "Saved {} as version {}: {}",
+        n.source,
+        n.version,
+        options(&n.profile)
+    )
+}
+
+pub fn versions(list: &[Named]) -> String {
+    let line = |n: &Named| {
+        let note = n.provenance.as_ref();
+        let text = |key: &str| note.and_then(|v| v[key].as_str());
+        let why = match (text("agent"), text("reason")) {
+            (Some(agent), Some(reason)) => format!(" ({agent}: {reason})"),
+            (None, Some(reason)) => format!(" ({reason})"),
+            _ => String::new(),
+        };
+        format!("{}  {}{why}", n.version, options(&n.profile))
+    };
+    list.iter().map(line).collect::<Vec<_>>().join("\n")
 }

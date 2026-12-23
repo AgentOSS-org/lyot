@@ -434,3 +434,60 @@ fn a_guarded_view_notices_signals_beside_a_nested_field() {
     assert!(super::preview_guarded(input, &p).is_err());
     assert!(super::preview_guarded(&input.replace(r#""disk""#, "null"), &p).is_ok());
 }
+
+#[test]
+fn conditions_pick_records_and_never_guess() {
+    let input = r#"[{"id":1,"state":"open","n":7,"tags":[{"k":"a"},{"k":"b"}]},
+        {"id":2,"state":"null","n":70,"tags":[]},{"id":3,"state":null,"n":7,"tags":[{"k":"a"}]}]"#;
+    let ids = |wheres: &[&str], keep: &str| {
+        let p = Profile {
+            wheres: wheres.iter().map(ToString::to_string).collect(),
+            keep: vec![keep.into()],
+            format: "compact".into(),
+            ..Profile::default()
+        };
+        render(input, &p)
+    };
+    for (wheres, expected) in [
+        (&["state=open"][..], "1"),
+        (&["state==open"], "1"),
+        (&["state!=open"], "2,3"),
+        // Quotes ask for text. Without them, null means either spelling.
+        (&[r#"state="null""#], "2"),
+        (&["state=null"], "2,3"),
+        (&["n=7"], "1,3"),
+        (&[r#"n="7""#], ""),
+        // A list matches if one of its entries does.
+        (&["tags.k=b"], "1"),
+        (&["tags.k!=a"], "2"),
+        (&["n=7", "state!=open"], "3"),
+        (&["gone?=null"], "1,2,3"),
+        (&["state=opne"], ""),
+    ] {
+        let view = ids(wheres, "id").unwrap();
+        let rows: Vec<Value> = serde_json::from_str(&view.text).unwrap();
+        let found: Vec<_> = rows.iter().map(|r| r["id"].to_string()).collect();
+        assert_eq!(found.join(","), expected, "{wheres:?}");
+        let count = format!("{} of 3 records match.", rows.len());
+        assert!(view.warnings.contains(&count), "{:?}", view.warnings);
+    }
+    // A renamed field must not look like a question that nothing answers.
+    for (wheres, keep) in [
+        (&["sate=open"][..], "id"),
+        (&["state=opne"], "gone"),
+        (&["tags=a"], "id"),
+        (&["n>7"], "id"),
+        (&["=7"], "id"),
+        (&[r#"state="open"#], "id"),
+    ] {
+        assert!(ids(wheres, keep).is_err(), "{wheres:?}");
+    }
+    let one = Profile {
+        wheres: vec!["id=1".into()],
+        ..Profile::default()
+    };
+    assert!(render(r#"{"id":1}"#, &one).is_err());
+    // A saved rule must never hide records that a reviewer cannot see.
+    assert!(!serde_json::to_string(&one).unwrap().contains("where"));
+    assert!(serde_json::from_str::<Profile>(r#"{"wheres":["id=1"]}"#).is_err());
+}

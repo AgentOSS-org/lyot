@@ -125,14 +125,14 @@ change='add ci.release run --agent triage'
 restore='undo ci.release --agent triage'
 reasons=['Find release blockers','Locate failed runs','Resume summary view']
 with tempfile.TemporaryDirectory() as home:
-    edits=[json.loads(command(*setup.split(),'--reason',reasons[0],home=home))]
+    edits=[json.loads(command('--json',*setup.split(),'--reason',reasons[0],home=home))]
     assert command('ci.release',data=raw,home=home).rstrip()==summary['text']
-    edits.append(json.loads(command(*change.split(),'--reason',reasons[1],home=home)))
+    edits.append(json.loads(command('--json',*change.split(),'--reason',reasons[1],home=home)))
     assert command('ci.release',data=raw,home=home).rstrip()==logs['text']
     totals=command('usage',home=home).splitlines()[0]
     assert totals==f'2 calls · {2*original} original → {cost+extended} filtered · {2*original-cost-extended} saved'
     # Undo is a third recorded edit. Read the report again only after the totals above.
-    edits.append(json.loads(command(*restore.split(),'--reason',reasons[2],home=home)))
+    edits.append(json.loads(command('--json',*restore.split(),'--reason',reasons[2],home=home)))
     assert command('ci.release',data=raw,home=home).rstrip()==summary['text']
 agent=edits[0]['provenance']['agent']
 for number,(edit,reason) in enumerate(zip(edits,reasons),1):
@@ -307,7 +307,7 @@ page('/docs','Try Lyot with a sample build report','Try the filter in your brows
 {install_example}
 <p>The shell script verifies the release signatures and checksums, then installs <code>lyot</code> and <code>lyot-server</code> in <code>~/.local/bin</code>. It leaves the server stopped.</p>
 <p>To update later, run <code>lyot update</code>. Lyot never checks for updates on its own.</p>
-<p>You’ll need glibc 2.34 or newer, libgcc_s, curl, Python 3.8 or newer and OpenSSH with <code>ssh-keygen -Y verify</code> support.</p>
+<p>You’ll need glibc 2.34 or newer, libgcc_s, curl, ca-certificates, Python 3.8 or newer and OpenSSH with <code>ssh-keygen -Y verify</code> support.</p>
 <p>If your shell can’t find <code>lyot</code>, add the install directory to your path for this session.</p>
 <pre>export PATH="$HOME/.local/bin:$PATH"</pre>
 <p>For instructions your agent can read, open <a href="/llms.txt">llms.txt</a>.</p>
@@ -344,7 +344,7 @@ lyot --stateless benchmark &lt; examples/inbox.json</pre>
 <pre>export LYOT_WORKSPACE="practice-$(date +%s)"
 lyot profile update checks --rows /checks --include name,result --format table
 lyot checks &lt; examples/checks.json</pre>
-<h2>Inspect a missing field</h2><p>If a selected column disappears, the filter stops before emitting output. Inspect the saved file with all fields, then correct or undo the rule.</p>
+<h2>Inspect a missing field</h2><p>If a selected column disappears, the filter stops before emitting output and names the fields that exist. Inspect the saved file with all fields, then correct or undo the rule.</p>
 <pre>lyot --stateless --format compact &lt; examples/checks.json
 lyot undo checks</pre>
 <h2 id="agents">Give an agent control of its view</h2>

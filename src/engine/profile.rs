@@ -1,5 +1,5 @@
 //! Validate saved profiles even when no input is available for a preview.
-use super::select::bare;
+use super::select::{bare, readable};
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{Error, MapAccess, Visitor},
@@ -25,6 +25,10 @@ pub struct Profile {
     pub transform: BTreeMap<String, String>,
     pub tokenizer: String,
     pub max_tokens: Option<usize>,
+    /// Conditions on records, for one command. They never leave this process,
+    /// because older clients and reviewers could not see them in a saved rule.
+    #[serde(skip)]
+    pub wheres: Vec<String>,
 }
 
 impl Default for Profile {
@@ -39,6 +43,7 @@ impl Default for Profile {
             transform: BTreeMap::new(),
             rows: String::new(),
             max_tokens: None,
+            wheres: Vec::new(),
         }
     }
 }
@@ -112,6 +117,7 @@ impl Profile {
             || !self.retain.is_empty()
             || !self.rename.is_empty()
             || !self.transform.is_empty()
+            || !self.wheres.is_empty()
     }
 
     fn selected(&self, key: &str) -> bool {
@@ -162,6 +168,15 @@ pub fn validate(p: &Profile) -> Result<(), String> {
         return Err("Set a positive token budget or clear the limit.".into());
     }
     check_pointer(&p.rows)?;
+    if p.wheres.len() > 16
+        || p.wheres
+            .iter()
+            .any(|w| w.len() > 1024 || w.chars().any(unsafe_char) || !readable(w))
+    {
+        return Err(
+            "Write --where as FIELD=VALUE or FIELD!=VALUE, up to 16 times. Use jq for larger, smaller or computed.".into(),
+        );
+    }
     for keys in [&p.keep, &p.remove, &p.retain] {
         let distinct: BTreeSet<_> = keys.iter().map(|k| bare(k)).collect();
         if keys.len() > 128 || distinct.len() != keys.len() {
@@ -228,6 +243,7 @@ pub fn validate(p: &Profile) -> Result<(), String> {
     }
     if p.format == "chat"
         && (!p.rows.is_empty()
+            || !p.wheres.is_empty()
             || !p.remove.is_empty()
             || !p.retain.is_empty()
             || !p.rename.is_empty()
