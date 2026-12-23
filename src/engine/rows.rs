@@ -4,7 +4,7 @@ use super::{
     Profile,
     document::Node,
     encode,
-    select::{Condition, Selection, Value, bare},
+    select::{Column, Condition, Selection, Value, bare},
 };
 use serde::{Serialize, Serializer, ser::SerializeMap};
 use std::collections::{BTreeMap, BTreeSet};
@@ -128,8 +128,8 @@ pub(super) struct Records<'a> {
     pub(super) matched: Option<(usize, usize)>,
 }
 
-/// Every condition needs its field in every record, or a renamed field would
-/// look like a question that nothing answers.
+/// Every condition needs its field, or a renamed one would look like a question
+/// that nothing answers.
 fn passes(node: &Node<'_>, conditions: &[Condition<'_>], index: usize) -> Result<bool, String> {
     let mut pass = true;
     for (i, condition) in conditions.iter().enumerate() {
@@ -178,6 +178,14 @@ impl<'a> Records<'a> {
         }
         let selection = Selection::new(p, items);
         let conditions = Condition::all(p, items);
+        // Optional means that some records may lack it, not all of them.
+        let gone = |c: &Column<'_>| !items.is_empty() && c.optional && !c.seen(items);
+        if let Some(i) = conditions.iter().position(|c| gone(&c.column)) {
+            return Err(format!("Missing field at row 1, condition {}.", i + 1));
+        }
+        if !selection.columns.is_empty() && selection.columns.iter().all(gone) {
+            return Err("Missing field at row 1, column 1 of the kept fields.".into());
+        }
         let mut rows = Vec::with_capacity(items.len());
         for (i, item) in items.iter().enumerate() {
             if passes(item, &conditions, i + 1)? {

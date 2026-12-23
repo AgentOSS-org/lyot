@@ -5,7 +5,7 @@ use super::{
     costs::alike,
     document::Node,
     profile::unsafe_char,
-    select::{Condition, Selection, bare, split},
+    select::{Column, Condition, Selection, bare, split},
 };
 use std::fmt::Write;
 
@@ -31,7 +31,15 @@ pub fn guide(input: &str, p: &Profile) -> Option<String> {
     };
     let selection = Selection::new(p, records);
     let conditions = Condition::all(p, records);
+    let gone = |c: &&Column<'_>| c.optional && !c.seen(records);
     let tested = conditions.iter().map(|c| &c.column);
+    let every = selection.columns.iter().all(|c| gone(&c));
+    let kept = selection.columns.first().filter(|_| every);
+    if let Some(record) = records.first()
+        && let Some(column) = tested.clone().find(gone).or(kept)
+    {
+        return Some(first(&doc, p, unknown(column.path, record, "keep")));
+    }
     for column in tested.chain(&selection.columns) {
         let has = |r: &&Node<'_>| column.get(r).is_some();
         if let Some(record) = records.iter().find(|r| !has(r)) {
@@ -88,8 +96,7 @@ pub(super) fn unseen(doc: &Node<'_>, p: &Profile) -> Vec<String> {
     let Some(record) = records.first() else {
         return out;
     };
-    let tested = Condition::all(p, records).into_iter().map(|c| c.column);
-    for column in tested.chain(Selection::new(p, records).columns) {
+    for column in Selection::new(p, records).columns {
         if column.optional && !column.seen(records) {
             note("record here", column.path, record);
         }
@@ -130,7 +137,9 @@ fn unknown(key: &str, record: &Node<'_>, option: &str) -> String {
     } else {
         format!("{} has no field called {}.", quote(&parent), quote(step))
     };
-    if option == "keep" {
+    if alike(fields) {
+        // Names of entries would only mislead.
+    } else if option == "keep" {
         out.push_str(&did_you_mean(&similar(key, record)));
     } else if let Some(name) = nearest(key, fields.keys()) {
         out.push_str(&did_you_mean(&[name.to_owned()]));

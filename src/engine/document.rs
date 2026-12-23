@@ -6,7 +6,7 @@ use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 
 /// Bounds memory, since one byte of input can become a value.
-const VALUES: usize = 1_000_000;
+const VALUES: usize = 2_000_000;
 
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
@@ -30,7 +30,7 @@ impl<'a> Node<'a> {
         if (depth >= 64 && matches!(kind, Peek::Array | Peek::Object)) || *remaining == 0 {
             return Err(problem(
                 "Document is too complex",
-                "Limit input to 64 levels and 1,000,000 values.",
+                "Limit input to 64 levels and 2,000,000 values.",
             ));
         }
         *remaining -= 1;

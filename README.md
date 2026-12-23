@@ -63,7 +63,7 @@ curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --uninstall
 
 ## See what your own JSON costs
 
-Pipe in any command that prints JSON, up to 16 MiB. Lyot shows where the tokens go and gives you a filter to start from.
+Pipe in any command that prints JSON, up to 64 MiB. Lyot shows where the tokens go and gives you a filter to start from.
 
 ```text
 $ gh api 'repos/cli/cli/actions/runs?per_page=10' | lyot try

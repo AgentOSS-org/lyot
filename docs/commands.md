@@ -54,7 +54,7 @@ lyot --rows /items --keep 'metadata.name,status.phase,status.reason?' --where 's
 
 An exact field name always wins over a path or a `?`, so a field that is really called `a.b` keeps working. `?` also works in `--exclude` and `--retain`. Only `--keep` and `--where` accept dots. Quote names that contain `?`, because some shells treat it as a file pattern.
 
-`--where` compares text, numbers, true, false and null as the JSON spells them. Put double quotes inside the single quotes to match text only, as in `'code="7"'`. A list matches if any of its entries does. Lyot prints how many records matched on stderr. If the field is missing from any record it stops, so a renamed field never looks like zero matches. For larger, smaller, sorting or arithmetic use `jq`.
+`--where` compares numbers by value, so `23` matches `23.0`, and never rounds long IDs. Text must match exactly, and `code=7` finds both the number and the text. Put double quotes inside the single quotes for text only, as in `'code="7"'`. A list matches if any of its entries does. Lyot prints how many records matched on stderr. `note!=null` finds the records that have a `note`. Any other comparison stops if a record lacks the field, unless you add `?`. If no record has it, Lyot always stops, so a renamed field never looks like zero matches. For larger, smaller, sorting or arithmetic use `jq`.
 
 `--where` applies to one command. Saved filters cannot hold it, because a reviewer or an older Lyot would not see it. Add it when you use one, as in `lyot pods --where status.phase=Failed`.
 
@@ -126,7 +126,7 @@ The wrapper inherits stdin. Stdout must be a single JSON value. Only execute tru
 
 ## Input, views and limits
 
-Input is one UTF-8 JSON value of at most 16 MiB, 1,000,000 values and 64 levels. History keeps the text of inputs up to 2 MiB. Object keys must be unique. Numbers keep their original spelling. Quote identifiers exceeding the parser's numeric limits as strings. Output text is bounded to 4 MiB. The payload is validated before any result is printed. A failing output destination can still receive partial bytes. A closed downstream pipe stops output normally.
+Input is one UTF-8 JSON value of at most 64 MiB, 2,000,000 values and 64 levels. History keeps the text of inputs up to 2 MiB. Object keys must be unique. Numbers keep their original spelling. Quote identifiers exceeding the parser's numeric limits as strings. Output text is bounded to 4 MiB. The payload is validated before any result is printed. A failing output destination can still receive partial bytes. A closed downstream pipe stops output normally.
 
 | Format | Behavior |
 | --- | --- |

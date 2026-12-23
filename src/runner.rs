@@ -190,7 +190,7 @@ pub fn capture(args: &[OsString], seconds: u64) -> Result<String, String> {
                 Ok(n) if data.len() + n <= INPUT_LIMIT => data.extend_from_slice(&buf[..n]),
                 Ok(_) => {
                     return Err(
-                        "Command exceeded 16 MiB. Check upstream state and ask for fewer records."
+                        "Command exceeded 64 MiB. Check upstream state and ask for fewer records."
                             .into(),
                     );
                 }

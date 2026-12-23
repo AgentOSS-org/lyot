@@ -104,6 +104,29 @@ class Terminal(unittest.TestCase):
         # A source with the same name stays reachable.
         self.assertEqual(self.pipe("--source", "try", data=b'{"a":1}'), '{"a":1}\n')
 
+    def test_try_names_what_a_large_field_holds(self):
+        rows = [{"id": i, "properties": {"text": "canary words " * 20, "mag": i, "tsunami": 0}}
+                for i in range(1, 9)]
+        rows[0]["properties"]["felt"] = 3
+        for row in rows[1:6]:
+            row["properties"]["felt"] = 4
+        text = self.pipe("try", data=json.dumps({"features": rows}).encode())
+        self.assertIn("\nInside properties: text, tsunami, mag, felt*.\n", text)
+        self.assertIn('as in "properties.felt?".', text)
+        self.assertIn("Biggest field left out: properties, 9", text)
+        # Leaving out nearly everything saves a lot and answers little.
+        self.assertNotIn("less to read", text)
+        self.assertNotIn("canary", text)
+        self.assertNotIn("Inside", self.screen("try", data=json.dumps(rows).encode()))
+        # Versions are data. One record in a wrapper is still a record.
+        data = {"info": {"name": "x"}, "releases": {f"1.{i}": [{"size": i}] for i in range(300)}}
+        self.assertNotIn("Inside", self.pipe("try", data=json.dumps(data).encode()))
+        food = {"status": 1, "product": {f"field{i}": "some words" for i in range(20)}}
+        text = self.pipe("try", data=json.dumps(food).encode())
+        self.assertIn("1 record at /product.", text)
+        self.assertIn("(the rest of the input)", text)
+        self.assertIn("and nothing outside /product.", text)
+
     def test_try_leaves_secret_names_alone(self):
         rows = [{"id": i, "password": "canary", "note": "some words " * 20} for i in range(3)]
         text = self.pipe("try", data=json.dumps(rows).encode())
@@ -145,7 +168,7 @@ class Terminal(unittest.TestCase):
         self.assertIn("You decide what matters.", text)
         for args, data, hint in (((), b"<html>", "--json or -o json"), ((), b" ", "No JSON on stdin"),
                                  ((), b'{"a":1}\n{"a":2}\n', "jq -s"),
-                                 ((), b" " * (16 << 20) + b"{}", "--limit 20")):
+                                 ((), b" " * (64 << 20) + b"{}", "--limit 20")):
             result = subprocess.run([BIN, "try", *args], env=self.env, input=data,
                                     capture_output=True, timeout=30)
             self.assertEqual((result.returncode, result.stdout), (2, b""))

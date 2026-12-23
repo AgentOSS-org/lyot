@@ -154,8 +154,8 @@ pub(super) struct Condition<'a> {
 }
 
 enum Wanted<'a> {
-    /// Text with this content, or any other single value spelled like this.
-    Bare(&'a str),
+    /// Text with this content, an equal number, or true, false or null.
+    Bare(&'a str, Option<Number>),
     /// Quoted, so only text matches.
     Text(String),
 }
@@ -171,9 +171,41 @@ fn condition(text: &str) -> Option<(&str, bool, Wanted<'_>)> {
     let wanted = if value.starts_with('"') {
         Wanted::Text(serde_json::from_str(value).ok()?)
     } else {
-        Wanted::Bare(value)
+        Wanted::Bare(value, Number::read(value))
     };
     (!field.is_empty()).then_some((field, equal, wanted))
+}
+
+/// An exact decimal: its sign, its digits without outer zeros, and a power of
+/// ten. 23, 23.0 and 2.3e1 are equal, and long ids are never rounded.
+#[derive(PartialEq, Eq)]
+struct Number(bool, String, i64);
+
+impl Number {
+    fn read(text: &str) -> Option<Self> {
+        let (negative, text) = match text.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        let (mantissa, power) = match text.split_once(['e', 'E']) {
+            Some((m, power)) => (m, power.parse::<i64>().ok()?),
+            None => (text, 0),
+        };
+        let (whole, part) = mantissa.split_once('.').unwrap_or((mantissa, "0"));
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        if !digits(whole) || !digits(part) {
+            return None;
+        }
+        let all = format!("{whole}{part}");
+        let kept = all.trim_end_matches('0');
+        let zeros = i64::try_from(all.len() - kept.len()).ok()?;
+        let kept = kept.trim_start_matches('0');
+        if kept.is_empty() {
+            return Some(Self(false, String::new(), 0));
+        }
+        let power = power.checked_sub(i64::try_from(part.len()).ok()?)?;
+        Some(Self(negative, kept.into(), power.checked_add(zeros)?))
+    }
 }
 
 pub(super) fn readable(text: &str) -> bool {
@@ -184,10 +216,15 @@ impl<'a> Condition<'a> {
     pub fn all(p: &'a Profile, records: &[Node<'_>]) -> Vec<Self> {
         let parts = p.wheres.iter().filter_map(|text| condition(text));
         parts
-            .map(|(field, equal, value)| Self {
-                column: Column::new(field, records),
-                equal,
-                value,
+            .map(|(field, equal, value)| {
+                let mut column = Column::new(field, records);
+                // Asking about null is asking which records have the field.
+                column.optional |= matches!(value, Wanted::Bare("null", _));
+                Self {
+                    column,
+                    equal,
+                    value,
+                }
             })
             .collect()
     }
@@ -199,7 +236,12 @@ impl<'a> Condition<'a> {
 
     /// A list passes if any of its entries does.
     fn is(&self, value: &Value<'_>) -> Option<bool> {
-        let bare = |text: &str| matches!(self.value, Wanted::Bare(v) if v == text);
+        let bare = |text: &str| match &self.value {
+            Wanted::Bare(v, number) => {
+                *v == text || number.is_some() && *number == Number::read(text)
+            }
+            Wanted::Text(_) => false,
+        };
         let any = |found: Option<Vec<bool>>| found.map(|f| f.contains(&true));
         match value {
             Value::Null => Some(bare("null")),
@@ -209,7 +251,7 @@ impl<'a> Condition<'a> {
             }
             Value::Node(Node::Literal(raw)) => Some(bare(raw.get())),
             Value::Node(Node::Text(text)) => Some(match &self.value {
-                Wanted::Bare(v) => v == text,
+                Wanted::Bare(v, _) => v == text,
                 Wanted::Text(v) => v == text,
             }),
             Value::Node(Node::Object(_)) => None,

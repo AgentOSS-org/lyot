@@ -10,11 +10,11 @@ some-command > report.json && lyot try < report.json
 lyot --stateless --rows /failures --keep job,error --format table < report.json
 ```
 
-`lyot try` prints field names with their cost and a filter to start from, never values. `--stateless` saves nothing and works in a sandbox.
+`lyot try` prints field names with their cost and a filter to start from, never values. `--stateless` saves nothing and works in a sandbox. Input can be 64 MiB.
 
 - `--rows` is the JSON Pointer to the list. Leave it out when the whole input is the list.
 - `--keep` also reads nested values, as in `user.login`. Write `'note?'` if some records lack a field. It shows null there.
-- `--where job!=search` or `job=search` keeps only matching records. Repeat it to add conditions.
+- `--where job!=search` or `job=search` keeps only matching records. `note!=null` keeps those that have one.
 - `--retain status,metadata` adds top-level fields you must not miss, such as errors, warnings and paging.
 - Use `jq` to compute, sort or compare sizes, or for one quick question about JSON you know. Ask the source for fewer fields if it can, as in `gh pr list --json number,title`.
 

@@ -265,14 +265,19 @@ fn options(p: &Profile) -> String {
     }
 }
 
-/// One line for a person or an agent. --json has the complete record.
+/// What changed, for a person or an agent. --json has the complete record.
 pub fn saved(n: &Named) -> String {
-    format!(
+    let mut text = format!(
         "Saved {} as version {}: {}",
         n.source,
         n.version,
         options(&n.profile)
-    )
+    );
+    // Undoing the first edit leaves a name that prints everything.
+    if n.profile == Profile::default() {
+        text.push_str(". Nothing is left out until you keep fields again.");
+    }
+    text
 }
 
 pub fn versions(list: &[Named]) -> String {

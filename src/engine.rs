@@ -24,8 +24,8 @@ use std::{collections::HashSet, fmt::Write, io};
 use tiktoken_rs::{CoreBPE, cl100k_base_singleton, o200k_base_singleton};
 
 /// The caller should enforce this limit before buffering a stream.
-pub const INPUT_LIMIT: usize = 16 * 1024 * 1024;
-pub const TOO_LARGE: &str = "Input exceeds 16 MiB. Ask for fewer records.";
+pub const INPUT_LIMIT: usize = 64 * 1024 * 1024;
+pub const TOO_LARGE: &str = "Input exceeds 64 MiB. Ask for fewer records.";
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const OVERSIZE: &str =
     "Rendered view exceeds 4 MiB. Choose fewer fields with --keep, or a smaller input page.";

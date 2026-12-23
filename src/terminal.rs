@@ -204,7 +204,9 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
         rows.push((format!("{}{}", f.name, mark(f)), count(f.tokens)?));
         listed += count(f.tokens)?;
         // Part of the line above, so these never count towards the total.
-        for inner in f.inside.iter().take(if wrap { 1 } else { f.inside.len() }) {
+        let large = |i: &&engine::Field| i.tokens * 20 >= c.input_tokens;
+        let large = f.inside.iter().filter(large);
+        for inner in large.take(if wrap { 1 } else { 3 }) {
             rows.push((
                 format!("  {}{}", inner.name, mark(inner)),
                 count(inner.tokens)?,
@@ -222,6 +224,8 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
             "(entry names and the rest)"
         } else if c.rows.is_empty() {
             "(brackets and spacing)"
+        } else if c.records == 1 {
+            "(the rest of the input)"
         } else {
             "(outside this list)"
         };
@@ -271,6 +275,27 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
             .map(|f| &f.name));
         let _ = writeln!(text, "{}", wrapped(&list(most), wrap));
     }
+    // An agent types these names, so show what a large field holds. A person
+    // gets one screen, and the names appear once they keep a nested field.
+    for f in c.fields.iter().filter(|_| !wrap) {
+        let most = f.tokens * 2 >= c.input_tokens;
+        // A few of many means that the names are data, such as versions.
+        if f.inside.is_empty() || f.inside_unlisted > 0 && (!most || f.inside.len() <= 3) {
+            continue;
+        }
+        let names = f.inside.iter().map(|i| {
+            let name = i.name.strip_prefix(&f.name).unwrap_or(&i.name);
+            format!("{}{}", name.trim_start_matches('.'), mark(i))
+        });
+        let more = match f.inside_unlisted {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let names = names.collect::<Vec<_>>().join(", ");
+        let _ = writeln!(text, "Inside {}: {names}{more}.", f.name);
+        let missing = f.inside.iter().find(|i| i.records < c.records);
+        partial = partial.or(missing.map(|i| &i.name));
+    }
     if let Some(name) = partial {
         let note =
             format!("* Missing from some records. Add ? to keep one anyway, as in \"{name}?\".");
@@ -299,6 +324,15 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
     } else {
         format!("{} less to read.", crate::usage::reduction(input, output))
     };
+    let left = c.fields.iter().find(|f| {
+        let kept = |k: &String| engine::bare(k) == f.name;
+        !s.keep.iter().any(kept)
+    });
+    // Leaving out nearly everything is easy, and no reason to boast.
+    let less = match left {
+        Some(f) if !s.keep.is_empty() && f.tokens * 10 >= c.input_tokens * 9 => String::new(),
+        _ => format!("{} ", strong(&less, style)),
+    };
     let mut command = s.command.clone();
     if wrap && command.chars().count() > COLUMNS - 2 {
         command = command.replacen(" --keep", " \\\n    --keep", 1);
@@ -312,9 +346,8 @@ A tighter layout still helps, and it keeps every field. Swap \"lyot try\" for:
 
 {}
 
-{} Nothing was saved or sent.",
+{less}Nothing was saved or sent.",
             bars(input, output),
-            strong(&less, style),
         );
     } else {
         let _ = write!(
@@ -324,26 +357,22 @@ A tighter layout still helps, and it keeps every field. Swap \"lyot try\" for:
 
 {}
 
-{} Keeps {} of {}{}.
+{less}Keeps {} of {}{}.
 {}
 Picked by size and common name. Nothing was saved or sent.",
             bars(input, output),
-            strong(&less, style),
             s.keep.len(),
             plural(count(c.field_count)?, "field"),
-            if c.rows.is_empty() {
-                ""
-            } else {
-                ", and nothing outside the list"
+            match c.records {
+                _ if c.rows.is_empty() => String::new(),
+                1 => format!(", and nothing outside {}", c.rows),
+                _ => ", and nothing outside the list".into(),
             },
-            fold(&match c
-                .fields
-                .iter()
-                .find(|f| !s.keep.iter().any(|k| engine::bare(k) == f.name))
-            {
+            fold(&match left {
                 Some(f) => format!(
-                    "Biggest field left out: {}. You decide what matters.",
-                    f.name
+                    "Biggest field left out: {}, {} of the input. You decide what matters.",
+                    f.name,
+                    crate::usage::share(count(f.tokens)?, input)
                 ),
                 None => "You decide what matters.".into(),
             }),

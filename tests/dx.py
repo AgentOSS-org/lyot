@@ -155,7 +155,7 @@ class FirstRun(unittest.TestCase):
         err = self.cli("ci", "--where", "reslt=bad", data=data, status=2)
         self.assertIn('Did you mean "result"?', err)
         self.assertIn("cannot hold --where", self.cli("profile", "update", "ci", "--where", "id=1", status=2))
-        self.cli("undo", "ci")
+        self.assertIn("default view, every field. Nothing is left out", self.cli("undo", "ci"))
         self.assertEqual(self.cli("profile", "versions", "ci"),
                          "2  default view, every field\n1  --rows /runs --keep id (ana: Scan)\n")
         self.assertEqual(json.loads(self.cli("--json", "reset", "ci"))["version"], 3)

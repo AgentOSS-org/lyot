@@ -438,7 +438,7 @@ fn a_guarded_view_notices_signals_beside_a_nested_field() {
 #[test]
 fn conditions_pick_records_and_never_guess() {
     let input = r#"[{"id":1,"state":"open","n":7,"tags":[{"k":"a"},{"k":"b"}]},
-        {"id":2,"state":"null","n":70,"tags":[]},{"id":3,"state":null,"n":7,"tags":[{"k":"a"}]}]"#;
+        {"id":2,"state":"null","n":70,"tags":[],"extra":"x"},{"id":3,"state":null,"n":7,"tags":[{"k":"a"}]}]"#;
     let ids = |wheres: &[&str], keep: &str| {
         let p = Profile {
             wheres: wheres.iter().map(ToString::to_string).collect(),
@@ -461,7 +461,13 @@ fn conditions_pick_records_and_never_guess() {
         (&["tags.k=b"], "1"),
         (&["tags.k!=a"], "2"),
         (&["n=7", "state!=open"], "3"),
-        (&["gone?=null"], "1,2,3"),
+        (&["n=7.0"], "1,3"),
+        (&["n!=0.7e1"], "2"),
+        // Only some records have it. Asking about null needs no ?.
+        (&["extra!=null"], "2"),
+        (&["extra=null"], "1,3"),
+        (&["extra?=x"], "2"),
+        (&["extra?!=x"], "1,3"),
         (&["state=opne"], ""),
     ] {
         let view = ids(wheres, "id").unwrap();
@@ -475,12 +481,49 @@ fn conditions_pick_records_and_never_guess() {
     for (wheres, keep) in [
         (&["sate=open"][..], "id"),
         (&["state=opne"], "gone"),
+        (&["sate?!=open"], "id"),
+        (&["gone=null"], "id"),
+        (&["extra=x"], "id"),
+        // Nothing but nulls says nothing.
+        (&["state=open"], "gone?"),
         (&["tags=a"], "id"),
         (&["n>7"], "id"),
         (&["=7"], "id"),
         (&[r#"state="open"#], "id"),
     ] {
         assert!(ids(wheres, keep).is_err(), "{wheres:?}");
+    }
+    // Numbers match by value, and long ones are never rounded.
+    let equal = |raw: &str, wanted: &str| {
+        let p = Profile {
+            wheres: vec![format!("n={wanted}")],
+            format: "compact".into(),
+            ..Profile::default()
+        };
+        render(&format!(r#"[{{"n":{raw}}}]"#), &p).unwrap().text != "[]"
+    };
+    for (raw, wanted) in [
+        ("23.0", "23"),
+        ("100", "1e2"),
+        ("1E+2", "100.0"),
+        ("-0.50", "-5e-1"),
+        ("0", "-0.0"),
+        ("0e9", "0"),
+        ("12345678901234567890", "12345678901234567890.0"),
+        ("1e99999999999999999999", "1e99999999999999999999"),
+    ] {
+        assert!(equal(raw, wanted), "{raw} {wanted}");
+        assert!(equal(wanted, raw), "{wanted} {raw}");
+    }
+    for (raw, wanted) in [
+        ("12345678901234567890", "12345678901234567891"),
+        ("0.1", "0.10000000000000001"),
+        ("-1", "1"),
+        ("10", "1"),
+        ("23", "23."),
+        (r#""23.0""#, "23"),
+    ] {
+        assert!(!equal(raw, wanted), "{raw} {wanted}");
     }
     let one = Profile {
         wheres: vec!["id=1".into()],

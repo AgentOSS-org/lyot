@@ -15,8 +15,10 @@ use tiktoken_rs::{CoreBPE, o200k_base_singleton};
 /// Too little to be worth a filter.
 const SMALL: usize = 50;
 const LISTED: usize = 200;
-/// Nested fields shown for one large field.
-const INSIDE: usize = 3;
+/// Nested fields listed for one large field, and for one that holds most of
+/// the input.
+const INSIDE: usize = 12;
+const DEEP: usize = 60;
 /// Names that usually say what a record is or how it went, most useful first.
 const COMMON: [&str; 26] = [
     "id",
@@ -58,6 +60,14 @@ pub struct Field {
     /// name is a path that --keep accepts.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub inside: Vec<Self>,
+    /// How many more there are.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub inside_unlisted: usize,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // Serde passes a reference.
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A command and the size of exactly what it prints.
@@ -124,7 +134,7 @@ pub fn costs(input: &str) -> Result<Costs, String> {
     };
     let lost = "Unable to measure the fields of this input.";
     let spans = spans(input, &path, keyed.is_some()).map_err(|_| lost)?;
-    let seen = measure(input, &spans, tokenizer, &ids).ok_or(lost)?;
+    let seen = measure(input, &spans, tokenizer, &ids, &data(&doc, &path)).ok_or(lost)?;
     out.rows = pointer(&path);
     out.records = records;
     out.field_count = seen.len();
@@ -231,14 +241,22 @@ fn subject(doc: &Node<'_>) -> Result<Subject, String> {
                     keyed: Some(spare_name(entries)),
                 });
             }
-            // Step through wrappers such as {"data": {...}}.
+            // Step through wrappers such as {"data": {...}}, also if they carry
+            // a little more, such as {"status": 1, "product": {...}}.
             let (mut path, mut node) = (Vec::new(), doc);
-            while let Node::Object(fields) = node
-                && fields.len() == 1
-                && let Some((key, inner @ Node::Object(next))) = fields.first_key_value()
-                && !next.is_empty()
-                && printable(key)
-            {
+            while let Node::Object(fields) = node {
+                let mut next = None;
+                for (key, inner) in fields {
+                    if let Node::Object(names) = inner
+                        && !names.is_empty()
+                        && printable(key)
+                        && (fields.len() == 1
+                            || !by_name(names) && size(inner)? * 10 >= size(node)? * 9)
+                    {
+                        next = Some((key, inner));
+                    }
+                }
+                let Some((key, inner)) = next else { break };
                 path.push(key.clone());
                 node = inner;
             }
@@ -270,6 +288,34 @@ fn keyed<'a>(
         node = value;
     }
     Ok(None)
+}
+
+/// Whether the names inside look like data, such as versions or languages.
+fn by_name(entries: &Fields<'_>) -> bool {
+    let lists = |n: &Node<'_>| matches!(n, Node::Array(_));
+    alike(entries) || entries.len() >= 5 && entries.values().all(lists)
+}
+
+/// Fields of the records whose own names are data, so listing them says little.
+fn data<'a>(doc: &'a Node<'a>, path: &[String]) -> HashSet<&'a str> {
+    let records: Vec<_> = match doc.at(&pointer(path)) {
+        Some(Node::Array(items)) => items.iter().collect(),
+        // Entries keyed by name are records too, with the same fields.
+        Some(node @ Node::Object(fields)) => std::iter::once(node).chain(fields.values()).collect(),
+        _ => Vec::new(),
+    };
+    let mut out = HashSet::new();
+    for record in records {
+        let Node::Object(fields) = record else {
+            continue;
+        };
+        for (name, value) in fields {
+            if matches!(value, Node::Object(inner) if by_name(inner)) {
+                out.insert(name.as_str());
+            }
+        }
+    }
+    out
 }
 
 /// Tell a map of records from an object with a few sections of its own.
@@ -493,6 +539,7 @@ fn measure<'a>(
     records: &[Vec<Span>],
     tokenizer: &CoreBPE,
     ids: &[u32],
+    data: &HashSet<&str>,
 ) -> Option<Vec<Seen<'a>>> {
     let mut starts = Vec::with_capacity(ids.len());
     let mut offset = 0;
@@ -524,7 +571,19 @@ fn measure<'a>(
     let total = ids.len();
     for entry in &mut seen {
         if entry.field.tokens * 10 >= total {
-            entry.field.inside = inside(records, &entry.field.name, total, &cost);
+            let mut found = inside(records, &entry.field.name, &cost);
+            let count = found.len();
+            let most = if data.contains(entry.field.name.as_str()) {
+                found.retain(|f| f.tokens * 20 >= total);
+                3
+            } else if entry.field.tokens * 2 >= total {
+                DEEP
+            } else {
+                INSIDE
+            };
+            found.truncate(most);
+            entry.field.inside_unlisted = count - found.len();
+            entry.field.inside = found;
         }
     }
     Some(seen)
@@ -532,12 +591,7 @@ fn measure<'a>(
 
 /// The largest fields inside one field. Leave out names that few records
 /// share, because those are more like data.
-fn inside(
-    records: &[Vec<Span>],
-    parent: &str,
-    total: usize,
-    cost: &impl Fn(&Span) -> usize,
-) -> Vec<Field> {
+fn inside(records: &[Vec<Span>], parent: &str, cost: &impl Fn(&Span) -> usize) -> Vec<Field> {
     #[derive(Default)]
     struct Uses {
         tokens: usize,
@@ -566,7 +620,7 @@ fn inside(
     }
     let mut out: Vec<_> = names
         .into_iter()
-        .filter(|(name, u)| u.tokens * 20 >= total && u.some * 2 > full && printable(name))
+        .filter(|(name, u)| u.some * 2 > full && printable(name))
         .map(|(name, u)| Field {
             tokens: u.tokens,
             records: u.all + empty,
@@ -574,7 +628,6 @@ fn inside(
         })
         .collect();
     out.sort_by_key(|f| std::cmp::Reverse(f.tokens));
-    out.truncate(INSIDE);
     out
 }
 
@@ -585,6 +638,7 @@ impl Field {
             tokens: 0,
             records: 0,
             inside: Vec::new(),
+            inside_unlisted: 0,
         }
     }
 }
@@ -620,11 +674,18 @@ fn pick(
             // What differs tells records apart, so it goes first.
             records > 1 && s.constant,
             common,
-            s.field.tokens,
+            // One record has no rows to tell apart, and its smallest fields
+            // are often a count or an empty list.
+            if records > 1 {
+                s.field.tokens
+            } else {
+                usize::MAX - s.field.tokens
+            },
             *i,
         )
     });
-    let mut room = (input_tokens / 4).max(SMALL);
+    let most = if records > 1 { usize::MAX } else { 5000 };
+    let mut room = (input_tokens / 4).clamp(SMALL, most);
     let mut chosen = Vec::new();
     for (i, s) in &usable {
         // A value every record repeats, under an unusual name, says little.
@@ -770,6 +831,42 @@ mod tests {
         };
         let view = crate::engine::render(REPORT, &profile).unwrap();
         assert_eq!(view.output_tokens, s.output_tokens);
+    }
+
+    #[test]
+    fn a_large_object_shows_the_names_inside_it() {
+        let names = |n: usize| {
+            let field = |i| format!(r#""f{i}":"some words {i}""#);
+            (0..n).map(field).collect::<Vec<_>>().join(",")
+        };
+        // GeoJSON keeps what matters one level down.
+        let row = |i| {
+            format!(
+                r#"{{"id":{i},"properties":{{{},"tsunami":{i}}}}}"#,
+                names(9)
+            )
+        };
+        let c = costs(&format!("[{},{}]", row(1), row(2))).unwrap();
+        let inside = &c.fields[0].inside;
+        assert_eq!((inside.len(), c.fields[0].inside_unlisted), (10, 0));
+        assert!(inside.iter().any(|f| f.name == "properties.tsunami"));
+        // One record in a wrapper that also carries a status.
+        let c = costs(&format!(r#"{{"status":1,"product":{{{}}}}}"#, names(80))).unwrap();
+        assert_eq!((c.rows.as_str(), c.field_count), ("/product", 80));
+        assert_eq!(total(&c), c.input_tokens);
+        // Versions and languages are data, not field names.
+        let list = |i| format!(r#""1.{i}":[{{"file":"some words {i}"}}]"#);
+        let lists: Vec<_> = (0..90).map(list).collect();
+        let c = costs(&format!(
+            r#"{{"info":1,"releases":{{{}}}}}"#,
+            lists.join(",")
+        ))
+        .unwrap();
+        assert_eq!((c.rows.as_str(), c.field_count), ("", 2));
+        assert_eq!(
+            (c.fields[0].inside.len(), c.fields[0].inside_unlisted),
+            (0, 90)
+        );
     }
 
     #[test]
