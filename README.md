@@ -91,19 +91,7 @@ Swap "lyot try" for this, then change --keep to the fields you need:
 
 That is a real response from 23 December 2026, so your numbers will differ. `lyot try` prints field names but never values, and saves nothing. When an agent runs it, it lists every field.
 
-## Notice when a field goes missing
-
-Say an update renames `error` to `message` in the build report. A `jq` filter keeps running and prints nulls. Lyot stops with exit code 2 and names the fields that exist.
-
-```console
-$ jq -c '[.failures[]|{job,error}]' < report.json
-[{"job":"checkout","error":null},{"job":"search","error":null},{"job":"deploy","error":null}]
-
-$ lyot --rows /failures --keep job,error < report.json
-E_INVALID  Missing field at row 1, column 2 of the kept fields.
-No field is called "error".
-Fields: artifacts, attempt, branch, job, message, run, status, steps, trigger, worker
-```
+Then adjust the filter:
 
 | To | Write |
 | --- | --- |
@@ -111,7 +99,27 @@ Fields: artifacts, attempt, branch, job, message, run, status, steps, trigger, w
 | Allow a field that some records lack | `--keep 'id,note?'` |
 | Keep only some records | `--where 'state!=success'` |
 
-If you already know the JSON, a line of `jq` is often shorter. Use Lyot when you don't know it yet, or when a missing field must not pass unnoticed.
+## Why not just use `jq`?
+
+**`jq` answers one question. Lyot remembers what your agents need to read, shares it with the team, and stops when the data changes.**
+
+Say an update renames `status` to `state`. `jq` finds no failed jobs and reports success. Lyot stops with exit code 2 and points to the new name.
+
+```console
+$ echo '[{"job":"deploy","state":"failed"}]' | jq -c 'map(select(.status=="failed"))'
+[]
+
+$ echo '[{"job":"deploy","state":"failed"}]' | lyot --keep job --where status=failed
+E_INVALID  Missing field at row 1, condition 1.
+No field is called "status". Did you mean "state"?
+Fields: job, state
+```
+
+- **Remembers:** [save a filter](https://lyot.dev/docs#profiles) once, then use it by name. An agent can adjust it for the next task or undo a change.
+- **Shares:** an agent [proposes a filter](docs/team.md), a teammate approves it, and everyone else syncs it.
+- **Stops:** every run checks that the fields you asked for still exist. New fields don't get in the way.
+
+`jq` is still the better choice for calculations, or for one quick question about JSON you already know.
 
 ## Find the three failures
 
@@ -137,9 +145,8 @@ Need the logs? Change the selection to `--keep job,error,run` to see the run IDs
 
 ## Use Lyot with your tools
 
-- [Save a filter](https://lyot.dev/docs#profiles) as a profile, adjust it for the next task and undo changes.
 - [Connect an agent](docs/agent.md) to filter tool responses automatically with the OpenCode hook.
-- [Review filters with a team](docs/team.md) and [compare token usage](https://lyot.dev/dashboard-tour).
+- [Compare token usage](https://lyot.dev/dashboard-tour) across a team.
 
 Remove secrets before filtering. The OpenCode hook can pass through the original response. See [security](SECURITY.md) and [local storage](docs/storage.md).
 
