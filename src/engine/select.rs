@@ -66,6 +66,11 @@ impl<'a> Column<'a> {
         self.exact || records.iter().any(|r| partly(r, self.path)) || records.iter().all(unproven)
     }
 
+    /// Whether this record has it, if only in some entries of a list.
+    pub fn reaches(&self, record: &Node<'_>) -> bool {
+        partly(record, self.path)
+    }
+
     /// Where this column starts in one record, and the rest of its path.
     pub fn enter(&self, fields: &BTreeMap<String, Node<'_>>) -> Option<(&'a str, Option<&'a str>)> {
         if self.exact {
@@ -146,6 +151,16 @@ fn partly(node: &Node<'_>, path: &str) -> bool {
     }
 }
 
+/// Whether there is a value. For a path that crosses a list, one entry with a
+/// value is enough.
+fn present(value: &Value<'_>) -> bool {
+    match value {
+        Value::Null => false,
+        Value::List(items) => items.iter().any(present),
+        Value::Node(node) => !node.is_null(),
+    }
+}
+
 /// One test that a record must pass, such as conclusion!=success.
 pub(super) struct Condition<'a> {
     pub column: Column<'a>,
@@ -154,7 +169,9 @@ pub(super) struct Condition<'a> {
 }
 
 enum Wanted<'a> {
-    /// Text with this content, an equal number, or true, false or null.
+    /// The unquoted word null, which asks whether there is a value at all.
+    Null,
+    /// Text with this content, an equal number, or true or false.
     Bare(&'a str, Option<Number>),
     /// Quoted, so only text matches.
     Text(String),
@@ -170,6 +187,8 @@ fn condition(text: &str) -> Option<(&str, bool, Wanted<'_>)> {
     };
     let wanted = if value.starts_with('"') {
         Wanted::Text(serde_json::from_str(value).ok()?)
+    } else if value == "null" {
+        Wanted::Null
     } else {
         Wanted::Bare(value, Number::read(value))
     };
@@ -192,8 +211,12 @@ impl Number {
             None => (text, 0),
         };
         let (whole, part) = mantissa.split_once('.').unwrap_or((mantissa, "0"));
-        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        if !digits(whole) || !digits(part) {
+        let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+        // People write .5, but 007 is a code and not the number 7.
+        if !digits(whole) || !digits(part) || part.is_empty() {
+            return None;
+        }
+        if whole.len() > 1 && whole.starts_with('0') || whole == part && whole.is_empty() {
             return None;
         }
         let all = format!("{whole}{part}");
@@ -219,7 +242,7 @@ impl<'a> Condition<'a> {
             .map(|(field, equal, value)| {
                 let mut column = Column::new(field, records);
                 // Asking about null is asking which records have the field.
-                column.optional |= matches!(value, Wanted::Bare("null", _));
+                column.optional |= matches!(value, Wanted::Null);
                 Self {
                     column,
                     equal,
@@ -231,6 +254,9 @@ impl<'a> Condition<'a> {
 
     /// Whether this value passes. Nothing means that it cannot be compared.
     pub fn accepts(&self, value: &Value<'_>) -> Option<bool> {
+        if matches!(self.value, Wanted::Null) {
+            return Some(present(value) != self.equal);
+        }
         self.is(value).map(|found| found == self.equal)
     }
 
@@ -240,11 +266,11 @@ impl<'a> Condition<'a> {
             Wanted::Bare(v, number) => {
                 *v == text || number.is_some() && *number == Number::read(text)
             }
-            Wanted::Text(_) => false,
+            Wanted::Text(_) | Wanted::Null => false,
         };
         let any = |found: Option<Vec<bool>>| found.map(|f| f.contains(&true));
         match value {
-            Value::Null => Some(bare("null")),
+            Value::Null => Some(false),
             Value::List(items) => any(items.iter().map(|v| self.is(v)).collect()),
             Value::Node(Node::Array(items)) => {
                 any(items.iter().map(|n| self.is(&Value::Node(n))).collect())
@@ -253,6 +279,7 @@ impl<'a> Condition<'a> {
             Value::Node(Node::Text(text)) => Some(match &self.value {
                 Wanted::Bare(v, _) => v == text,
                 Wanted::Text(v) => v == text,
+                Wanted::Null => false,
             }),
             Value::Node(Node::Object(_)) => None,
         }

@@ -139,7 +139,7 @@ fn enforce_bounds_and_reject_duplicates_and_truncation() {
     for input in [
         "{} {}".into(),
         nested(65),
-        format!("[{}1]", "1,".repeat(999_999)),
+        format!("[{}1]", "1,".repeat(1_999_999)),
         " ".repeat(INPUT_LIMIT + 1),
         r#"{"x":1,"\u0078":2}"#.into(),
         r#"{"x":[0,1"#.into(),
@@ -437,8 +437,8 @@ fn a_guarded_view_notices_signals_beside_a_nested_field() {
 
 #[test]
 fn conditions_pick_records_and_never_guess() {
-    let input = r#"[{"id":1,"state":"open","n":7,"tags":[{"k":"a"},{"k":"b"}]},
-        {"id":2,"state":"null","n":70,"tags":[],"extra":"x"},{"id":3,"state":null,"n":7,"tags":[{"k":"a"}]}]"#;
+    let input = r#"[{"id":1,"state":"open","n":7,"tags":[{"k":"a","only":0},{"k":"b"}]},
+        {"id":2,"state":"null","n":70,"tags":[],"extra":"x"},{"id":3,"state":null,"n":7,"tags":[{"k":"a"}],"meta":{}}]"#;
     let ids = |wheres: &[&str], keep: &str| {
         let p = Profile {
             wheres: wheres.iter().map(ToString::to_string).collect(),
@@ -452,9 +452,17 @@ fn conditions_pick_records_and_never_guess() {
         (&["state=open"][..], "1"),
         (&["state==open"], "1"),
         (&["state!=open"], "2,3"),
-        // Quotes ask for text. Without them, null means either spelling.
+        // Quotes ask for text. Without them, null means no value.
         (&[r#"state="null""#], "2"),
-        (&["state=null"], "2,3"),
+        (&["state=null"], "3"),
+        (&["state!=null"], "1,2"),
+        // Any entry with a value counts, and so does an object or a list.
+        (&["tags.k!=null"], "1,3"),
+        (&["tags.k=null"], "2"),
+        (&["tags!=null"], "1,2,3"),
+        (&["tags.only!=null"], "1"),
+        (&["tags.only=null"], "2,3"),
+        (&["meta!=null"], "3"),
         (&["n=7"], "1,3"),
         (&[r#"n="7""#], ""),
         // A list matches if one of its entries does.
@@ -520,11 +528,14 @@ fn conditions_pick_records_and_never_guess() {
         ("0.1", "0.10000000000000001"),
         ("-1", "1"),
         ("10", "1"),
+        ("1234", "01234"),
+        ("0", "."),
         ("23", "23."),
         (r#""23.0""#, "23"),
     ] {
         assert!(!equal(raw, wanted), "{raw} {wanted}");
     }
+    assert!(equal("0.50", ".5") && equal("-0.5", "-.5"));
     let one = Profile {
         wheres: vec!["id=1".into()],
         ..Profile::default()

@@ -279,21 +279,22 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
     // gets one screen, and the names appear once they keep a nested field.
     for f in c.fields.iter().filter(|_| !wrap) {
         let most = f.tokens * 2 >= c.input_tokens;
-        // A few of many means that the names are data, such as versions.
-        if f.inside.is_empty() || f.inside_unlisted > 0 && (!most || f.inside.len() <= 3) {
+        let long = f.inside.len() + f.inside_unlisted > NAMES / 2;
+        if f.inside.is_empty() || f.keyed {
             continue;
         }
-        let names = f.inside.iter().map(|i| {
+        let shown = f.inside.len().min(if long && !most { 8 } else { NAMES });
+        let names = f.inside.iter().take(shown).map(|i| {
             let name = i.name.strip_prefix(&f.name).unwrap_or(&i.name);
             format!("{}{}", name.trim_start_matches('.'), mark(i))
         });
-        let more = match f.inside_unlisted {
+        let more = match (f.inside.len() + f.inside_unlisted).saturating_sub(shown) {
             0 => String::new(),
             more => format!(" and {more} more"),
         };
         let names = names.collect::<Vec<_>>().join(", ");
         let _ = writeln!(text, "Inside {}: {names}{more}.", f.name);
-        let missing = f.inside.iter().find(|i| i.records < c.records);
+        let missing = f.inside.iter().take(shown).find(|i| i.records < c.records);
         partial = partial.or(missing.map(|i| &i.name));
     }
     if let Some(name) = partial {
@@ -545,7 +546,7 @@ mod tests {
         let text = costs(&engine::costs(&input).unwrap(), true, false).unwrap();
         fits(&text);
         assert!(text.lines().count() <= 24, "{text}");
-        assert!(text.contains("Biggest field left out: big. You decide"));
+        assert!(text.contains("Biggest field left out: big, "));
         assert!(!text.contains("canary"));
         assert!(text.starts_with("2 records at /items."));
         for part in [

@@ -7,7 +7,10 @@ use super::{
     profile::unsafe_char,
     select::{Column, Condition, Selection, bare, split},
 };
-use std::fmt::Write;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+};
 
 const NAMES: usize = 40;
 const ROWS: usize = 5;
@@ -22,7 +25,7 @@ pub fn guide(input: &str, p: &Profile) -> Option<String> {
     };
     let absent = |key: &&String| bare(key) == key.as_str() && doc.field(key).is_none();
     if let Some(key) = p.retain.iter().find(absent) {
-        return Some(unknown(key, &doc, "retain"));
+        return Some(unknown(key, std::slice::from_ref(&doc), "retain"));
     }
     let records = match target {
         Node::Array(items) => items.as_slice(),
@@ -35,19 +38,22 @@ pub fn guide(input: &str, p: &Profile) -> Option<String> {
     let tested = conditions.iter().map(|c| &c.column);
     let every = selection.columns.iter().all(|c| gone(&c));
     let kept = selection.columns.first().filter(|_| every);
-    if let Some(record) = records.first()
+    if !records.is_empty()
         && let Some(column) = tested.clone().find(gone).or(kept)
     {
-        return Some(first(&doc, p, unknown(column.path, record, "keep")));
+        return Some(first(&doc, p, unknown(column.path, records, "keep")));
     }
     for column in tested.chain(&selection.columns) {
-        let has = |r: &&Node<'_>| column.get(r).is_some();
-        if let Some(record) = records.iter().find(|r| !has(r)) {
-            let found = records.iter().filter(has).count();
+        if records.iter().any(|r| column.get(r).is_none()) {
+            let found = records.iter().filter(|r| column.reaches(r)).count();
             let mark = format!("{}?", column.path);
             let fix = format!("Use {} to show null where it is missing.", quote(&mark));
             return Some(match found {
-                0 => first(&doc, p, unknown(column.path, record, "keep")),
+                0 => first(&doc, p, unknown(column.path, records, "keep")),
+                n if n == records.len() => format!(
+                    "{} is missing from some entries of a list. {fix}",
+                    quote(column.path)
+                ),
                 _ => partial(column.path, found, records.len(), &fix),
             });
         }
@@ -60,14 +66,14 @@ pub fn guide(input: &str, p: &Profile) -> Option<String> {
     let removed = removed.filter(|(k, _)| !p.remove.iter().any(|r| r != k && bare(r) == *k));
     for (key, exclude) in removed.chain(rules) {
         let has = |r: &&Node<'_>| r.field(key).is_some();
-        if let Some(record) = records.iter().find(|r| !has(r)) {
+        if records.iter().any(|r| !has(&r)) {
             let found = records.iter().filter(has).count();
             let fix = match exclude {
                 true => format!("Use {} to allow that.", quote(&format!("{key}?"))),
                 false => "Every record needs it.".into(),
             };
             return Some(match found {
-                0 => first(&doc, p, unknown(key, record, "exclude")),
+                0 => first(&doc, p, unknown(key, records, "exclude")),
                 _ => partial(key, found, records.len(), &fix),
             });
         }
@@ -78,14 +84,14 @@ pub fn guide(input: &str, p: &Profile) -> Option<String> {
 /// Name optional fields that nothing in this input has. A typo looks the same.
 pub(super) fn unseen(doc: &Node<'_>, p: &Profile) -> Vec<String> {
     let mut out = Vec::new();
-    let mut note = |place: &str, key: &str, like: &Node<'_>| {
+    let mut note = |place: &str, key: &str, like: &[Node<'_>]| {
         let mut text = format!("No {place} has {}, so it shows null.", quote(key));
         text.push_str(&did_you_mean(&similar(key, like)));
         out.push(text);
     };
     for key in p.retain.iter().filter(|k| bare(k) != k.as_str()) {
         if doc.field(key).is_none() && doc.field(bare(key)).is_none() {
-            note("top-level field", bare(key), doc);
+            note("top-level field", bare(key), std::slice::from_ref(doc));
         }
     }
     let records = match doc.at(&p.rows) {
@@ -93,12 +99,12 @@ pub(super) fn unseen(doc: &Node<'_>, p: &Profile) -> Vec<String> {
         Some(node) => std::slice::from_ref(node),
         None => &[],
     };
-    let Some(record) = records.first() else {
+    if records.is_empty() {
         return out;
-    };
+    }
     for column in Selection::new(p, records).columns {
         if column.optional && !column.seen(records) {
-            note("record here", column.path, record);
+            note("record here", column.path, records);
         }
     }
     out
@@ -117,31 +123,32 @@ fn first(doc: &Node<'_>, p: &Profile, mut text: String) -> String {
 }
 
 /// Say what is missing, where the path stopped and which names are there.
-fn unknown(key: &str, record: &Node<'_>, option: &str) -> String {
-    let (parent, step, node) = deepest(record, key);
+fn unknown(key: &str, records: &[Node<'_>], option: &str) -> String {
+    let (parent, step, found) = deepest(records, key);
     if option != "keep" && !parent.is_empty() {
         return format!(
             "--{option} takes whole fields, such as {}. Use --keep to pick nested ones.",
             quote(key.split('.').next().unwrap_or(key))
         );
     }
-    let Node::Object(fields) = node else {
+    let Some(entries) = found.first() else {
         return format!(
             "{} holds a single value, so there is no {} inside it.",
             quote(&parent),
             quote(step)
         );
     };
+    let fields = every(&found);
     let mut out = if parent.is_empty() {
         format!("No field is called {}.", quote(key))
     } else {
         format!("{} has no field called {}.", quote(&parent), quote(step))
     };
-    if alike(fields) {
+    if alike(entries) {
         // Names of entries would only mislead.
     } else if option == "keep" {
-        out.push_str(&did_you_mean(&similar(key, record)));
-    } else if let Some(name) = nearest(key, fields.keys()) {
+        out.push_str(&did_you_mean(&similar(key, records)));
+    } else if let Some(name) = nearest(key, fields.iter().copied()) {
         out.push_str(&did_you_mean(&[name.to_owned()]));
     }
     let place = if parent.is_empty() {
@@ -150,72 +157,86 @@ fn unknown(key: &str, record: &Node<'_>, option: &str) -> String {
         format!(" in {}", quote(&parent))
     };
     // Entries keyed by name are data more than fields, and there can be many.
-    let _ = if alike(fields) {
+    let _ = if alike(entries) {
         write!(
             out,
             "\nThere are {} entries keyed by name{place}. lyot try shows how to list them.",
-            fields.len()
+            entries.len()
         )
     } else {
-        write!(out, "\nFields{place}: {}", names(fields.keys()))
+        write!(out, "\nFields{place}: {}", names(fields.into_iter()))
     };
     out
 }
 
-/// Follow a dotted path as far as it goes, using the first entry of any list.
-fn deepest<'n, 'k>(record: &'n Node<'n>, path: &'k str) -> (String, &'k str, &'n Node<'n>) {
-    let (mut node, mut rest, mut parent) = (record, path, String::new());
-    while let Node::Object(fields) = node
-        && let Some((name, Some(next))) = split(fields, rest)
-        && let Some(mut inner) = fields.get(name)
-    {
-        while let Node::Array(items) = inner
-            && let Some(item) = items.first()
-        {
-            inner = item;
-        }
-        if !parent.is_empty() {
-            parent.push('.');
-        }
-        parent.push_str(name);
-        (node, rest) = (inner, next);
+type Fields<'a> = BTreeMap<String, Node<'a>>;
+
+/// The objects in this value, whether it is one or a list of them.
+fn objects<'n>(node: &'n Node<'n>, out: &mut Vec<&'n Fields<'n>>) {
+    match node {
+        Node::Object(fields) => out.push(fields),
+        Node::Array(items) => items.iter().for_each(|item| objects(item, out)),
+        _ => (),
     }
-    (parent, rest, node)
+}
+
+/// Names that any of these objects has. Entries of a list can differ.
+fn every<'n>(found: &[&'n Fields<'n>]) -> BTreeSet<&'n String> {
+    found.iter().flat_map(|fields| fields.keys()).collect()
+}
+
+/// Follow a dotted path as far as any record goes. Returns the path so far,
+/// what is left of it, and the objects there.
+fn deepest<'n, 'k>(
+    records: &'n [Node<'n>],
+    path: &'k str,
+) -> (String, &'k str, Vec<&'n Fields<'n>>) {
+    let (mut found, mut rest, mut parent) = (Vec::new(), path, String::new());
+    records.iter().for_each(|r| objects(r, &mut found));
+    let step = |fields: &&Fields<'_>, rest| match split(fields, rest) {
+        Some((name, Some(next))) => Some((name, next)),
+        _ => None,
+    };
+    while let Some((name, next)) = found.iter().find_map(|fields| step(fields, rest)) {
+        let mut inner = Vec::new();
+        for fields in found {
+            if let Some(node) = fields.get(name) {
+                objects(node, &mut inner);
+            }
+        }
+        parent = join(&parent, name);
+        (found, rest) = (inner, next);
+    }
+    (parent, rest, found)
 }
 
 /// Names this path may have meant: another separator, a slip, or a name that
 /// exists further inside.
-fn similar(path: &str, record: &Node<'_>) -> Vec<String> {
-    let found = |path: &str| {
-        let (_, rest, node) = deepest(record, path);
-        node.field(rest).is_some()
-    };
+fn similar(path: &str, records: &[Node<'_>]) -> Vec<String> {
     let dotted = path.trim_start_matches('/').replace('/', ".");
-    if dotted != path && found(&dotted) {
-        return vec![dotted];
+    if dotted != path {
+        let (_, rest, found) = deepest(records, &dotted);
+        if found.iter().any(|fields| fields.contains_key(rest)) {
+            return vec![dotted];
+        }
     }
-    let (parent, step, node) = deepest(record, path);
-    let Node::Object(fields) = node else {
-        return Vec::new();
-    };
-    if let Some(name) = nearest(step, fields.keys()) {
+    let (parent, step, found) = deepest(records, path);
+    if let Some(name) = nearest(step, every(&found).into_iter()) {
         return vec![join(&parent, name)];
     }
     // Breadth first, so the closest match comes first.
-    let mut level = vec![(parent, node)];
+    let mut level = vec![(parent, found)];
     for _ in 0..DEPTH {
         let mut next = Vec::new();
         let mut names = Vec::new();
-        for (parent, node) in level {
-            let Node::Object(fields) = node else { continue };
-            for (name, mut inner) in fields.iter().filter(|(k, _)| printable(k)) {
-                while let Node::Array(items) = inner
-                    && let Some(item) = items.first()
-                {
-                    inner = item;
-                }
+        for (parent, found) in level {
+            let mut inside: BTreeMap<&String, Vec<_>> = BTreeMap::new();
+            for (name, node) in found.into_iter().flatten().filter(|(k, _)| printable(k)) {
+                objects(node, inside.entry(name).or_default());
+            }
+            for (name, inner) in inside {
                 let path = join(&parent, name);
-                if inner.field(step).is_some() {
+                if inner.iter().any(|fields| fields.contains_key(step)) {
                     names.push(join(&path, step));
                 }
                 next.push((path, inner));
@@ -431,7 +452,7 @@ mod tests {
             text.contains(r#"called "nmae". Did you mean "name"?"#),
             "{text}"
         );
-        assert!(text.ends_with("Fields: name, sha"), "{text}");
+        assert!(text.ends_with("Fields: name, note, sha"), "{text}");
         assert!(!text.contains("private"));
         let text = check(RUNS, "", &["name"]);
         assert!(text.contains("Fields: runs, total\nLists of records: --rows /runs (2)"));
@@ -468,6 +489,27 @@ mod tests {
             ..Profile::default()
         };
         assert!(guide(input, &p).unwrap().contains("Use --keep to pick"));
+    }
+
+    #[test]
+    fn entries_of_a_list_can_differ() {
+        let input = r#"[{"id":1,"parts":[{"app":"private"},{"font":"x"}]},
+            {"id":2,"parts":[{"binary":"x"},{"font":"y"}]}]"#;
+        let text = check(input, "", &["parts.fnot"]);
+        assert!(
+            text.contains(r#"Did you mean "parts.font"?"#)
+                && text.ends_with("Fields in \"parts\": app, binary, font"),
+            "{text}"
+        );
+        // It is there, so never say that it is not.
+        assert_eq!(
+            check(input, "", &["parts.font"]),
+            r#""parts.font" is missing from some entries of a list. Use "parts.font?" to show null where it is missing."#
+        );
+        assert!(
+            check(input, "", &["parts.app"]).starts_with(r#""parts.app" is in 1 of 2 records."#)
+        );
+        assert!(!text.contains("private"));
     }
 
     #[test]

@@ -118,6 +118,16 @@ class Terminal(unittest.TestCase):
         self.assertNotIn("less to read", text)
         self.assertNotIn("canary", text)
         self.assertNotIn("Inside", self.screen("try", data=json.dumps(rows).encode()))
+        # Entries of a list can differ, so name them all or count the rest.
+        rows = [{"id": i, "parts": [{"app": "some words " * 9}, {f"kind{i}": 1}]} for i in range(3)]
+        self.assertIn("\nInside parts: app*, kind0*, kind1*, kind2*.\n",
+                      self.pipe("try", data=json.dumps(rows).encode()))
+        wide = {f"url{i}": "some words" for i in range(40)}
+        rows = [{"id": i, "a": wide, "b": wide, "c": wide} for i in range(3)]
+        self.assertIn(" and 32 more.\n", self.pipe("try", data=json.dumps(rows).encode()))
+        # Very rare names look like data, so they are only counted.
+        rows = [{"id": i, "a": {"x": "some words", f"rare{i}": 1}} for i in range(30)]
+        self.assertIn("\nInside a: x and 30 more.\n", self.pipe("try", data=json.dumps(rows).encode()))
         # Versions are data. One record in a wrapper is still a record.
         data = {"info": {"name": "x"}, "releases": {f"1.{i}": [{"size": i}] for i in range(300)}}
         self.assertNotIn("Inside", self.pipe("try", data=json.dumps(data).encode()))

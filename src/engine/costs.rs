@@ -17,7 +17,7 @@ const SMALL: usize = 50;
 const LISTED: usize = 200;
 /// Nested fields listed for one large field, and for one that holds most of
 /// the input.
-const INSIDE: usize = 12;
+const INSIDE: usize = 30;
 const DEEP: usize = 60;
 /// Names that usually say what a record is or how it went, most useful first.
 const COMMON: [&str; 26] = [
@@ -63,6 +63,9 @@ pub struct Field {
     /// How many more there are.
     #[serde(skip_serializing_if = "is_zero")]
     pub inside_unlisted: usize,
+    /// The names inside are data, such as versions.
+    #[serde(skip)]
+    pub keyed: bool,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // Serde passes a reference.
@@ -571,9 +574,9 @@ fn measure<'a>(
     let total = ids.len();
     for entry in &mut seen {
         if entry.field.tokens * 10 >= total {
-            let mut found = inside(records, &entry.field.name, &cost);
-            let count = found.len();
+            let (mut found, count) = inside(records, &entry.field.name, &cost);
             let most = if data.contains(entry.field.name.as_str()) {
+                entry.field.keyed = true;
                 found.retain(|f| f.tokens * 20 >= total);
                 3
             } else if entry.field.tokens * 2 >= total {
@@ -589,9 +592,13 @@ fn measure<'a>(
     Some(seen)
 }
 
-/// The largest fields inside one field. Leave out names that few records
-/// share, because those are more like data.
-fn inside(records: &[Vec<Span>], parent: &str, cost: &impl Fn(&Span) -> usize) -> Vec<Field> {
+/// The largest fields inside one field, and how many names it has. Leave out
+/// those that very few records share, because they are more like data.
+fn inside(
+    records: &[Vec<Span>],
+    parent: &str,
+    cost: &impl Fn(&Span) -> usize,
+) -> (Vec<Field>, usize) {
     #[derive(Default)]
     struct Uses {
         tokens: usize,
@@ -618,9 +625,10 @@ fn inside(records: &[Vec<Span>], parent: &str, cost: &impl Fn(&Span) -> usize) -
             uses.all += usize::from(count == span.objects && !span.plain);
         }
     }
+    let count = names.len();
     let mut out: Vec<_> = names
         .into_iter()
-        .filter(|(name, u)| u.some * 2 > full && printable(name))
+        .filter(|(name, u)| u.some * 20 > full && printable(name))
         .map(|(name, u)| Field {
             tokens: u.tokens,
             records: u.all + empty,
@@ -628,7 +636,7 @@ fn inside(records: &[Vec<Span>], parent: &str, cost: &impl Fn(&Span) -> usize) -
         })
         .collect();
     out.sort_by_key(|f| std::cmp::Reverse(f.tokens));
-    out
+    (out, count)
 }
 
 impl Field {
@@ -639,6 +647,7 @@ impl Field {
             records: 0,
             inside: Vec::new(),
             inside_unlisted: 0,
+            keyed: false,
         }
     }
 }

@@ -13,15 +13,15 @@ lyot --stateless --rows /failures --keep job,error --format table < report.json
 `lyot try` prints field names with their cost and a filter to start from, never values. `--stateless` saves nothing and works in a sandbox. Input can be 64 MiB.
 
 - `--rows` is the JSON Pointer to the list. Leave it out when the whole input is the list.
-- `--keep` also reads nested values, as in `user.login`. Write `'note?'` if some records lack a field. It shows null there.
-- `--where job!=search` or `job=search` keeps only matching records. `note!=null` keeps those that have one.
+- `--keep` also reads nested values, as in `user.login`. If some records lack a field, write `'note?'`. It shows null there.
+- `--where job!=search` or `job=search` keeps only matching records, and `note!=null` those that have one. `?` works here too.
 - `--retain status,metadata` adds top-level fields you must not miss, such as errors, warnings and paging.
-- Use `jq` to compute, sort or compare sizes, or for one quick question about JSON you know. Ask the source for fewer fields if it can, as in `gh pr list --json number,title`.
+- Use `jq` to compute, sort or compare sizes, or for a quick question about JSON you know. Ask the source for fewer fields if it can, as in `gh pr list --json number,title`.
 
-If a field is missing, Lyot names the ones that exist and exits 2. That is never an empty result. Correct the name. Add `?` only if a record can really lack it.
+If a field is missing, Lyot names the ones that exist and exits 2. Correct the name. Add `?` only if a record can really lack it.
 
-Need a field you left out? If the command only reads, run it again with that field added. If it takes from a queue or changes something, don't repeat it. Filter its saved output.
+Need another field? If the command only reads, run it again with that field added. If it takes from a queue or changes something, don't repeat it. Filter its saved output.
 
 If a result says Lyot may hide fields, your host filtered it. `lyot more` lists recent runs and `lyot more ID` what a cached run left out. For `metadata only`, pipe the same read-only command into `lyot --stateless --format compact`.
 
-Read `lyot skill --full` before you save or edit a filter. Attach --agent and --reason to changes. Share via `lyot team propose`.
+Read `lyot skill --full` before you save a filter. Attach --agent and --reason to changes. Share via `lyot team propose`.

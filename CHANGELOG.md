@@ -8,7 +8,7 @@ Most of this release comes from watching an AI agent use 0.1.1 on real files.
 
 **A missing field is easier to fix.** The error now names the fields that exist when a script or an agent runs Lyot, not only on a terminal. It also reaches `--json` errors and saved filters. Errors never print values. If your field names are private, keep stderr out of shared logs.
 
-**Filters answer more questions.** `--keep user.login` reads a nested value. `--keep 'note?'` allows a field that some records lack and shows null for them. `--where 'state!=success'` keeps only matching records, for one command at a time, and stops if that field is missing. Numbers match by value, so `23` finds `23.0`, and long IDs are never rounded. Lyot 0.1.1 and older stop with a missing-field error if they receive a shared filter that uses dots or `?`. Update them with the rest of your team.
+**Filters answer more questions.** `--keep user.login` reads a nested value. `--keep 'note?'` allows a field that some records lack and shows null for them. `--where 'state!=success'` keeps only matching records, for one command at a time, and stops if that field is missing. `note!=null` keeps the records that have a note. Numbers match by value, so `23` finds `23.0`, and long IDs are never rounded. Lyot 0.1.1 and older stop with a missing-field error if they receive a shared filter that uses dots or `?`. Update them with the rest of your team.
 
 **A mistyped filter name now stops.** `lyot ci.runz` used to print the whole input. It now exits with code 4 and suggests `ci.runs`. If you use a name only as a label, write `--source NAME` instead.
 
