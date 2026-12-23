@@ -3,11 +3,13 @@
 mod chat;
 pub mod contract;
 mod document;
+mod guide;
 mod profile;
 mod rows;
 mod schema;
 
 use document::Node;
+pub use guide::guide;
 pub use profile::unsafe_char;
 pub use profile::{Profile, validate};
 use rows::Records;

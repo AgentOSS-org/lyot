@@ -1,10 +1,46 @@
 # Command reference
 
-In an extracted bundle use `./lyot --help`. For the examples here put the trusted executable on PATH from that directory with `export PATH="$PWD:$PATH"`. With no arguments, Lyot shows help on a terminal and filters redirected or piped JSON. Append `--help` to a command, including nested commands such as `lyot profile update --help`. Shell scripts should check the exit code. The normal output is the selected text alone. `--stats` prints a summary to stderr. An opted-in cache run also prints its ID on stderr unless JSON mode is selected.
+The installer puts `lyot` in `~/.local/bin`. If your shell can't find it, run `export PATH="$HOME/.local/bin:$PATH"` and add that line to your shell's startup file. Commands below that read `examples/` need a source checkout. From an extracted archive use `./lyot`. With no arguments, Lyot shows help on a terminal and filters redirected or piped JSON. Append `--help` to a command, including nested commands such as `lyot profile update --help`. Shell scripts should check the exit code. The normal output is the selected text alone. `--stats` prints a summary to stderr. An opted-in cache run also prints its ID on stderr unless JSON mode is selected.
 
 For [automatic agent views](agent.md), `lyot present SOURCE` handles one authorized JSON result on stdin. It emits no cache banner. Use `--json` for a private host receipt and `--introduce` for a savings-funded hint. Use `lyot more [ID]` on demand. The short skill is available with `lyot skill` and its reference with `lyot skill --full`. Existing stdin sources called present or more can use `--source present` or `--source more`.
 
 The `lyot` client handles local edits, filtering, replay and team membership. The separate `lyot-server` command handles `ui`, `site` and `team grant|serve|revoke`. This applies even on a single laptop. See [server setup](server.md).
+
+## Filter your own JSON
+
+Pipe any command that prints JSON. `--stats` shows the token counts on stderr.
+
+```sh
+kubectl get pods -o json > pods.json
+lyot --stats < pods.json
+```
+
+Choose the list with `--rows` and its fields with `--keep`. You don't need to know the names first. A wrong name lists the ones that exist.
+
+```console
+$ lyot --rows /item --keep metadata < pods.json
+E_INVALID  The rows pointer does not resolve. Check keys and array indexes against the saved response.
+Nothing is at "/item". Did you mean "/items"?
+Fields there: apiVersion, items, kind, metadata
+Lists of records: --rows /items (20)
+
+$ lyot --rows /items --keep metadata.name < pods.json
+E_INVALID  Missing field at row 1, column 1 of the kept fields.
+No field is called "metadata.name". Nested paths do not work here. Keep "metadata" for the whole value.
+Fields: apiVersion, kind, metadata, spec, status
+```
+
+Save the version you like, then use it by name.
+
+```sh
+lyot profile update pods --rows /items --keep metadata,status
+kubectl get pods -o json | lyot pods
+lyot undo pods
+```
+
+The guidance shows field names, never values. It appears only on a terminal, when you type `--rows`, `--keep` or `--exclude`. Field names can be private, so captured stderr, `--json` errors and saved profiles report the row and column alone.
+
+`--keep` takes names from the selected records only. Each record must contain every kept field. An object keyed by name, such as `vulnerabilities` in `npm audit --json`, counts as one record.
 
 ## Where options apply
 

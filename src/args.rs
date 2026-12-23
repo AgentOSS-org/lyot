@@ -11,16 +11,18 @@ use std::{ffi::OsString, path::PathBuf};
     override_usage = "lyot [OPTIONS] [SOURCE]
        lyot [OPTIONS] <COMMAND> [ARGS]...",
     before_help = "Try lyot demo or pipe one JSON value into lyot [SOURCE].",
-    after_help = "From the bundle or checkout root
-  lyot --stateless --stats < examples/inbox.json
-  lyot usage --limit 10
-  lyot resolve -- gh pr list --json title,state
-  lyot run --source ci.checks -- cat examples/checks.json
-  lyot profile update --help
-  lyot schema --help
-  lyot team --help
+    after_help = "Filter your own JSON
+  docker inspect web | lyot --stats --keep Name,State
+  kubectl get pods -o json | lyot --stats --rows /items --keep metadata,status
+  lyot run -- gh pr list --json number,title
+A wrong name in --rows or --keep lists the names that exist.
 
-Optional dashboard and team service: install lyot-server separately.
+Save a filter as pods, use it, then undo it
+  lyot profile update pods --rows /items --keep metadata,status
+  kubectl get pods -o json | lyot pods
+  lyot undo pods
+
+Dashboard and team service: lyot-server --help.
 
 History stores metadata by default. Use --stateless to skip the database.
 Auto can omit inbox metadata. Use --stateless --format compact for all fields."

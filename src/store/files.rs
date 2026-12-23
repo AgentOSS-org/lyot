@@ -8,12 +8,16 @@ use rustix::{
 };
 use std::{
     env,
+    os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
     time::Duration,
 };
 
-const BAD_HOME: &str =
-    "Use an absolute, owner-only Lyot directory (0700) without symlinks. Check LYOT_HOME.";
+const BAD_HOME: &str = "Set HOME or LYOT_HOME to an absolute path without .. in it.";
+const NO_ACCESS: &str =
+    "Unable to open or create the Lyot data directory. Check that you own HOME or LYOT_HOME.";
+const LINKED: &str = "The path to the Lyot data directory includes a symlink or a file. Set LYOT_HOME to a real directory path, such as \"$(realpath ~)/.local/share/lyot\".";
+const NOT_PRIVATE: &str = "Other accounts can open the Lyot data directory. Run chmod 700 ~/.local/share/lyot, or chmod 700 \"$LYOT_HOME\" if you set it.";
 const BAD_FILE: &str =
     "Use a private, owner-only workspace database (0600) and regular, unlinked SQLite sidecars.";
 const DIRECTORY: OFlags = OFlags::DIRECTORY
@@ -42,7 +46,7 @@ pub(super) fn home() -> Result<PathBuf> {
     let exists = |path: &Path| match std::fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(_) => Err(BAD_HOME),
+        Err(_) => Err(NO_ACCESS),
     };
     let current = data.join("lyot");
     let old = data.join("fieldkeep");
@@ -63,7 +67,8 @@ fn private_dir(path: &Path) -> Result<OwnedFd> {
         return Err(BAD_HOME.into());
     }
     let uid = geteuid().as_raw();
-    let mut dir = fs::open("/", DIRECTORY, Mode::empty()).map_err(|_| BAD_HOME)?;
+    let mut dir = fs::open("/", DIRECTORY, Mode::empty()).map_err(|_| NO_ACCESS)?;
+    let mut walked = PathBuf::from("/");
     for item in path.components().skip(1) {
         let Component::Normal(name) = item else {
             return Err(BAD_HOME.into());
@@ -74,25 +79,74 @@ fn private_dir(path: &Path) -> Result<OwnedFd> {
             Err(Errno::NOENT) => {
                 match fs::mkdirat(&dir, name, Mode::RWXU) {
                     Ok(()) | Err(Errno::EXIST) => (),
-                    Err(_) => return Err(BAD_HOME.into()),
+                    Err(_) => return Err(NO_ACCESS.into()),
                 }
-                open().map_err(|_| BAD_HOME)?
+                open().map_err(|_| NO_ACCESS)?
             }
-            Err(_) => return Err(BAD_HOME.into()),
+            Err(Errno::LOOP | Errno::NOTDIR) => return Err(LINKED.into()),
+            Err(_) => return Err(NO_ACCESS.into()),
         };
-        let meta = fs::fstat(&next).map_err(|_| BAD_HOME)?;
-        if (meta.st_uid != uid && meta.st_uid != 0)
-            || (meta.st_mode & 0o022 != 0 && meta.st_mode & 0o1000 == 0)
-        {
-            return Err(BAD_HOME.into());
+        walked.push(name);
+        let meta = fs::fstat(&next).map_err(|_| NO_ACCESS)?;
+        if meta.st_uid != uid && meta.st_uid != 0 {
+            return Err(NO_ACCESS.into());
+        }
+        if meta.st_mode & 0o022 != 0 && meta.st_mode & 0o1000 == 0 {
+            return Err(if walked == path {
+                NOT_PRIVATE.into()
+            } else {
+                shared_parents(path, &walked)
+            });
         }
         dir = next;
     }
-    let meta = fs::fstat(&dir).map_err(|_| BAD_HOME)?;
-    if meta.st_uid != uid || meta.st_mode & 0o777 != 0o700 {
-        return Err(BAD_HOME.into());
+    let meta = fs::fstat(&dir).map_err(|_| NO_ACCESS)?;
+    if meta.st_uid != uid {
+        return Err(NO_ACCESS.into());
+    }
+    if meta.st_mode & 0o777 != 0o700 {
+        return Err(NOT_PRIVATE.into());
     }
     Ok(dir)
+}
+
+// List every shared parent at once, so one command fixes them all. Name them
+// relative to ~ only. Other paths stay out of the message.
+fn shared_parents(path: &Path, first: &Path) -> String {
+    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let shared = |dir: &&Path| {
+        std::fs::symlink_metadata(dir)
+            .is_ok_and(|m| m.is_dir() && m.mode() & 0o022 != 0 && m.mode() & 0o1000 == 0)
+    };
+    let mut dirs: Vec<_> = path
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(first))
+        .filter(shared)
+        .map(
+            |dir| match dir.strip_prefix(&home).ok().and_then(Path::to_str) {
+                Some("") => Some("~".to_owned()),
+                Some(rest)
+                    if rest
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b)) =>
+                {
+                    Some(format!("~/{rest}"))
+                }
+                _ => None,
+            },
+        )
+        .collect::<Option<_>>()
+        .unwrap_or_default();
+    dirs.reverse();
+    let target = if dirs.is_empty() {
+        "each shared parent of LYOT_HOME".into()
+    } else {
+        dirs.join(" ")
+    };
+    format!(
+        "Other accounts can write to a parent of the Lyot data directory. Run chmod go-w {target} and try again."
+    )
 }
 
 fn check_files(dir: &OwnedFd, name: &str) -> Result<()> {

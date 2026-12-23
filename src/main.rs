@@ -54,7 +54,7 @@ fn read_input() -> Result<String, String> {
     }
     if data.iter().all(u8::is_ascii_whitespace) {
         return Err(
-            "No JSON on stdin. Pipe one JSON value or redirect a file with < examples/checks.json."
+            "No JSON on stdin. Pipe a command that prints JSON, or redirect a file with < data.json."
                 .into(),
         );
     }
@@ -185,6 +185,20 @@ fn risky_omission(out: &Output) -> bool {
         })
     })
 }
+/// Show the available names to a person who typed this selection in a terminal.
+/// Field names can be private, so captured stderr and saved rules never get them.
+fn explain(opts: &Cli, input: &str, profile: &Profile, error: String) -> String {
+    let typed = opts.rows.is_some() || opts.keep.is_some() || opts.exclude.is_some();
+    let selection =
+        error.starts_with("Missing field at row") || error.starts_with("The rows pointer");
+    if !typed || !selection || opts.json || !io::stderr().is_terminal() {
+        return error;
+    }
+    match engine::guide(input, profile) {
+        Some(guide) => format!("{error}\n{guide}"),
+        None => error,
+    }
+}
 fn filter(
     opts: &Cli,
     db: Option<&Store>,
@@ -201,7 +215,8 @@ fn filter(
     } else {
         read_input()?
     };
-    let out = engine::guarded(&input, profile, resolution.guard.as_ref().map(|g| &g.shape))?;
+    let out = engine::guarded(&input, profile, resolution.guard.as_ref().map(|g| &g.shape))
+        .map_err(|e| explain(opts, &input, profile, e))?;
     if resolution.guard.is_none()
         && resolution.inferred()
         && resolution.version.is_some()
@@ -718,11 +733,15 @@ fn main() -> ExitCode {
                     "Check lyot profile show SOURCE and reconcile your edits before changing --expected.",
                 ),
                 _ if e.starts_with("Missing field at row") => Some(
-                    "Inspect a saved sample with lyot --stateless --format compact before changing the selection.",
+                    "Check lyot profile show SOURCE. To list the names in a saved input, filter it with --stateless --keep NAME.",
                 ),
                 _ => None,
             };
-            return report(&e, opts.json, hint);
+            // Guidance quotes the input, so never classify the failure by it.
+            return match e.split_once('\n') {
+                Some((message, guide)) => report(message, opts.json, Some(guide)),
+                None => report(&e, opts.json, hint),
+            };
         }
     };
     if !text.ends_with('\n')

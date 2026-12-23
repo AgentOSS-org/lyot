@@ -60,8 +60,81 @@ class FirstRun(unittest.TestCase):
         self.assertIn(b"lyot [OPTIONS] <COMMAND>", output)
         self.assertNotIn(b"[SOURCE] [COMMAND]", output)
         self.assertFalse(self.home.exists())
+        # An installed user has neither the examples folder nor a second download.
+        self.assertNotIn(b"examples/", output)
+        self.assertNotIn(b"separately", output)
         self.assertIn("stdin", self.cli("--stateless", status=2))
         self.assertEqual(json.loads(self.cli(data=b'{"check":"failed"}')), {"check": "failed"})
+
+    def terminal_error(self, *args, data):
+        """Read stderr the way a person sees it, on a terminal."""
+        master, slave = pty.openpty()
+        try:
+            result = subprocess.run([BIN, *args], cwd=self.root, env=self.env, input=data,
+                                    stdout=subprocess.PIPE, stderr=slave, timeout=20)
+            os.close(slave)
+            slave = None
+            parts = []
+            try:
+                while part := os.read(master, 4096):
+                    parts.append(part)
+            except OSError:
+                pass  # Linux reports EIO once the other end closes.
+        finally:
+            os.close(master)
+            if slave is not None:
+                os.close(slave)
+        self.assertEqual((result.returncode, result.stdout), (2, b""))
+        return b"".join(parts).decode().replace("\r\n", "\n")
+
+    def test_wrong_selection_lists_the_choices(self):
+        data = b'{"total":2,"runs":[{"name":"private-1","storage":1},{"name":"private-2","storage":2}]}'
+        err = self.terminal_error("--rows", "/runs", "--keep", "nmae", data=data)
+        self.assertIn('Did you mean "name"?\nFields: name, storage\n', err)
+        self.assertNotIn("private", err)
+        self.assertIn("--rows /runs (2)", self.terminal_error("--keep", "name", data=data))
+        self.assertIn('Did you mean "/runs"?', self.terminal_error("--rows", "/run", data=data))
+        # A field called storage must not turn this into a runtime error.
+        self.assertTrue(self.terminal_error("--rows", "/runs", "--keep", "storages", data=data)
+                        .startswith("E_INVALID"))
+        # Logs, pipes and agents capture stderr. They never receive field names.
+        for flags in ((), ("--json",)):
+            err = self.cli(*flags, "--rows", "/runs", "--keep", "nmae", data=data, status=2)
+            for name in ("nmae", "storage"):
+                self.assertNotIn(name, err)
+        self.assertNotIn("storage", self.terminal_error(
+            "--json", "--rows", "/runs", "--keep", "nmae", data=data))
+        self.cli("profile", "update", "ci", "--rows", "/runs", "--keep", "name,gone")
+        err = self.terminal_error("ci", data=data)
+        self.assertNotIn("storage", err)
+        self.assertIn("profile show", err)
+        self.assertIn("like /checks", self.cli("--rows", "runs", data=data, status=2))
+
+    def test_data_directory_errors_say_what_to_run(self):
+        del self.env["LYOT_HOME"]
+        def refused():
+            return self.cli(data=b"{}", status=2)
+        parents = [self.root / ".local", self.root / ".local/share"]
+        for path in parents:
+            path.mkdir()
+            path.chmod(0o775)
+        self.assertIn("chmod go-w ~/.local ~/.local/share and", refused())
+        parents[0].chmod(0o755)
+        self.assertIn("chmod go-w ~/.local/share and", refused())
+        parents[1].chmod(0o755)
+        data = parents[1] / "lyot"
+        data.mkdir()
+        for mode in (0o755, 0o775):
+            data.chmod(mode)
+            self.assertIn("chmod 700 ~/.local/share/lyot", refused())
+        data.chmod(0o700)
+        self.assertEqual(self.cli(data=b"{}"), "{}\n")
+        link = self.root / "link"
+        link.symlink_to(self.root)
+        self.env["HOME"] = str(link)
+        self.assertIn("symlink", refused())
+        self.env["HOME"] = "relative"
+        self.assertIn("absolute path", refused())
 
     def test_help_scope(self):
         self.assertIn("team_demo.py --check ./lyot", self.cli("team"))
