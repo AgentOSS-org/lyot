@@ -159,7 +159,8 @@ function Assert-SafeDirectory {
   $trusted = @([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value, "S-1-5-18", "S-1-5-32-544",
     "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", "S-1-3-0", "S-1-3-4")
   $sid = [System.Security.Principal.SecurityIdentifier]
-  $acl = Get-Acl -LiteralPath $dir
+  # Get-Acl cannot load when another program starts Windows PowerShell from inside PowerShell 7.
+  $acl = New-Object System.Security.AccessControl.DirectorySecurity $dir, "Access, Owner"
   if ($trusted -notcontains $acl.GetOwner($sid).Value) { Stop-Install "$dir must be a directory you own, not a link" }
   # Create, append, delete, change attributes, permissions or owner, and the generic forms of those.
   $write = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
