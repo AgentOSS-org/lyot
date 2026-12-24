@@ -342,6 +342,10 @@ update() {
     stage=$(mktemp -d "$bin_dir/.lyot-stage.XXXXXX") || die "cannot write to $bin_dir"
     if [ "$1" = install ]; then
         unpack
+        # Its signature was checked. Whether it runs here is known only now, and the
+        # programs that work are still in place.
+        "$stage/lyot" --version >/dev/null 2>&1 </dev/null ||
+            die "Lyot $version does not start on this computer. Nothing changed."
         # This receipt goes first and lists the old files too, so whatever a power
         # cut leaves behind still counts as ours and can be installed over.
         receipt "$RECEIPT" ", \"replacing\": {$present}"

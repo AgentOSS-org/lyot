@@ -54,13 +54,13 @@ exec cp "{self.site}/${{1#https://get.lyot.dev/}}" "$out"''')
         Path(str(path) + ".sig").unlink(missing_ok=True)
         subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", self.key, "-n", "agentoss-release", path], check=True)
 
-    def publish(self, version, says=None):
+    def publish(self, version, says=None, starts=True):
         shutil.rmtree(self.site, ignore_errors=True)
         folder = self.site / ("v" + version)
         folder.mkdir(parents=True)
         with tarfile.open(folder / ARCHIVE, "w:gz") as tar:
             for name in ("lyot", "lyot-server"):
-                body = f"#!/bin/sh\necho {name} {says or version}\n".encode()
+                body = f"#!/bin/sh\necho {name} {says or version}\n".encode() if starts else b"#!/bin/sh\nexit 1\n"
                 member = tarfile.TarInfo("./" + name)
                 member.mode, member.size = 0o755, len(body)
                 tar.addfile(member, io.BytesIO(body))
@@ -187,10 +187,16 @@ def main(root):
     print("PASS copies from npm, uv, uvx, pipx and pip name the command that updates them")
 
     install()
+    release.publish("99.10.0", starts=False)
+    text = run("update", code=1)
+    assert text == "E_UPDATE  Update failed: Lyot v99.10.0 does not start on this computer. Nothing changed.\n", text
+    print("PASS a release that does not start here is not put in place")
+
+    install()
     release.publish("99.10.0", says="broken")
     text = run("update", code=1, changed=True)
     assert "does not start here" in text and f"--version {HERE}" in text and str(folder) in text, text
-    print("PASS a release that does not start names the way back")
+    print("PASS a release that says the wrong version names the way back")
 
 
 if __name__ == "__main__":

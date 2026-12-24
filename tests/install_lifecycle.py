@@ -31,6 +31,11 @@ TAG = "v1.2.3"
 BINS = ("lyot", "lyot-server")
 
 
+def program(payload, name):
+    """A stand-in that starts, as the installer checks before it puts a program in place."""
+    return b"#!/bin/sh\n# " + payload + name.encode() + b"\n"
+
+
 def function(name, before, call):
     """The exit status of one of the installer's functions, with its helpers replaced."""
     body = re.search(r"(?ms)^" + name + r"\(\) \{$.*?^\}$", INSTALLER.read_text()).group()
@@ -134,14 +139,18 @@ esac
         subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", key, "-n", namespace, path],
                        env=env, check=True)
 
-    def publish(names=BINS, slug="lyot", link=False, payload=b"fixture"):
+    def publish(names=BINS, slug="lyot", link=False, payload=b"fixture", tag=TAG, starts=True):
+        """One release, which is also the newest in the list."""
+        folder = site / tag
+        folder.mkdir(exist_ok=True)
+        archive, sums = folder / ARCHIVE, folder / "SHA256SUMS"
         with tarfile.open(archive, "w:gz") as tar:
             top = tarfile.TarInfo(".")
             top.type = tarfile.DIRTYPE
             tar.addfile(top)
             for name in (*names, "LICENSE", "NOTICE", "THIRD_PARTY_LICENSES"):
                 member = tarfile.TarInfo("./" + name)
-                body = payload + name.encode()
+                body = program(payload, name) if starts else b"#!/bin/sh\nexit 1\n"
                 member.mode = 0o6755
                 member.size = len(body)
                 if link and name == "lyot-server":
@@ -152,12 +161,12 @@ esac
         sha = hashlib.sha256(archive.read_bytes()).hexdigest()
         sums.write_text(f"{sha}  {ARCHIVE}\n")
         sign(sums)
-        artifact = dict(name=ARCHIVE, path=f"{TAG}/{ARCHIVE}", sha256=sha,
+        artifact = dict(name=ARCHIVE, path=f"{tag}/{ARCHIVE}", sha256=sha,
                         bytes=archive.stat().st_size)
-        entry = dict(version=TAG, published_ts=123, artifacts=[artifact],
-                     checksums_path=f"{TAG}/SHA256SUMS", signature_path=f"{TAG}/SHA256SUMS.sig")
+        entry = dict(version=tag, published_ts=123, artifacts=[artifact],
+                     checksums_path=f"{tag}/SHA256SUMS", signature_path=f"{tag}/SHA256SUMS.sig")
         index.write_text(json.dumps(dict(schema=1, slug=slug, domain="lyot.dev",
-                                         download_host="get.lyot.dev", latest=TAG,
+                                         download_host="get.lyot.dev", latest=tag,
                                          published_ts=123, releases=[entry])))
         sign(index)
 
@@ -219,12 +228,12 @@ esac
     run("no Python on the machine")
     env["PATH"] = path
     for name in BINS:
-        assert (dest / name).read_bytes() == b"fixture" + name.encode()
+        assert (dest / name).read_bytes() == program(b"fixture", name)
         assert stat.S_IMODE((dest / name).stat().st_mode) == 0o755
     assert stat.S_IMODE((dest / ".lyot-install.json").stat().st_mode) == 0o600
     publish(payload=b"new")
     run("pinned replacement", "--version", TAG[1:])
-    assert (dest / "lyot-server").read_bytes() == b"newlyot-server"
+    assert (dest / "lyot-server").read_bytes() == program(b"new", "lyot-server")
     before = snapshot()
     assert run("print latest", "--print-latest") == TAG + "\n" and snapshot() == before
     run("unknown version", "--version", "9.9.9", fail=True)
@@ -256,12 +265,16 @@ esac
     publish(names=(*BINS, "../outside"))
     run("traversal", fail=True)
     assert not (dest / "outside").exists()
+    # Signed and whole, but it does not run here. What works stays in place.
+    publish(starts=False)
+    assert "Lyot v1.2.3 does not start on this computer. Nothing changed." in run("a program that does not start", fail=True)
+
     publish()
     server = dest / "lyot-server"
     server.write_bytes(b"altered")
     run("preserve edited binary", "--uninstall", fail=True)
     run("refuse edited binary on update", fail=True)
-    server.write_bytes(b"newlyot-server")
+    server.write_bytes(program(b"new", "lyot-server"))
     data = dest / "user-data"
     data.write_text("keep")
     curl.rename(root / "no-curl")
@@ -277,7 +290,7 @@ esac
     os.replace(root / "sleep", server)
     with subprocess.Popen([server, "60"]) as busy:
         server.unlink()
-        server.write_bytes(b"newlyot-server")
+        server.write_bytes(program(b"new", "lyot-server"))
         server.chmod(0o755)
         text = run("offline uninstall", "--uninstall")
         busy.kill()
@@ -301,7 +314,7 @@ esac
         now = json.loads((dest / RECEIPT).read_text())
         assert now == dict(version=TAG, hashes={
             name: hashlib.sha256((dest / name).read_bytes()).hexdigest() for name in BINS}), now
-        assert (dest / "lyot").read_bytes() == b"fixturelyot"
+        assert (dest / "lyot").read_bytes() == program(b"fixture", "lyot")
 
     # Stop the replacement at each of its five renames, before and after it. Either nothing changed,
     # or the next run finishes it.
@@ -335,13 +348,13 @@ echo >> {count}
             result = stop(step, how)
             assert result.returncode == -9, (how, step, result)
             for name in BINS:
-                assert (dest / name).read_bytes() in (b"fixture" + name.encode(), b"later" + name.encode()), step
+                assert (dest / name).read_bytes() in (program(b"fixture", name), program(b"later", name)), step
             shutil.rmtree(temporary)
             temporary.mkdir()
             run(f"finish after a kill at step {step}")
             assert sorted(p.name for p in dest.iterdir()) == sorted((*BINS, RECEIPT, data.name)), list(dest.iterdir())
             assert "replacing" not in (dest / RECEIPT).read_text()
-            assert all((dest / name).read_bytes() == b"later" + name.encode() for name in BINS)
+            assert all((dest / name).read_bytes() == program(b"later", name) for name in BINS)
             publish()
             run("back to the first release")
             publish(payload=b"later")
@@ -359,10 +372,10 @@ echo >> {count}
         fcntl.flock(held, fcntl.LOCK_EX)
         waiting = subprocess.Popen([*SHELL, script, "--bin-dir", dest], env=env, stdout=subprocess.PIPE, text=True)
         time.sleep(2)
-        assert waiting.poll() is None and (dest / "lyot").read_bytes() == b"fixturelyot", "did not wait"
+        assert waiting.poll() is None and (dest / "lyot").read_bytes() == program(b"fixture", "lyot"), "did not wait"
         fcntl.flock(held, fcntl.LOCK_UN)
         assert "Installed" in waiting.communicate(timeout=30)[0] and waiting.returncode == 0
-        assert (dest / "lyot").read_bytes() == b"laterlyot"
+        assert (dest / "lyot").read_bytes() == program(b"later", "lyot")
         env["PATH"] = path
         publish()
         run("back to the first release")
