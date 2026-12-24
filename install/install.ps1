@@ -176,10 +176,12 @@ function Assert-SafeDirectory {
 # Waits for another run in the same folder. Windows removes the file with this process.
 function Enter-Lock {
   $path = Join-Path $dir ".lyot-install.lock"
+  # Windows PowerShell cannot choose between two forms of this call when it gets plain text.
+  $access = [System.IO.FileAccess]::ReadWrite
   $ends = [System.IO.FileOptions]::DeleteOnClose
   for ($try = 0; ; $try++) {
     try {
-      return New-Object System.IO.FileStream $path, "OpenOrCreate", "ReadWrite", "None", 1, $ends
+      return New-Object System.IO.FileStream $path, "OpenOrCreate", $access, "None", 1, $ends
     } catch {
       $why = $_.Exception.GetBaseException()
       # A folder without write access says the same as a lock file that is just going away.
