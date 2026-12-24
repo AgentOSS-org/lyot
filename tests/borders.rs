@@ -279,3 +279,59 @@ fn once_the_command_is_over_a_signal_ends_lyot_as_usual() {
         assert_eq!(status.and_then(|s| s.signal()), Some(signal.as_raw()));
     }
 }
+
+/// What left the command's process group is stopped with it. Only Linux can
+/// find those processes again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_that_left_the_group_does_not_outlive_the_command() {
+    // A session of its own, a group of its own as GNU timeout makes one, and
+    // a child of each. One holds the pipe open, so the command never ends.
+    let escape = "setsid sh -c 'sleep 600 & echo $$ $! >> \"$0\"; wait' \"$0\" &
+        timeout 600 sh -c 'sleep 600 & echo $$ $! >> \"$0\"; wait' \"$0\" >/dev/null &
+        wait";
+    for stop in ["timeout", "signal"] {
+        let home = Home::new();
+        let list = home.path.join("pids");
+        let started = home
+            .command(LYOT)
+            .args(["--stateless", "run", "--timeout"])
+            .arg(if stop == "timeout" { "1" } else { "30" })
+            .args(["--", "sh", "-c", escape])
+            .arg(&list)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let Ok(mut lyot) = started else {
+            panic!("cannot start lyot");
+        };
+        let escaped = pids(&list, 4);
+        if stop == "signal" {
+            assert!(kill_process(Pid::from_child(&lyot), Signal::TERM).is_ok());
+        }
+        let status = ended(&mut lyot);
+        assert!(all_gone(&escaped), "a {stop} left processes running");
+        assert_eq!(status.and_then(|s| s.code()), Some(1), "{stop}");
+    }
+}
+
+/// A command that ends in time may leave a helper running, as before.
+#[test]
+fn a_helper_of_a_command_that_ended_keeps_running() {
+    let home = Home::new();
+    let list = home.path.join("pids");
+    let done = finish(
+        home.command(LYOT)
+            .args(["--stateless", "run", "--", "sh", "-c"])
+            .arg("sleep 600 >/dev/null 2>&1 & echo $! > \"$0\"; echo '{\"a\":1}'")
+            .arg(&list),
+        "",
+    );
+    assert!(done.status.success());
+    assert_eq!(String::from_utf8_lossy(&done.stdout).trim(), r#"{"a":1}"#);
+    let helper = pids(&list, 1);
+    sleep(Duration::from_millis(200));
+    assert!(!gone(helper[0]), "the helper was stopped");
+    assert!(kill_process(helper[0], Signal::KILL).is_ok());
+}

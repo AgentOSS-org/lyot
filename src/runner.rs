@@ -259,6 +259,7 @@ mod platform {
                     .and_then(|_| flag::register_usize(signal, Arc::clone(&asked), number))
                     .map_err(|_| failed)?;
             }
+            orphans::adopt();
             Ok(Self { asked, over })
         }
         pub(super) fn start(&self, command: &mut Command) -> io::Result<Child> {
@@ -281,6 +282,7 @@ mod platform {
             let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
             let _ = child.kill();
             let _ = child.wait();
+            orphans::stop();
         }
     }
 
@@ -288,6 +290,62 @@ mod platform {
         fn drop(&mut self) {
             self.over.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// A process can leave the group of the command, as `setsid` and the
+    /// `timeout` of GNU do with what they start. Stopping the group misses
+    /// it. Linux can hand every process that loses its parent to Lyot, so
+    /// that whatever is left of the command shows up as a child of Lyot.
+    #[cfg(target_os = "linux")]
+    mod orphans {
+        use rustix::process::{
+            Pid, Signal, WaitOptions, getpid, kill_process, set_child_subreaper, waitpid,
+        };
+        use std::{fs, thread::sleep, time::Duration};
+
+        pub(super) fn adopt() {
+            let _ = set_child_subreaper(Some(getpid()));
+        }
+
+        /// The children of this process. Linux lists them for each thread.
+        fn children() -> Vec<Pid> {
+            let threads = fs::read_dir("/proc/self/task").into_iter().flatten();
+            threads
+                .flatten()
+                .filter_map(|thread| fs::read_to_string(thread.path().join("children")).ok())
+                .flat_map(|list| {
+                    let found: Vec<_> = list
+                        .split_ascii_whitespace()
+                        .filter_map(|number| Pid::from_raw(number.parse().ok()?))
+                        .collect();
+                    found
+                })
+                .collect()
+        }
+
+        /// Stop what is left, and what that leaves behind in turn. Lyot has
+        /// no other children at this point. A second is enough for thousands
+        /// of processes, and bounds the wait for one that keeps starting more.
+        pub(super) fn stop() {
+            for _ in 0..1000 {
+                let left = children();
+                if left.is_empty() {
+                    return;
+                }
+                for pid in left {
+                    let _ = kill_process(pid, Signal::KILL);
+                }
+                // Take the ones that ended off the list.
+                while matches!(waitpid(None, WaitOptions::NOHANG), Ok(Some(_))) {}
+                sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    mod orphans {
+        pub(super) fn adopt() {}
+        pub(super) fn stop() {}
     }
 
     pub(super) fn program(name: &OsStr) -> OsString {
