@@ -14,6 +14,8 @@ Smaller changes:
 - JSON, filter files and token files that start with a byte order mark are read, and so are the UTF-16 files that Windows PowerShell writes.
 - The team server handles many requests in a row faster, because it keeps its database open.
 - The team server says why it could not open its port.
+- A command that waits for another one to finish writing gives up after five seconds on every system. On a slow Mac it could wait longer than the team client does.
+- `lyot update` names `uvx lyot@latest` for a copy that `uvx` runs.
 
 ## 0.1.2 · 23 December 2026
 
