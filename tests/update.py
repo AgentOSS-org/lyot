@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -76,7 +77,8 @@ exec cp "{self.site}/${{1#https://get.lyot.dev/}}" "$out"''')
 
 def main(root):
     release = Release(root)
-    folder = root / "my bin"
+    # A name that a shell reads wrongly unless it is quoted well.
+    folder = root / "Zo\u00eb's bin"
     lyot, server, data = folder / "lyot", folder / "lyot-server", root / "data"
 
     def install(managed=True):
@@ -186,6 +188,22 @@ def main(root):
         assert done.returncode == 0 and done.stdout.endswith(f"Install it with: {command}\n"), done
     print("PASS copies from npm, uv, uvx, pipx and pip name the command that updates them")
 
+    # Two at once: one waits for the other, and both end with the new version in place.
+    install()
+    release.publish("99.10.0")
+    env = dict(HOME=str(root), TMPDIR=str(root), LYOT_HOME=str(data), PATH=f"{release.tools}:/usr/bin:/bin")
+    both = [subprocess.Popen([lyot, "update", "--json"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for _ in range(2)]
+    for done in both:
+        out, err = done.communicate(timeout=60)
+        # The second may find the new program in its place before it has asked anything.
+        assert done.returncode == 0 or "99.10.0" in out + err, (done.returncode, out, err)
+    assert "99.10.0" in lyot.read_text() and "99.10.0" in server.read_text()
+    assert json.loads((folder / RECEIPT).read_text()) == dict(
+        version="v99.10.0", hashes={p.name: digest(p.read_bytes()) for p in (lyot, server)})
+    assert sorted(p.name for p in folder.iterdir()) == sorted(("lyot", "lyot-server", RECEIPT)), list(folder.iterdir())
+    print("PASS two updates at once leave one whole new version")
+
     install()
     release.publish("99.10.0", starts=False)
     text = run("update", code=1)
@@ -195,7 +213,10 @@ def main(root):
     install()
     release.publish("99.10.0", says="broken")
     text = run("update", code=1, changed=True)
-    assert "does not start here" in text and f"--version {HERE}" in text and str(folder) in text, text
+    assert "does not start here" in text and f"--version {HERE}" in text, text
+    # The way back is a command to copy. A shell has to read the folder in it as one word.
+    back = shlex.split(text.split("Go back with: ")[1])
+    assert back[back.index("--bin-dir") + 1] == str(folder) and back[-2:] == ["--version", HERE], back
     print("PASS a release that says the wrong version names the way back")
 
 
