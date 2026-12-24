@@ -48,7 +48,7 @@ The helper `as_member alice` runs Lyot with Alice's private home and token. Rile
   umask 077
   bin=./lyot
   server="${bin%/*}/lyot-server"
-  lab=$(mktemp -d /tmp/lyot-practice.XXXXXXXX)
+  lab=$(mktemp -d "${TMPDIR:-/tmp}/lyot-practice.XXXXXXXX")
   cleanup_lab() {
     if [[ -n ${server_pid:-} ]]; then
       kill "$server_pid" 2>/dev/null || true

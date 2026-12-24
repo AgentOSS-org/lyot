@@ -128,6 +128,8 @@ class Windows(unittest.TestCase):
 
     def test_start_time(self):
         for name, args in [("no saved data", ["--stateless"]), ("saved data", ["ci.checks"])]:
+            if args == ["ci.checks"]:
+                self.call("profile", "update", "ci.checks", "--rows", "/checks", "--keep", "name,result")
             times = []
             for _ in range(8):
                 start = time.perf_counter()

@@ -213,6 +213,7 @@ sys.stdin.read(1)
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as home:
+        needed = {k: v for k, v in os.environ.items() if os.name == "nt" and k in ("SYSTEMROOT", "PATH", "TEMP")}
         os.environ.clear()
-        os.environ.update(HOME=home, PATH="/usr/bin:/bin")
+        os.environ.update(dict(HOME=home, PATH="/usr/bin:/bin") | needed)
         unittest.main(verbosity=2)

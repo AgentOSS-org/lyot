@@ -310,6 +310,8 @@ class Usage(unittest.TestCase):
         self.assertEqual(page["total"],1000)
         self.assertEqual(page["rows"][-1]["name"],"jobs.08999")
         self.assertEqual(page["totals"],totals["totals"])
+        # The runner shows lines with a time in ms.
+        print(f"team report of 10,000 sources: {(shared-built)*1000:.0f} ms",flush=True)
         print(f"250,000 synthetic events, 10,000 sources, 500 retained. Write {built-start:.2f}s, report {shared-built:.2f}s. Overview {len(json.dumps(totals))} bytes re-encoded.",flush=True)
 
 
