@@ -194,7 +194,7 @@ esac
     tools = root / "tools"
     tools.mkdir()
     # Everything the installer uses, and no Python.
-    for name in ("chmod cp cut getconf getent grep gzip id ln ls mkdir mktemp mv perl rm sed sha256sum shasum "
+    for name in ("chmod cp cut flock getconf getent grep gzip id ln ls mkdir mktemp mv perl rm sed sha256sum shasum "
                  "sort sysctl test tr uname wc " + SHELL[0]).split():
         if shutil.which(name):
             (tools / name).symlink_to(shutil.which(name))
@@ -260,7 +260,7 @@ esac
     # Name what stays behind, but never remove it.
     guide = root / ".claude/skills/lyot"
     guide.mkdir(parents=True)
-    if MAC:
+    if shutil.which("cc"):
         # A copy of a program that came with macOS may not start.
         subprocess.run(["cc", "-x", "c", "-", "-o", root / "sleep"], check=True, text=True,
                        input="#include <unistd.h>\nint main(void) { sleep(60); }")
@@ -311,8 +311,12 @@ echo >> {count}
         move.unlink()
         return result
 
+    move.write_text("#!/bin/sh\nexit 7\n")
+    move.chmod(0o755)
+    # Some builds of BusyBox run their own mv and uname, whatever is on the PATH.
+    replaceable = subprocess.run([*SHELL, "-c", "mv 2>/dev/null"], env=env).returncode == 7
     publish(payload=b"later")
-    for step in range(1, 6):
+    for step in range(1, 6) if replaceable else ():
         before = snapshot()
         for how, code in (("exit 1", 1), ("kill -TERM $PPID", 143), (f'{real} "$@"; kill -INT $PPID', 130),
                           (f'{real} "$@"; kill -HUP $PPID', 129)):
@@ -333,14 +337,17 @@ echo >> {count}
             publish()
             run("back to the first release")
             publish(payload=b"later")
-    print("PASS stopped at each step")
+    move.unlink(missing_ok=True)
+    print("PASS" if replaceable else "SKIP", "stopped at each step")
 
     # A second run waits for the first, also when that is the Python installer of an earlier release.
     held = os.open(dest, os.O_RDONLY)
     for tool in ("flock", "perl"):
         if not shutil.which(tool):
             continue
-        env["PATH"] = str(tools) if tool == "perl" else path
+        if tool == "perl":
+            (tools / "flock").unlink(missing_ok=True)
+            env["PATH"] = str(tools)
         fcntl.flock(held, fcntl.LOCK_EX)
         waiting = subprocess.Popen([*SHELL, script, "--bin-dir", dest], env=env, stdout=subprocess.PIPE, text=True)
         time.sleep(2)
@@ -369,7 +376,7 @@ echo >> {count}
         ("Linux", "aarch64", "", "glibc 2.39", "requires Linux x86_64 with glibc, or macOS"),
         ("FreeBSD", "amd64", "", "", "requires Linux x86_64 with glibc, or macOS"),
         ("MINGW64_NT-10.0-26100", "x86_64", "", "", "irm https://get.lyot.dev/install.ps1 | iex"),
-    ):
+    ) if replaceable else ():
         uname.write_text(f'#!/bin/sh\ncase "$1" in -s) echo {system} ;; -m) echo {machine} ;; esac\n')
         sysctl.write_text(f'#!/bin/sh\n[ "$*" = "-n sysctl.proc_translated" ] && echo {translated}\n')
         getconf.write_text(f'#!/bin/sh\n[ "$*" = GNU_LIBC_VERSION ] && [ "{libc}" ] && echo {libc}\n')
@@ -378,7 +385,7 @@ echo >> {count}
         text = run(f"{system} {machine} {translated}", fail=True)
         assert says in text, text
     for stub in (uname, sysctl, getconf):
-        stub.unlink()
+        stub.unlink(missing_ok=True)
 
     publish()
     linked = root / "linked"

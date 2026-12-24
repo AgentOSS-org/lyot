@@ -186,7 +186,10 @@ download() {
 
 # Never uses archive-controlled paths, ownership or modes on disk.
 unpack() {
-    tar -tzf "$file" > "$work/names" && tar -tvzf "$file" > "$work/details" || die "cannot read the archive"
+    tar -tzf "$file" > "$work/names" 2> "$work/said" && tar -tvzf "$file" > "$work/details" 2>/dev/null ||
+        die "cannot read the archive"
+    # BusyBox shows a name such as ../lyot without its first part, and only says so.
+    ! grep -iq "removing leading" "$work/said" || die "unsafe archive member"
     seen=" "
     while IFS= read -r member && IFS= read -r detail <&3; do
         name=${member#./}
