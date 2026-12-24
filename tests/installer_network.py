@@ -1,7 +1,7 @@
 """Run install/install.sh with the real curl against a download host that misbehaves.
 
     python3 -IB tests/installer_network.py
-    python3 -IB tests/installer_network.py path/to/another/install.sh
+    python3 -IB tests/installer_network.py --installer path/to/another/install.sh
 
 The other installer tests replace curl with a stand-in that copies files, so they cannot see what
 a bad network does. Here this computer serves a release over HTTPS and stalls, trickles, cuts a
@@ -29,7 +29,9 @@ import tempfile
 import threading
 import time
 
-INSTALLER = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "install/install.sh")
+# The suite runner hands every test the built program. This one has no use for it.
+INSTALLER = Path(sys.argv[sys.argv.index("--installer") + 1] if "--installer" in sys.argv
+                 else Path(__file__).resolve().parents[1] / "install/install.sh")
 MACHINE = "aarch64" if platform.machine() == "arm64" else platform.machine()
 ARCHIVE = f"lyot-{MACHINE}-{'apple-darwin' if sys.platform == 'darwin' else 'unknown-linux-gnu'}.tar.gz"
 RECEIPT = ".lyot-install.json"
