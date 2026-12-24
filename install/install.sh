@@ -1,288 +1,450 @@
 #!/bin/sh
-# Linux x86_64 (glibc). Requires Python 3.8+, curl and OpenSSH ssh-keygen -Y verify.
+# Installs signed Lyot programs on Linux x86_64 (glibc) and macOS.
+# Needs curl, tar, gzip and OpenSSH ssh-keygen -Y verify. Run with --help for the options.
 set -eu
 umask 077
+LC_ALL=C
+export LC_ALL
+unset CDPATH TAR_OPTIONS
 # Public release keys maintained by AgentOSS sync-signers.sh.
 ALLOWED_SIGNERS_CONTENT='release@agentoss.org namespaces="agentoss-release" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBMrdSYLBZWaQgO4WOl00abt04bTMEe2we2Z8uOQH/rYv/XVSTiK42z2TlhLn3ZYpcekBecAFqTJuVkOJ5JvOvLU=
 release@agentoss.org namespaces="agentoss-release" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPgbvJxlLB1rXyDaTJ2s2CBWQrOzMBv7tqCkdUP9Eo9whoEuFv6HIR+iTS2xruaj7oGCwD0fZz81Mxs/HSFnjiM='
-command -v python3 >/dev/null 2>&1 || {
-    echo "error: Lyot's installer needs Python 3.8 or newer. Install python3, then run it again." >&2
+HOST="https://get.lyot.dev"
+RECEIPT=".lyot-install.json"
+work="" stage="" changed=""
+
+usage() {
+    cat <<'EOF'
+usage: install.sh [--bin-dir DIR] [--version VERSION] [--print-latest]
+                  [--no-run-demo] [--uninstall]
+
+Install signed Lyot programs on Linux x86_64 (glibc) or macOS.
+
+  --bin-dir DIR      where to put lyot and lyot-server (default: ~/.local/bin)
+  --version VERSION  latest or a listed vX.Y.Z tag (default: latest)
+  --print-latest     print the newest signed version without installing it
+  --no-run-demo      omit demo hint
+  --uninstall        remove only unchanged managed programs
+  -h, --help         show this help
+EOF
+}
+
+die() {
+    printf 'error: %s\n' "$1" >&2
     exit 1
 }
-exec python3 -IB - "$ALLOWED_SIGNERS_CONTENT" "$@" <<'PY'
-import argparse
-import errno
-import fcntl
-import grp
-import hashlib
-import json
-import os
-from pathlib import Path
-import platform
-import pwd
-import re
-import shlex
-import shutil
-import stat
-import subprocess
-import sys
-import tarfile
-import tempfile
 
-HOST = "https://get.lyot.dev"
-ARCHIVE = "lyot-x86_64-unknown-linux-gnu.tar.gz"
-BINS = ("lyot", "lyot-server")
-RECEIPT = ".lyot-install.json"
-pins = sys.argv.pop(1)
+wrong() {
+    usage >&2
+    printf 'error: %s\n' "$1" >&2
+    exit 2
+}
 
+need() {
+    command -v "$1" >/dev/null 2>&1 || die "needs $1. Install it, then run this again."
+}
 
-def require(ok, message):
-    if not ok:
-        raise SystemExit("error: " + message)
+digest() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum < "$1"
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 < "$1"
+    else
+        openssl dgst -sha256 -r < "$1"
+    fi | cut -c 1-64
+}
 
+# As a person has to type it in a shell.
+quoted() {
+    case "$1" in
+        *[!A-Za-z0-9@%+=:,./_-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\"'\"'/g")" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
 
-def digest(path):
-    sha = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            sha.update(chunk)
-    return sha.hexdigest()
+same() {
+    # shellcheck disable=SC3013 # In POSIX since 2024, and in every sh here.
+    [ "$1" -ef "$2" ]
+}
 
+# Everything this run made goes away again, and a swap that did not finish is undone.
+cleanup() {
+    status=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    for name in $changed; do
+        if [ ! -e "$stage/old-$name" ]; then
+            rm -f "${bin_dir:?}/${name:?}"
+        elif ! same "$stage/old-$name" "$bin_dir/$name" && ! mv -f "$stage/old-$name" "$bin_dir/$name"; then
+            printf 'error: could not put %s back. The previous one is %s\n' \
+                "$bin_dir/$name" "$stage/old-$name" >&2
+            keep=1
+        fi
+    done
+    [ -z "$stage" ] || [ -n "${keep:-}" ] || rm -rf "${stage:?}"
+    [ -z "$work" ] || rm -rf "${work:?}"
+    exit "$status"
+}
 
-def fetch(work, name):
-    path = work / Path(name).name
+platform() {
+    case "$(uname -s) $(uname -m)" in
+        "Linux x86_64")
+            has_glibc || die "requires Linux x86_64 with glibc, or macOS"
+            target=x86_64-unknown-linux-gnu
+            ;;
+        "Darwin arm64") target=aarch64-apple-darwin ;;
+        "Darwin x86_64")
+            target=x86_64-apple-darwin
+            # Under Rosetta an Apple silicon Mac calls itself x86_64.
+            [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" != 1 ] || target=aarch64-apple-darwin
+            ;;
+        MINGW* | MSYS* | CYGWIN*) die "on Windows, run this in PowerShell: irm $HOST/install.ps1 | iex" ;;
+        *) die "requires Linux x86_64 with glibc, or macOS" ;;
+    esac
+    archive="lyot-$target.tar.gz"
+}
+
+has_glibc() {
+    if command -v getconf >/dev/null 2>&1; then
+        case "$(getconf GNU_LIBC_VERSION 2>/dev/null)" in
+            glibc*) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
+    [ -e /lib64/ld-linux-x86-64.so.2 ]
+}
+
+fetch() {
+    path=$1
+    file="$work/${path##*/}"
+    set -- -fsS --proto =https --tlsv1.2 -o "$file" --connect-timeout 20 "$HOST/$path"
     # The staging verifier rewrites HOST only in its disposable copy.
-    curl = ["curl", "-q"]
-    if HOST == "https://staging-get.lyot.dev":
-        config = Path.home() / ".curlrc"
-        info = config.lstat()
-        require(os.environ.get("CURL_HOME") == str(config.parent) and
-                stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and
-                stat.S_IMODE(info.st_mode) == 0o600, "expected private staging config")
-        curl.extend(["--config", str(config)])
-    done = subprocess.run([*curl, "-fsS", "--proto", "=https", "--tlsv1.2",
-                           "-o", str(path), "--connect-timeout", "20", HOST + "/" + name])
-    require(done.returncode == 0, "cannot download " + name + " from " + HOST[8:] +
-            ". Nothing changed. Check your connection, then try again.")
-    return path
+    if [ "$HOST" = "https://staging-get.lyot.dev" ]; then
+        facts "$HOME/.curlrc"
+        case "${CURL_HOME:-} $owner $mode" in
+            "$HOME $(id -u) -rw-------" | "$HOME $(id -u) -rw-------"[.@]) ;;
+            *) die "expected private staging config" ;;
+        esac
+        set -- --config "$HOME/.curlrc" "$@"
+    fi
+    curl -q "$@" || die "cannot download $path from ${HOST#https://}. Nothing changed. Check your connection, then try again."
+}
 
+verified() {
+    fetch "$1"
+    fetch "$1.sig"
+    ssh-keygen -Y verify -f "$work/signers" -I release@agentoss.org -n agentoss-release \
+        -s "$file" < "${file%.sig}" >/dev/null ||
+        die "the signature on $1 is not valid. Nothing changed. Try again later. If it keeps happening, report it to security@lyot.dev."
+}
 
-def verified(work, name):
-    data = fetch(work, name)
-    sig = fetch(work, name + ".sig")
-    with data.open("rb") as source:
-        done = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(work / "signers"),
-                               "-I", "release@agentoss.org", "-n", "agentoss-release",
-                               "-s", str(sig)], stdin=source, stdout=subprocess.DEVNULL)
-    require(done.returncode == 0, "the signature on " + name + " is not valid. Nothing changed. "
-            "Try again later. If it keeps happening, report it to security@lyot.dev.")
-    return data.read_text(encoding="utf-8")
+is_tag() {
+    case "$1" in *[!0-9A-Za-z.-]*) return 1 ;; esac
+    printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+}
 
+# Sets latest, and leaves the signed list in $work/index with each JSON object on a line of its own.
+newest() {
+    need curl
+    command -v ssh-keygen >/dev/null 2>&1 || die "needs ssh-keygen to check the release signature. Install openssh-client (Debian, Ubuntu) or openssh-clients (Fedora), then run this again."
+    work=$(mktemp -d "${TMPDIR:-/tmp}/lyot.XXXXXX") || die "cannot create a temporary folder"
+    printf '%s\n' "$ALLOWED_SIGNERS_CONTENT" > "$work/signers"
+    verified releases.json
+    tr -d ' \t\r\n' < "$work/releases.json" | tr '{}' '\n\n' > "$work/index"
+    grep -Eq '"schema":1(,|$)' "$work/index" && grep -Fq '"slug":"lyot"' "$work/index" &&
+        grep -Fq '"domain":"lyot.dev"' "$work/index" &&
+        grep -Fq '"download_host":"get.lyot.dev"' "$work/index" || die "wrong release index"
+    latest=$(sed -n 's/.*"latest":"\([^"]*\)".*/\1/p' "$work/index")
+    is_tag "$latest" || die "invalid release tag"
+}
 
-def newest(work):
-    require(shutil.which("curl"), "needs curl. Install it, then run this again.")
-    require(shutil.which("ssh-keygen"), "needs ssh-keygen to check the release signature. "
-            "Install openssh-client (Debian, Ubuntu) or openssh-clients (Fedora), then run this again.")
-    (work / "signers").write_text(pins + "\n")
-    index = json.loads(verified(work, "releases.json"))
-    require(index["schema"] == 1 and index["slug"] == "lyot" and
-            index["domain"] == "lyot.dev" and index["download_host"] == "get.lyot.dev",
-            "wrong release index")
-    return index, release_tag(index["latest"])
+# Sets version, and leaves the checked archive in $file.
+download() {
+    newest
+    need tar
+    need gzip
+    case "$1" in
+        latest) version=$latest ;;
+        v*) version=$1 ;;
+        *) version="v$1" ;;
+    esac
+    is_tag "$version" || die "invalid release tag"
+    [ "$(grep -Fc "\"version\":\"$version\"" "$work/index")" = 1 ] ||
+        die "there is no Lyot $version in the release list. Nothing changed."
+    entry=$(grep -F "\"path\":\"$version/$archive\"" "$work/index" | grep -F "\"name\":\"$archive\"") ||
+        die "Lyot $version has no $archive. Nothing changed."
+    verified "$version/SHA256SUMS"
+    expected=$(sed -n "s/^\([a-f0-9]\{64\}\) [ *]$(printf '%s' "$archive" | sed 's/\./\\./g')\$/\1/p" "$work/SHA256SUMS")
+    [ "${#expected}" = 64 ] &&
+        [ "$(printf '%s\n' "$entry" | sed -n 's/.*"sha256":"\([^"]*\)".*/\1/p')" = "$expected" ] ||
+        die "signed digests disagree"
+    fetch "$version/$archive"
+    [ "$(digest "$file")" = "$expected" ] &&
+        [ "$(($(wc -c < "$file")))" = "$(printf '%s\n' "$entry" | sed -n 's/.*"bytes":\([0-9]*\).*/\1/p')" ] ||
+        die "archive SHA-256 or size mismatch"
+}
 
+# Never uses archive-controlled paths, ownership or modes on disk.
+unpack() {
+    tar -tzf "$file" > "$work/names" 2> "$work/said" && tar -tvzf "$file" > "$work/details" 2>/dev/null ||
+        die "cannot read the archive"
+    # BusyBox shows a name such as ../lyot without its first part, and only says so.
+    ! grep -iq "removing leading" "$work/said" || die "unsafe archive member"
+    seen=" "
+    while IFS= read -r member && IFS= read -r detail <&3; do
+        name=${member#./}
+        case "$detail" in
+            d*) case "$name" in "" | .) continue ;; *) die "unsafe archive member" ;; esac ;;
+            -*) ;;
+            *) die "unsafe archive member" ;;
+        esac
+        case "$name" in
+            "" | . | .. | */*) die "unsafe archive member" ;;
+            lyot | lyot-server) ;;
+            *) continue ;;
+        esac
+        case "$seen" in *" $name "*) die "duplicate or invalid binary" ;; esac
+        case "$detail" in
+            ???[xs]* | ??????[xs]* | ?????????[xt]*) ;;
+            *) die "duplicate or invalid binary" ;;
+        esac
+        tar -xzOf "$file" "$member" > "$stage/$name" </dev/null || die "cannot unpack $name. Nothing changed."
+        [ -s "$stage/$name" ] || die "duplicate or invalid binary"
+        chmod 755 "$stage/$name"
+        seen="$seen$name "
+    done < "$work/names" 3< "$work/details"
+    [ -e "$stage/lyot" ] && [ -e "$stage/lyot-server" ] || die "archive must contain lyot and lyot-server"
+}
 
-def release_tag(version):
-    require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?", version),
-            "invalid release tag")
-    return version
+# Sets mode, owner and group of a file or folder, never of what a link points to.
+facts() {
+    line=$(ls -ldn "$1" 2>/dev/null) || line=""
+    read -r mode _ owner group _ <<EOF
+$line
+EOF
+}
 
+# With an access list, the group bits no longer describe the group alone.
+has_acl() {
+    # Only these versions of ls are known to show one.
+    case "$(ls --version 2>/dev/null)" in *coreutils*) ;; *) return 0 ;; esac
+    line=$(ls -ld "$1") || return 0
+    case "${line%% *}" in *+) return 0 ;; *) return 1 ;; esac
+}
 
-def download(work, requested):
-    index, latest = newest(work)
-    version = latest if requested == "latest" else release_tag(requested)
-    release, = [r for r in index["releases"] if r["version"] == version]
-    artifact, = [a for a in release["artifacts"] if a["name"] == ARCHIVE]
-    path = version + "/" + ARCHIVE
-    require(artifact["path"] == path, "wrong archive path")
-    sums = verified(work, version + "/SHA256SUMS")
-    expected, = re.findall(r"^([a-f0-9]{64}) [ *]" + re.escape(ARCHIVE) + "$", sums, re.M)
-    require(expected == artifact["sha256"], "signed digests disagree")
-    archive = fetch(work, path)
-    require(digest(archive) == expected and archive.stat().st_size == artifact["bytes"],
-            "archive SHA-256 or size mismatch")
-    return version, archive
+# Many distributions give each user a group of their own and umask 002, so
+# mkdir -p makes ~/.local/bin group-writable without sharing it with anyone.
+private_group() {
+    user=$(id -un 2>/dev/null) || return 1
+    [ "$(id -g "$user")" = "$1" ] && [ "$(id -gn "$user")" = "$user" ] || return 1
+    line=$(getent group "$1" 2>/dev/null) || return 1
+    case "${line##*:}" in "" | "$user") ;; *) return 1 ;; esac
+    line=$(getent passwd) || return 1
+    printf '%s\n' "$line" | while IFS=: read -r name _ _ gid _; do
+        [ "$gid" != "$1" ] || [ "$name" = "$user" ] || exit 1
+    done
+}
 
+safe_directory() {
+    facts "$bin_dir"
+    [ -d "$bin_dir" ] && [ ! -L "$bin_dir" ] && [ "$owner" = "$(id -u)" ] ||
+        die "$bin_dir must be a directory you own, not a symlink"
+    case "$mode" in
+        ????????w*) shared=1 ;;
+        ?????w*) if private_group "$group" && ! has_acl "$bin_dir"; then shared=0; else shared=1; fi ;;
+        *) shared=0 ;;
+    esac
+    [ "$shared" = 0 ] || die "other accounts can write to $bin_dir. Run: chmod go-w $(quoted "$bin_dir")"
+    # A Mac keeps access lists apart from the mode, so they can open a folder that looks private.
+    # shellcheck disable=SC2010 # Only ls shows them.
+    if [ "$(uname -s)" = Darwin ] && ls -lde "$bin_dir" | grep -Eq '^ *[0-9]+: .* allow .*(write|append|add_|delete|chown)'; then
+        die "an access list lets other accounts write to $bin_dir. Run: chmod -N $(quoted "$bin_dir")"
+    fi
+    [ -w "$bin_dir" ] || die "cannot write to $bin_dir"
+}
 
-def stage_files(stage, version, archive):
-    hashes = {}
-    # Never use archive-controlled paths, ownership or modes on disk.
-    with tarfile.open(archive, "r|gz") as tar:
-        for member in tar:
-            name = member.name
-            if name.startswith("./"):
-                name = name[2:]
-            if member.isdir() and name == ".":
-                continue
-            require(member.isfile() and "/" not in name and name not in ("", ".", ".."),
-                    "unsafe archive member")
-            if name not in BINS:
-                continue
-            require(name not in hashes and member.size > 0 and member.mode & 0o111,
-                    "duplicate or invalid binary")
-            dest = stage / name
-            with tar.extractfile(member) as source, dest.open("xb") as out:
-                shutil.copyfileobj(source, out)
-            dest.chmod(0o755)
-            hashes[name] = digest(dest)
-    require(set(hashes) == set(BINS), "archive must contain lyot and lyot-server")
-    (stage / RECEIPT).write_text(json.dumps(dict(version=version, hashes=hashes)))
+# Waits for another run in the same folder. The lock ends with this process.
+lock() {
+    exec 9< "$bin_dir"
+    if command -v flock >/dev/null 2>&1; then
+        flock 9
+    elif command -v perl >/dev/null 2>&1; then
+        perl -e 'open(D, "<&=9") && flock(D, 2) or exit 1'
+    else
+        die "needs flock or perl. Install one, then run this again."
+    fi || die "cannot lock $bin_dir"
+}
 
+# Puts $stage/NAME in place, or only takes the old one away. Cleanup undoes every swap until the last is done.
+swap() {
+    case " $changed" in
+        *" $1 "*) ;;
+        *)
+            [ ! -e "$bin_dir/$1" ] || ln "$bin_dir/$1" "$stage/old-$1" || die "cannot replace $bin_dir/$1. Nothing changed."
+            changed="$1 $changed"
+            ;;
+    esac
+    if [ -e "$stage/$1" ]; then
+        mv -f "$stage/$1" "$bin_dir/$1"
+    else
+        rm -f "${bin_dir:?}/${1:?}"
+    fi || die "cannot replace $bin_dir/$1. Nothing changed."
+}
 
-def has_acl(path):
-    # With an access list, the group bits no longer describe the group alone.
-    try:
-        os.getxattr(path, "system.posix_acl_access")
-    except OSError as e:
-        return e.errno not in (errno.ENODATA, errno.EOPNOTSUPP)
-    return True
+receipt() {
+    printf '{"version": "%s", "hashes": {"lyot": "%s", "lyot-server": "%s"}%s}' \
+        "$version" "$(digest "$stage/lyot")" "$(digest "$stage/lyot-server")" "$2" > "$stage/$1" ||
+        die "cannot write to $bin_dir. Nothing changed."
+}
 
+# Installs the archive in $file, or removes Lyot.
+update() {
+    if [ "$1" = install ]; then
+        mkdir -p "$bin_dir" || die "cannot create $bin_dir"
+    elif [ ! -e "$bin_dir" ]; then
+        return 0
+    fi
+    safe_directory
+    lock
+    for name in lyot lyot-server "$RECEIPT"; do
+        dest="$bin_dir/$name"
+        [ ! -L "$dest" ] && { [ ! -e "$dest" ] || [ -f "$dest" ]; } || die "unsafe destination $dest"
+    done
+    owned=""
+    [ ! -e "$bin_dir/$RECEIPT" ] || owned=$(tr -d ' \t\r\n' < "$bin_dir/$RECEIPT") || die "cannot read $bin_dir/$RECEIPT"
+    present=""
+    for name in lyot lyot-server; do
+        dest="$bin_dir/$name"
+        [ -e "$dest" ] || continue
+        sha=$(digest "$dest")
+        case "$owned" in
+            *"\"$name\":\"${sha:-unreadable}\""*) ;;
+            *) die "refusing to replace or remove unmanaged or modified $dest" ;;
+        esac
+        present="$present${present:+, }\"$name\": \"$sha\""
+    done
+    # Left by a run that was killed. Nobody else uses them while this one has the lock.
+    for name in "$bin_dir"/.lyot-stage.??????; do
+        [ ! -d "$name" ] || [ -L "$name" ] || rm -rf "${name:?}"
+    done
+    stage=$(mktemp -d "$bin_dir/.lyot-stage.XXXXXX") || die "cannot write to $bin_dir"
+    if [ "$1" = install ]; then
+        unpack
+        # This receipt goes first and lists the old files too, so whatever a power
+        # cut leaves behind still counts as ours and can be installed over.
+        receipt "$RECEIPT" ", \"replacing\": {$present}"
+        receipt final ""
+        swap "$RECEIPT"
+    fi
+    swap lyot
+    swap lyot-server
+    [ "$1" != install ] || mv "$stage/final" "$stage/$RECEIPT" || die "cannot write to $bin_dir. Nothing changed."
+    swap "$RECEIPT"
+    changed=""
+}
 
-def private_group(gid):
-    # Many distributions give each user a group of their own and umask 002, so
-    # mkdir -p makes ~/.local/bin group-writable without sharing it with anyone.
-    user = pwd.getpwuid(os.getuid())
-    try:
-        group = grp.getgrgid(gid)
-    except KeyError:
-        return False
-    return (gid == user.pw_gid and group.gr_name == user.pw_name and
-            set(group.gr_mem) <= {user.pw_name} and
-            all(u.pw_name == user.pw_name for u in pwd.getpwall() if u.pw_gid == gid))
+next_steps() {
+    found=$(command -v lyot) || found=""
+    if [ -n "$found" ] && same "$found" "$bin_dir/lyot"; then
+        call=lyot
+    else
+        call=$(quoted "$bin_dir/lyot")
+        if [ -n "$found" ]; then
+            printf 'Another lyot comes first on your PATH: %s\n' "$found"
+        else
+            echo "Your shell can't find lyot yet. Run this, and add it to your shell's startup file:"
+        fi
+        printf '  export PATH=%s:"$PATH"\n' "$(quoted "$bin_dir")"
+    fi
+    [ "$demo" = 0 ] || printf 'Try: %s demo\n' "$call"
+}
 
+# Process numbers of Lyot programs that still run from this folder.
+running() {
+    folder=$(cd "$bin_dir" 2>/dev/null && pwd -P) || folder=$bin_dir
+    if [ -d /proc/self ]; then
+        ls -l /proc/[0-9]*/exe 2>/dev/null |
+            sed -n 's|.*/proc/\([0-9]*\)/exe -> \(.*\)|\1 \2|p' | sed 's/ (deleted)$//'
+    else
+        ps -axo pid=,comm=
+    fi | while read -r pid program; do
+        case "$program" in
+            "$folder/lyot" | "$folder/lyot-server" | "$bin_dir/lyot" | "$bin_dir/lyot-server") echo "$pid" ;;
+        esac
+    done | sort -n
+}
 
-def next_steps(directory, demo):
-    found = shutil.which("lyot")
-    ready = found and os.path.realpath(found) == os.path.realpath(directory / "lyot")
-    quoted = shlex.quote(str(directory))
-    if not ready:
-        if found:
-            print("Another lyot comes first on your PATH:", found)
-        else:
-            print("Your shell can't find lyot yet. Run this, and add it to your shell's startup file:")
-        print("  export PATH=" + quoted + ':"$PATH"')
-    if demo:
-        print("Try:", "lyot" if ready else shlex.quote(str(directory / "lyot")), "demo")
+# What uninstalling does not touch, but someone may expect to be gone.
+left_behind() {
+    pids=$(running | tr '\n' ' ')
+    [ -z "$pids" ] || printf 'Lyot is still running. To stop it: kill %s\n' "${pids% }"
+    guides=""
+    for guide in "$HOME/.claude/skills/lyot" "$HOME/.agents/skills/lyot" "$HOME/.gemini/config/skills/lyot"; do
+        [ ! -d "$guide" ] || guides="$guides $(quoted "$guide")"
+    done
+    [ -z "$guides" ] ||
+        printf 'Agents still have the Lyot guide and will try to use it. To remove it: rm -r%s\n' "$guides"
+}
 
+main() {
+    bin_dir="" requested=latest action=install demo=1
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --bin-dir=* | --version=*)
+                option=${1%%=*} value=${1#*=}
+                shift
+                set -- "$option" "$value" "$@"
+                ;;
+        esac
+        case "$1" in
+            --bin-dir | --version)
+                case "${2:-}" in "" | -*) wrong "$1 needs a value" ;; esac
+                if [ "$1" = --version ]; then requested=$2; else bin_dir=$2; fi
+                shift
+                ;;
+            --print-latest) [ "$action" = uninstall ] || action=print ;;
+            --no-run-demo) demo=0 ;;
+            --uninstall) action=uninstall ;;
+            -h | --help)
+                usage
+                exit 0
+                ;;
+            *) wrong "unknown option: $1" ;;
+        esac
+        shift
+    done
+    [ -n "${HOME:-}" ] || die "needs HOME. Set it to your home folder, then run this again."
+    bin_dir=${bin_dir:-$HOME/.local/bin}
+    case "$bin_dir" in /*) ;; *) bin_dir="$PWD/${bin_dir#./}" ;; esac
+    # With a slash at the end, a link would look like the folder it points to.
+    while :; do
+        case "$bin_dir" in
+            ?*/) bin_dir=${bin_dir%/} ;;
+            ?*/.) bin_dir=${bin_dir%/.} ;;
+            *) break ;;
+        esac
+    done
+    trap cleanup EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if [ "$action" = uninstall ]; then
+        update uninstall
+        echo "Lyot uninstalled. Saved filters and history stay in ~/.local/share/lyot, or in LYOT_HOME if you set it."
+        left_behind
+        return 0
+    fi
+    platform
+    if [ "$action" = print ]; then
+        newest
+        printf '%s\n' "$latest"
+        return 0
+    fi
+    download "$requested"
+    update install
+    printf 'Installed verified Lyot %s in %s\n' "$version" "$bin_dir"
+    next_steps
+}
 
-def update(directory, package):
-    if package is None and not directory.exists():
-        return
-    directory.mkdir(parents=True, exist_ok=True)
-    info = directory.lstat()
-    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid(),
-            str(directory) + " must be a directory you own, not a symlink")
-    require(not info.st_mode & 0o002 and
-            (not info.st_mode & 0o020 or
-             (private_group(info.st_gid) and not has_acl(directory))),
-            "other accounts can write to " + str(directory) + ". Run: chmod go-w " +
-            shlex.quote(str(directory)))
-    lock = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        names = (*BINS, RECEIPT)
-        for name in names:
-            dest = directory / name
-            require(not dest.is_symlink() and (not dest.exists() or dest.is_file()),
-                    "unsafe destination " + str(dest))
-        receipt = directory / RECEIPT
-        hashes = json.loads(receipt.read_text())["hashes"] if receipt.exists() else {}
-        for name in BINS:
-            dest = directory / name
-            require(not dest.exists() or hashes.get(name) == digest(dest),
-                    "refusing to replace or remove unmanaged or modified " + str(dest))
-        with tempfile.TemporaryDirectory(dir=directory) as tmp:
-            stage = Path(tmp)
-            if package:
-                stage_files(stage, *package)
-            changed = []
-            try:
-                for name in names:
-                    dest = directory / name
-                    if dest.exists():
-                        os.link(dest, stage / ("old-" + name))
-                    if package:
-                        os.replace(stage / name, dest)
-                    else:
-                        dest.unlink(missing_ok=True)
-                    changed.append(name)
-            except BaseException:
-                for name in reversed(changed):
-                    backup = stage / ("old-" + name)
-                    if backup.exists():
-                        os.replace(backup, directory / name)
-                    else:
-                        (directory / name).unlink(missing_ok=True)
-                raise
-    finally:
-        os.close(lock)
-
-
-def left_behind(directory):
-    """What uninstalling does not touch, but someone may expect to be gone."""
-    names = {os.path.realpath(directory / name) for name in ("lyot", "lyot-server")}
-    running = []
-    for entry in Path("/proc").glob("[0-9]*"):
-        try:
-            program = os.readlink(entry / "exe")
-        except OSError:
-            continue
-        if program.replace(" (deleted)", "") in names:
-            running.append(entry.name)
-    if running:
-        yield ("Lyot is still running. To stop it: kill " + " ".join(sorted(running, key=int)))
-    guides = [str(path) for path in (Path.home() / ".claude/skills/lyot", Path.home() / ".agents/skills/lyot",
-                                     Path.home() / ".gemini/config/skills/lyot") if path.is_dir()]
-    if guides:
-        yield ("Agents still have the Lyot guide and will try to use it. To remove it: rm -r " +
-               " ".join(map(shlex.quote, guides)))
-
-
-def main():
-    parser = argparse.ArgumentParser(prog="install.sh", allow_abbrev=False,
-                                     description="Install signed Lyot binaries for Linux x86_64 GNU")
-    parser.add_argument("--bin-dir", type=Path, default=Path.home() / ".local/bin")
-    parser.add_argument("--version", default="latest", help="latest or a listed vX.Y.Z tag")
-    parser.add_argument("--print-latest", action="store_true",
-                        help="print the newest signed version without installing it")
-    parser.add_argument("--no-run-demo", action="store_true", help="omit demo hint")
-    parser.add_argument("--uninstall", action="store_true", help="remove only unchanged managed binaries")
-    args = parser.parse_args()
-    if args.uninstall:
-        update(args.bin_dir, None)
-        print("Lyot uninstalled. Saved filters and history stay in ~/.local/share/lyot, "
-              "or in LYOT_HOME if you set it.")
-        for note in left_behind(args.bin_dir):
-            print(note)
-        return
-    require(platform.system() == "Linux" and platform.machine() == "x86_64" and
-            os.confstr("CS_GNU_LIBC_VERSION"), "requires Linux x86_64 with glibc")
-    if args.print_latest:
-        with tempfile.TemporaryDirectory() as tmp:
-            print(newest(Path(tmp))[1])
-        return
-    requested = args.version
-    if requested != "latest" and not requested.startswith("v"):
-        requested = "v" + requested
-    with tempfile.TemporaryDirectory() as tmp:
-        package = download(Path(tmp), requested)
-        update(args.bin_dir, package)
-    print("Installed verified Lyot", package[0], "in", args.bin_dir)
-    next_steps(args.bin_dir.absolute(), not args.no_run_demo)
-
-
-try:
-    main()
-except (OSError, ValueError, TypeError, KeyError, tarfile.TarError,
-        subprocess.CalledProcessError) as error:
-    sys.exit("error: " + str(error))
-PY
+# Last, so that a download that was cut short does nothing.
+main "$@"

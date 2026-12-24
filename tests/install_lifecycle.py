@@ -1,58 +1,75 @@
-"""Offline release lifecycle using disposable OpenSSH keys and a local curl stub."""
-import errno
-import grp
+"""Offline release lifecycle using disposable OpenSSH keys and a local curl stub.
+
+    python3 -IB tests/install_lifecycle.py
+    python3 -IB tests/install_lifecycle.py dash "bash --posix" "busybox sh"
+
+Runs install/install.sh with sh, or with each shell given. For Linux and macOS.
+"""
+import fcntl
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
-import pwd
+import platform
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
-from types import SimpleNamespace as Row
-from unittest import mock
+import time
 
 INSTALLER = Path(__file__).resolve().parents[1] / "install/install.sh"
-ARCHIVE = "lyot-x86_64-unknown-linux-gnu.tar.gz"
+MAC = sys.platform == "darwin"
+MACHINE = platform.machine()
+ARCHIVE = f"lyot-{'aarch64' if MACHINE == 'arm64' else MACHINE}-{'apple-darwin' if MAC else 'unknown-linux-gnu'}.tar.gz"
+RECEIPT = ".lyot-install.json"
 TAG = "v1.2.3"
 BINS = ("lyot", "lyot-server")
 
 
+def function(name, before, call):
+    """The exit status of one of the installer's functions, with its helpers replaced."""
+    body = re.search(r"(?ms)^" + name + r"\(\) \{$.*?^\}$", INSTALLER.read_text()).group()
+    done = subprocess.run([*SHELL, "-euc", body + "\n" + before + "\nif " + call + "; then exit 0; else exit 3; fi"],
+                          capture_output=True, text=True)
+    assert done.returncode in (0, 3), done.stderr
+    return done.returncode == 0
+
+
 def private_groups():
     """A group counts as private only if nobody else can hold it."""
-    source = INSTALLER.read_text()
-    body = re.search(r"(?ms)^def private_group\(.*?(?=^def )", source).group()
-    scope = dict(os=os, pwd=pwd, grp=grp, errno=errno)
-    exec(body, scope)
-    me = Row(pw_name="dev", pw_gid=1000)
-    other = Row(pw_name="eve", pw_gid=1001)
+    me, other = "dev:x:1000:1000::/home/dev:/bin/sh", "eve:x:1001:1001::/home/eve:/bin/sh"
     for label, gid, name, members, users, expected in (
-        ("own group", 1000, "dev", [], [me, other], True),
-        ("own group listing self", 1000, "dev", ["dev"], [me], True),
-        ("extra member", 1000, "dev", ["eve"], [me, other], False),
-        ("shared primary group", 1000, "dev", [], [me, Row(pw_name="eve", pw_gid=1000)], False),
-        ("common group name", 1000, "users", [], [me], False),
-        ("someone else's group", 1001, "eve", [], [me, other], False),
+        ("own group", 1000, "dev", "", [me, other], True),
+        ("own group listing self", 1000, "dev", "dev", [me], True),
+        ("extra member", 1000, "dev", "eve", [me, other], False),
+        ("shared primary group", 1000, "dev", "", [me, "eve:x:1001:1000::/:/bin/sh"], False),
+        ("shared primary group, listed first", 1000, "dev", "", ["eve:x:1001:1000::/:/bin/sh", me], False),
+        ("common group name", 1000, "users", "", [me], False),
+        ("someone else's group", 1001, "eve", "", [me, other], False),
+        ("unknown group", 1000, None, "", [me], False),
     ):
-        with mock.patch.object(pwd, "getpwuid", return_value=me), \
-                mock.patch.object(pwd, "getpwall", return_value=users), \
-                mock.patch.object(grp, "getgrgid", return_value=Row(gr_name=name, gr_mem=members)):
-            assert scope["private_group"](gid) is expected, label
-    with mock.patch.object(grp, "getgrgid", side_effect=KeyError):
-        assert scope["private_group"](1000) is False
-    body = re.search(r"(?ms)^def has_acl\(.*?(?=^def )", source).group()
-    exec(body, scope)
-    for result, expected in ((b"acl", True), (OSError(errno.ENODATA, ""), False),
-                             (OSError(errno.EOPNOTSUPP, ""), False), (OSError(errno.EACCES, ""), True)):
-        with mock.patch.object(os, "getxattr", side_effect=[result]):
-            assert scope["has_acl"]("/") is expected, result
+        listed = "return 2" if name is None else f"echo '{name}:x:{gid}:{members}'"
+        stubs = f"""id() {{ case "$1" in -un) echo dev ;; -gn) echo {name or 1000} ;; -g) echo 1000 ;; esac; }}
+getent() {{ case "$1" in group) {listed} ;; passwd) printf '%s\\n' '{chr(10).join(users)}' ;; esac; }}"""
+        assert function("private_group", stubs, f"private_group {gid}") is expected, label
+    assert not function("private_group", "id() { return 1; }", "private_group 1000"), "no such account"
+    gnu = "echo 'ls (GNU coreutils) 9.4'"
+    for label, version, listing, expected in (
+        ("plain", gnu, "echo 'drwxrwxr-x 2 dev dev 4096 bin+'", False),
+        ("SELinux", gnu, "echo 'drwxrwxr-x. 2 dev dev 4096 bin'", False),
+        ("access list", gnu, "echo 'drwxrwxr-x+ 2 dev dev 4096 bin'", True),
+        ("unreadable", gnu, "return 2", True),
+        ("another ls", "return 1", "echo 'drwxrwxr-x 2 dev dev 4096 bin'", True),
+    ):
+        stub = f'ls() {{ if [ "$1" = --version ]; then {version}; else {listing}; fi; }}'
+        assert function("has_acl", stub, "has_acl /") is expected, label
     print("PASS private group rules")
-    return scope["private_group"](os.getgid())
+    return function("private_group", "", f"private_group {os.getgid()}") and not function("has_acl", "", "has_acl /tmp")
 
 
 def exercise(root):
@@ -62,7 +79,9 @@ def exercise(root):
     release.mkdir(parents=True)
     key = root / "fixture"
     path = os.pathsep.join((str(root), str(Path(sys.executable).parent), os.environ["PATH"]))
-    env = dict(HOME=str(root), CURL_HOME=str(root), TMPDIR=str(root), PATH=path)
+    temporary = root / "temporary"
+    temporary.mkdir()
+    env = dict(HOME=str(root), CURL_HOME=str(root), TMPDIR=str(temporary), PATH=path)
     subprocess.run(["ssh-keygen", "-q", "-t", "ecdsa", "-b", "256", "-N", "", "-f", key],
                    env=env, check=True)
     public = " ".join(key.with_suffix(".pub").read_text().split()[:2])
@@ -135,15 +154,17 @@ esac
         sign(index)
 
     def snapshot():
-        return {p.name: (p.lstat().st_mode, p.read_bytes()) for p in dest.glob("*")}
+        return {p.name: (p.lstat().st_mode, p.is_file() and p.read_bytes()) for p in dest.glob("*")}
 
     def run(label, *args, fail=False, installer=script):
         before = snapshot()
-        result = subprocess.run(["sh", installer, "--bin-dir", dest, *args], env=env,
+        result = subprocess.run([*SHELL, installer, "--bin-dir", dest, *args], env=env,
                                 capture_output=True, text=True)
         assert (result.returncode != 0) == fail, (label, result.stderr)
+        assert not list(temporary.iterdir()), "left a temporary folder behind: " + label
         if fail:
             assert snapshot() == before, label
+            assert "\nerror: " in "\n" + result.stderr, (label, result.stderr)
         print("PASS", label)
         return result.stdout + result.stderr
 
@@ -154,7 +175,7 @@ esac
     config.chmod(0o644)
     run("reject shared staging config", fail=True, installer=staging)
     config.chmod(0o600)
-    subprocess.run(["sh"], input=script.read_bytes(), env=env, check=True)
+    subprocess.run(SHELL, input=script.read_bytes(), env=env, check=True)
     assert (root / ".local/bin/lyot-server").is_file()
     print("PASS piped default install")
     text = run("signed latest", "--no-run-demo")
@@ -172,14 +193,22 @@ esac
     dest.chmod(0o700)
     tools = root / "tools"
     tools.mkdir()
-    for name in ("sh", "python3"):
-        (tools / name).symlink_to(shutil.which(name))
+    # Everything the installer uses, and no Python.
+    for name in ("chmod cp cut flock getconf getent grep gzip id ln ls mkdir mktemp mv perl rm sed sha256sum shasum "
+                 "sort sysctl test tr uname wc " + SHELL[0]).split():
+        if shutil.which(name):
+            (tools / name).symlink_to(shutil.which(name))
     env["PATH"] = str(tools)
     assert "needs curl" in run("missing curl", fail=True)
     (tools / "curl").symlink_to(curl)
     assert "openssh-client" in run("missing ssh-keygen", fail=True)
-    (tools / "python3").unlink()
-    assert "needs Python 3.8" in run("missing python3", fail=True)
+    (tools / "ssh-keygen").symlink_to(shutil.which("ssh-keygen"))
+    # BusyBox has a tar of its own inside its shell.
+    if subprocess.run([*SHELL, "-c", "command -v tar"], env=env, stdout=subprocess.DEVNULL).returncode:
+        assert "needs tar" in run("missing tar", fail=True)
+    (tools / "tar").symlink_to(shutil.which("tar"))
+    assert shutil.which("python3", path=str(tools)) is None
+    run("no Python on the machine")
     env["PATH"] = path
     for name in BINS:
         assert (dest / name).read_bytes() == b"fixture" + name.encode()
@@ -227,11 +256,16 @@ esac
     server.write_bytes(b"newlyot-server")
     data = dest / "user-data"
     data.write_text("keep")
-    curl.unlink()
+    curl.rename(root / "no-curl")
     # Name what stays behind, but never remove it.
     guide = root / ".claude/skills/lyot"
     guide.mkdir(parents=True)
-    shutil.copy2("/bin/sleep", root / "sleep")
+    if shutil.which("cc"):
+        # A copy of a program that came with macOS may not start.
+        subprocess.run(["cc", "-x", "c", "-", "-o", root / "sleep"], check=True, text=True,
+                       input="#include <unistd.h>\nint main(void) { sleep(60); }")
+    else:
+        shutil.copy2("/bin/sleep", root / "sleep")
     os.replace(root / "sleep", server)
     with subprocess.Popen([server, "60"]) as busy:
         server.unlink()
@@ -246,8 +280,136 @@ esac
     assert list(dest.iterdir()) == [data] and data.read_text() == "keep"
     server.symlink_to(data)
     run("destination symlink", "--uninstall", fail=True)
+    server.unlink()
+    (root / "no-curl").rename(curl)
+
+    # Receipts written by Lyot 0.1.1 and 0.1.2, whose names came in the order of the archive.
+    for order in (BINS, BINS[::-1]):
+        for name in BINS:
+            (dest / name).write_bytes(b"earlier " + name.encode())
+        hashes = {name: hashlib.sha256(b"earlier " + name.encode()).hexdigest() for name in order}
+        (dest / RECEIPT).write_text(json.dumps(dict(version="v0.1.1", hashes=hashes)))
+        run("replace an earlier release")
+        now = json.loads((dest / RECEIPT).read_text())
+        assert now == dict(version=TAG, hashes={
+            name: hashlib.sha256((dest / name).read_bytes()).hexdigest() for name in BINS}), now
+        assert (dest / "lyot").read_bytes() == b"fixturelyot"
+
+    # Stop the replacement at each of its five renames, before and after it. Either nothing changed,
+    # or the next run finishes it.
+    move, count, real = root / "mv", root / "renames", shutil.which("mv", path=path)
+
+    def stop(step, how):
+        count.write_text("")
+        move.write_text(f"""#!/bin/sh
+echo >> {count}
+[ "$(grep -c "" {count})" = {step} ] || exec {real} "$@"
+{how}
+""")
+        move.chmod(0o755)
+        result = subprocess.run([*SHELL, script, "--bin-dir", dest], env=env, capture_output=True, text=True)
+        move.unlink()
+        return result
+
+    move.write_text("#!/bin/sh\nexit 7\n")
+    move.chmod(0o755)
+    # Some builds of BusyBox run their own mv and uname, whatever is on the PATH.
+    replaceable = subprocess.run([*SHELL, "-c", "mv 2>/dev/null"], env=env).returncode == 7
+    publish(payload=b"later")
+    for step in range(1, 6) if replaceable else ():
+        before = snapshot()
+        for how, code in (("exit 1", 1), ("kill -TERM $PPID", 143), (f'{real} "$@"; kill -INT $PPID', 130),
+                          (f'{real} "$@"; kill -HUP $PPID', 129)):
+            result = stop(step, how)
+            assert result.returncode == code, (how, step, result)
+            assert snapshot() == before and not list(temporary.iterdir()), (how, step, list(dest.iterdir()))
+        for how in ("kill -KILL $PPID", f'{real} "$@"; kill -KILL $PPID'):
+            result = stop(step, how)
+            assert result.returncode == -9, (how, step, result)
+            for name in BINS:
+                assert (dest / name).read_bytes() in (b"fixture" + name.encode(), b"later" + name.encode()), step
+            shutil.rmtree(temporary)
+            temporary.mkdir()
+            run(f"finish after a kill at step {step}")
+            assert sorted(p.name for p in dest.iterdir()) == sorted((*BINS, RECEIPT, data.name)), list(dest.iterdir())
+            assert "replacing" not in (dest / RECEIPT).read_text()
+            assert all((dest / name).read_bytes() == b"later" + name.encode() for name in BINS)
+            publish()
+            run("back to the first release")
+            publish(payload=b"later")
+    move.unlink(missing_ok=True)
+    print("PASS" if replaceable else "SKIP", "stopped at each step")
+
+    # A second run waits for the first, also when that is the Python installer of an earlier release.
+    held = os.open(dest, os.O_RDONLY)
+    for tool in ("flock", "perl"):
+        if not shutil.which(tool):
+            continue
+        if tool == "perl":
+            (tools / "flock").unlink(missing_ok=True)
+            env["PATH"] = str(tools)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        waiting = subprocess.Popen([*SHELL, script, "--bin-dir", dest], env=env, stdout=subprocess.PIPE, text=True)
+        time.sleep(2)
+        assert waiting.poll() is None and (dest / "lyot").read_bytes() == b"fixturelyot", "did not wait"
+        fcntl.flock(held, fcntl.LOCK_UN)
+        assert "Installed" in waiting.communicate(timeout=30)[0] and waiting.returncode == 0
+        assert (dest / "lyot").read_bytes() == b"laterlyot"
+        env["PATH"] = path
+        publish()
+        run("back to the first release")
+        publish(payload=b"later")
+    os.close(held)
+    print("PASS one run at a time")
+
+    # Which archive each kind of computer gets. None of these is in the fixture release.
+    archive.rename(release / "other")
+    index.write_text(index.read_text().replace(ARCHIVE, "other"))
+    sign(index)
+    uname, sysctl, getconf = root / "uname", root / "sysctl", root / "getconf"
+    for system, machine, translated, libc, says in (
+        ("Linux", "x86_64", "", "glibc 2.39", "lyot-x86_64-unknown-linux-gnu.tar.gz"),
+        ("Darwin", "arm64", "0", "", "lyot-aarch64-apple-darwin.tar.gz"),
+        ("Darwin", "x86_64", "", "", "lyot-x86_64-apple-darwin.tar.gz"),
+        ("Darwin", "x86_64", "1", "", "lyot-aarch64-apple-darwin.tar.gz"),
+        ("Linux", "x86_64", "", "", "requires Linux x86_64 with glibc, or macOS"),
+        ("Linux", "aarch64", "", "glibc 2.39", "requires Linux x86_64 with glibc, or macOS"),
+        ("FreeBSD", "amd64", "", "", "requires Linux x86_64 with glibc, or macOS"),
+        ("MINGW64_NT-10.0-26100", "x86_64", "", "", "irm https://get.lyot.dev/install.ps1 | iex"),
+    ) if replaceable else ():
+        uname.write_text(f'#!/bin/sh\ncase "$1" in -s) echo {system} ;; -m) echo {machine} ;; esac\n')
+        sysctl.write_text(f'#!/bin/sh\n[ "$*" = "-n sysctl.proc_translated" ] && echo {translated}\n')
+        getconf.write_text(f'#!/bin/sh\n[ "$*" = GNU_LIBC_VERSION ] && [ "{libc}" ] && echo {libc}\n')
+        for stub in (uname, sysctl, getconf):
+            stub.chmod(0o755)
+        text = run(f"{system} {machine} {translated}", fail=True)
+        assert says in text, text
+    for stub in (uname, sysctl, getconf):
+        stub.unlink(missing_ok=True)
+
+    publish()
+    linked = root / "linked"
+    linked.symlink_to(dest)
+    for spelling in (linked, f"{linked}/", f"{linked}/."):
+        text = run("a link to a folder", "--bin-dir", spelling, fail=True)
+        assert "must be a directory you own, not a symlink" in text, text
+    if MAC:
+        subprocess.run(["chmod", "+a", "everyone allow add_file", dest], check=True)
+        assert "chmod -N" in run("an access list that lets others write", fail=True)
+        subprocess.run(["chmod", "-N", dest], check=True)
+    # A download that was cut short does nothing, wherever the cut is.
+    source, fresh = script.read_bytes(), root / "fresh"
+    fresh.mkdir()
+    for cut in range(1, 20):
+        subprocess.run(SHELL, input=source[:len(source) * cut // 20], env=dict(env, HOME=str(fresh)), capture_output=True)
+    subprocess.run(SHELL, input=source[:source.rindex(b"main ")], env=dict(env, HOME=str(fresh)), check=True)
+    assert not list(fresh.iterdir()) and not list(temporary.iterdir())
+    print("PASS a script that was cut short")
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp:
-        exercise(Path(tmp))
+    for shell in sys.argv[1:] or ["sh"]:
+        SHELL = shell.split()
+        print("Shell:", shell)
+        with tempfile.TemporaryDirectory() as tmp:
+            exercise(Path(tmp).resolve())
