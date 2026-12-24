@@ -8,13 +8,16 @@ use rustix::{
     process::geteuid,
 };
 use std::{
-    env, io,
+    env,
+    ffi::OsStr,
+    io,
     path::{Component, Path, PathBuf},
 };
 
 const HIDDEN: &str = "Lyot can't confirm who owns the path to its saved data, which is common inside a sandbox. Add --stateless to filter without saved data.";
 const LINKED: &str = "The path to the Lyot data directory includes a symlink or a file. Set LYOT_HOME to a real directory path, such as \"$(realpath ~)/.local/share/lyot\".";
 const NOT_PRIVATE: &str = "Other accounts can open the Lyot data directory. Run chmod 700 ~/.local/share/lyot, or chmod 700 \"$LYOT_HOME\" if you set it.";
+const READ_ONLY: &str = "The Lyot data directory is on a read-only file system. Set LYOT_HOME to a directory you can write to, or add --stateless to filter without saved data.";
 const BAD_FILE: &str =
     "Use a private, owner-only workspace database (0600) and regular, unlinked SQLite sidecars.";
 const DIRECTORY: OFlags = OFlags::DIRECTORY
@@ -84,6 +87,37 @@ fn foreign(owner: u32) -> &'static str {
     if owner == 65534 { HIDDEN } else { NO_ACCESS }
 }
 
+// The owner's own bits keep this directory shut. Other accounts have nothing
+// to do with it, so say which mode it has and which one it needs.
+fn closed(mode: fs::RawMode) -> String {
+    format!(
+        "Your own account cannot use the Lyot data directory, because its mode is {:03o}. Run chmod 700 ~/.local/share/lyot, or chmod 700 \"$LYOT_HOME\" if you set it.",
+        mode & 0o777
+    )
+}
+
+// Open the next directory of the path without following a link.
+fn enter(dir: &OwnedFd, name: &OsStr) -> rustix::io::Result<OwnedFd> {
+    fs::openat(dir, name, DIRECTORY, Mode::empty())
+}
+
+// Why a directory of the path did not open. This only picks the message.
+fn refused(error: Errno, dir: &OwnedFd, name: &OsStr, last: bool, uid: u32) -> String {
+    match error {
+        Errno::LOOP | Errno::NOTDIR => LINKED.into(),
+        Errno::ACCESS if last => match fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(meta)
+                if meta.st_uid == uid
+                    && FileType::from_raw_mode(meta.st_mode) == FileType::Directory =>
+            {
+                closed(meta.st_mode)
+            }
+            _ => NO_ACCESS.into(),
+        },
+        _ => NO_ACCESS.into(),
+    }
+}
+
 // Pin each ancestor while walking. Refuse ancestors other accounts can write.
 // The sticky exception permits a private child of /tmp but never /tmp as the
 // home. The home itself needs mode 0700 even when its group is private.
@@ -101,26 +135,26 @@ fn private_dir(path: &Path) -> Result<OwnedFd> {
         let Component::Normal(name) = item else {
             return Err(BAD_HOME.into());
         };
-        let open = || fs::openat(&dir, name, DIRECTORY, Mode::empty());
-        let next = match open() {
+        walked.push(name);
+        let last = walked == path;
+        let next = match enter(&dir, name) {
             Ok(child) => child,
             Err(Errno::NOENT) => {
                 match fs::mkdirat(&dir, name, Mode::RWXU) {
                     Ok(()) | Err(Errno::EXIST) => (),
+                    Err(Errno::ROFS) => return Err(READ_ONLY.into()),
                     Err(_) => return Err(NO_ACCESS.into()),
                 }
-                open().map_err(|_| NO_ACCESS)?
+                enter(&dir, name).map_err(|e| refused(e, &dir, name, last, uid))?
             }
-            Err(Errno::LOOP | Errno::NOTDIR) => return Err(LINKED.into()),
-            Err(_) => return Err(NO_ACCESS.into()),
+            Err(e) => return Err(refused(e, &dir, name, last, uid)),
         };
-        walked.push(name);
         let meta = fs::fstat(&next).map_err(|_| NO_ACCESS)?;
         if meta.st_uid != uid && meta.st_uid != 0 {
             return Err(foreign(meta.st_uid).into());
         }
         if accounts::shared(&next, &meta) {
-            return Err(if walked == path {
+            return Err(if last {
                 NOT_PRIVATE.into()
             } else {
                 shared_parents(path, &walked)
@@ -132,8 +166,11 @@ fn private_dir(path: &Path) -> Result<OwnedFd> {
     if meta.st_uid != uid {
         return Err(NO_ACCESS.into());
     }
-    if meta.st_mode & 0o777 != 0o700 {
+    if meta.st_mode & 0o077 != 0 {
         return Err(NOT_PRIVATE.into());
+    }
+    if meta.st_mode & 0o777 != 0o700 {
+        return Err(closed(meta.st_mode));
     }
     Ok(dir)
 }
@@ -215,6 +252,44 @@ fn check_file(
 mod tests {
     use super::*;
     use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+
+    /// A private directory to work in, at its real path.
+    fn scratch() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::Builder::new()
+            .prefix("lyot-")
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let path = crate::os::real(&dir.path().canonicalize().unwrap()).into_owned();
+        (dir, path)
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn the_message_names_who_is_locked_out() {
+        let (_dir, parent) = scratch();
+        let home = parent.join("state");
+        std::fs::create_dir(&home).unwrap();
+        // The owner's own bits are missing. No other account can get in.
+        for mode in [0o500, 0o600, 0o400, 0o300, 0o000] {
+            set_mode(&home, mode);
+            let error = private_dir(&home).err().unwrap();
+            assert!(error.contains(&format!("mode is {mode:03o}")), "{error}");
+            assert!(error.contains("chmod 700"), "{error}");
+            assert!(!error.contains("Other accounts"), "{mode:o}: {error}");
+        }
+        // Here another account can get in, whatever the owner may do.
+        for mode in [0o750, 0o705, 0o701, 0o570, 0o755, 0o777] {
+            set_mode(&home, mode);
+            let error = private_dir(&home).err().unwrap();
+            assert_eq!(error, NOT_PRIVATE, "{mode:o}");
+        }
+        set_mode(&home, 0o700);
+        assert!(private_dir(&home).is_ok());
+    }
 
     #[test]
     fn hidden_owner_suggests_stateless() {
