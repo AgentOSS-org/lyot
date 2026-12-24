@@ -1,4 +1,4 @@
-"""Kill Lyot at every write to its files, or fill the disk there, then check what is left.
+"""Kill Lyot at every write to its files, fill the disk there or damage the files, then check what is left.
 
 strace stops the program on each of its writes, syncs, truncates and unlinks in turn. After
 each stop the database must pass SQLite's own checks, hold exactly one of the states a finished
@@ -6,6 +6,7 @@ command leaves behind, and serve the next command. Linux only, and it needs stra
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+import hashlib
 from http.client import HTTPConnection, HTTPException
 import json
 import os
@@ -345,6 +346,123 @@ class Crash(unittest.TestCase):
         old = self.tmp / "old"
         old_pilot(old, True)
         self.sweep(old, ("checks",), CHECKS, steps=[(("profile", "list"), b"")], fault="error=ENOSPC")
+
+
+class Damage(unittest.TestCase):
+    """Files that are cut short, overwritten, from a newer Lyot, locked or read-only."""
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="lyot-damage-")))
+        self.good = current(self.tmp / "good")
+        self.size = (self.good / "data/default.sqlite3").stat().st_size
+        self.number = 0
+
+    def files(self, home):
+        return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (home / "data").iterdir()}
+
+    def refused(self, message, damage):
+        """Every command says why, changes no byte and leaves no file behind. A run that saves nothing still works."""
+        self.number += 1
+        home = self.tmp / f"case{self.number}"
+        shutil.copytree(self.good, home)
+        damage(home / "data/default.sqlite3")
+        before = self.files(home)
+        for argv, data in ((("profile", "show", "checks"), b""), (("checks",), CHECKS), (("usage",), b""),
+                           (("history",), b""), (("profile", "update", "checks", "--keep", "name"), b""),
+                           (("settings", "--max-entries", "5", "--yes"), b""), (("clear", "--yes"), b"")):
+            done = lyot(home, *argv, data=data, ok=False)
+            self.assertEqual(done.stdout, b"", argv)
+            self.assertEqual(json.loads(done.stderr)["error"]["message"], message, argv)
+        self.assertEqual(self.files(home), before)
+        kept = json.loads(lyot(home, "--stateless", "--rows", "/checks", "--keep", "name", data=CHECKS).stdout)
+        self.assertIn("unit", kept["output"]["text"])
+        return home
+
+    def cut(self, size):
+        def damage(path):
+            with path.open("r+b") as f:
+                f.truncate(size)
+        return damage
+
+    def scribble(self, offset, data):
+        def damage(path):
+            with path.open("r+b") as f:
+                f.seek(offset)
+                f.write(data)
+        return damage
+
+    def sql(self, *statements):
+        def damage(path):
+            with closing(sqlite3.connect(path)) as db:
+                for statement in statements:
+                    db.execute(statement)
+                db.commit()
+        return damage
+
+    def test_a_file_that_is_cut_short_or_overwritten(self):
+        broken = "Invalid workspace database. Stop Lyot and recover from a trusted backup."
+        for size in (100, 4096, self.size // 2 // 4096 * 4096, self.size - 4096, self.size - 4096 - 1):
+            with self.subTest(cut=size):
+                self.refused(broken, self.cut(size))
+        self.refused(broken, lambda path: path.write_bytes(os.urandom(self.size)))
+        self.refused(broken, lambda path: path.write_bytes(b"not a database\n" * 300))
+        self.refused(broken, self.scribble(0, b"\0" * 100))
+        self.refused(broken, self.scribble(16, os.urandom(8)))
+
+    def test_a_file_from_a_newer_lyot_or_another_program(self):
+        unknown = "Unknown workspace database. Check the schema and Lyot version."
+        for damage in (self.sql("PRAGMA user_version=3"), self.sql("PRAGMA user_version=99"),
+                       self.sql("PRAGMA application_id=42"), self.sql("PRAGMA user_version=0"),
+                       # Format 2 always has the schema table. Without it, this is not Lyot's file.
+                       self.sql("DROP TABLE schema_guards", "PRAGMA user_version=2")):
+            self.refused(unknown, damage)
+
+        def foreign(path):
+            path.unlink()
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE notes(text)")
+                db.execute("INSERT INTO notes VALUES('kept as it was')")
+                db.commit()
+            path.chmod(0o600)
+
+        # Another program's database is not switched to Lyot's way of logging before it is refused.
+        home = self.refused(unknown, foreign)
+        self.assertEqual((home / "data/default.sqlite3").read_bytes()[18:20], b"\x01\x01")
+
+    def test_a_file_locked_by_another_program(self):
+        database = self.good / "data/default.sqlite3"
+        before = state(database)
+        with closing(sqlite3.connect(database)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            # Reading still works. Saving waits about five seconds, says so and saves nothing.
+            self.assertEqual(json.loads(lyot(self.good, "profile", "show", "checks").stdout)["version"], 3)
+            start = time.monotonic()
+            done = lyot(self.good, "checks", data=CHECKS, ok=False)
+            self.assertEqual(done.stdout, b"")
+            error = json.loads(done.stderr)["error"]
+            self.assertEqual((error["code"], error["message"]), ("E_CONFLICT", "Storage is busy. Retry after the other write finishes."))
+            self.assertTrue(4 < time.monotonic() - start < 9)
+            other.rollback()
+        self.assertEqual(state(database), before)
+        lyot(self.good, "checks", data=CHECKS)
+        self.assertNotEqual(state(database), before)
+
+    @unittest.skipIf(os.name != "posix" or os.geteuid() == 0, "needs file modes that bind this account")
+    def test_a_folder_or_file_that_cannot_be_written(self):
+        folder = self.good / "data"
+        before = self.files(self.good)
+        for path, mode in ((folder, 0o500), (folder / "default.sqlite3", 0o400)):
+            path.chmod(mode)
+            try:
+                for argv, data in ((("profile", "show", "checks"), b""), (("checks",), CHECKS)):
+                    done = lyot(self.good, *argv, data=data, ok=False)
+                    self.assertEqual(done.stdout, b"")
+                    # The message names the mode to set back.
+                    self.assertRegex(json.loads(done.stderr)["error"]["message"], "chmod 700|0600")
+            finally:
+                path.chmod(0o700 if path == folder else 0o600)
+            self.assertEqual(self.files(self.good), before)
+        lyot(self.good, "checks", data=CHECKS)
 
 
 @contextmanager
