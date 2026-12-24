@@ -335,6 +335,23 @@ def journey(pc, shell, path, live):
     shutil.rmtree(pc.data)
 
 
+def inside_powershell_7(pc):
+    """An agent that runs in PowerShell 7 and starts Windows PowerShell hands on the module folders of version 7."""
+    print("--- powershell, started by a program inside pwsh", flush=True)
+    pc.publish(OLD)
+    modules = subprocess.run(["pwsh", "-NoProfile", "-Command", "$env:PSModulePath"], env=pc.env, capture_output=True, text=True, check=True).stdout.strip()
+    pc.env["PSMODULEPATH"] = modules
+    try:
+        # Not a check of Lyot. It says whether this machine still has the problem.
+        print("     Get-Acl", pc.run("try { [void](Get-Acl . -ErrorAction Stop); 'loads here' } catch { 'cannot load here' }", "powershell", ok=None).strip(), flush=True)
+        text = pc.install("powershell")
+        check(f"Installed verified Lyot {OLD} in {pc.bin}\n" in text and all(b.is_file() for b in pc.bins()), "installed", text)
+        text = pc.install("powershell", "-Uninstall")
+        check("Lyot uninstalled." in text and not pc.bin.exists(), "removed", text)
+    finally:
+        del pc.env["PSMODULEPATH"]
+
+
 def main():
     given = [a for a in sys.argv[1:] if a != "--offline"]
     if len(given) != 1:
@@ -349,6 +366,8 @@ def main():
             for shell in ("powershell", "pwsh") if WINDOWS else ("sh", "bash", "zsh"):
                 if shutil.which(shell):
                     journey(pc, shell, path, "--offline" not in sys.argv)
+            if WINDOWS and shutil.which("pwsh"):
+                inside_powershell_7(pc)
         finally:
             if path:
                 path.restore()

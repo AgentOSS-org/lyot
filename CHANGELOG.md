@@ -1,5 +1,11 @@
 # Changes
 
+## 0.1.4 · 24 December 2026
+
+**A coding agent can now install Lyot on Windows from inside PowerShell 7.**
+
+- When a program that runs in PowerShell 7 started Windows PowerShell, the installer stopped with an error about `Get-Acl` and installed nothing. It no longer needs that command, and it still refuses a folder that other accounts can write to. `lyot update` was not affected. (#11)
+
 ## 0.1.3 · 24 December 2026
 
 **Lyot now runs on macOS and Windows.** There are builds for Macs with Apple silicon or Intel and for 64-bit Windows, next to the one for x86-64 Linux. All of them do the same things and share filters through the same team service.
