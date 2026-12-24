@@ -1,6 +1,6 @@
 # Changes
 
-## 0.1.3 · unreleased
+## 0.1.3 · 24 December 2026
 
 **Lyot now runs on macOS and Windows.** There are builds for Macs with Apple silicon or Intel and for 64-bit Windows, next to the one for x86-64 Linux. All of them do the same things and share filters through the same team service.
 
