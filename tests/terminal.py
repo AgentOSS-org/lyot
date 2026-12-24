@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import select
 import shutil
 import struct
 import subprocess
@@ -39,18 +40,17 @@ class Terminal(unittest.TestCase):
             source.seek(0)
         with subprocess.Popen([BIN, *args], env=self.env | env, stdin=source,
                               stdout=slave, stderr=slave) as child:
-            os.close(slave)
             if data is not None:
                 source.close()
             data = b""
+            # A Mac can drop unread text when the last program closes a terminal, so this end stays open.
             while True:
-                try:
-                    chunk = os.read(master, 65536)
-                except OSError:
+                ended = child.poll() is not None
+                if select.select([master], [], [], 0.05)[0]:
+                    data += os.read(master, 65536)
+                elif ended:
                     break
-                if not chunk:
-                    break
-                data += chunk
+            os.close(slave)
             os.close(master)
         self.assertEqual(child.returncode, status, data)
         text = data.decode().replace("\r\n", "\n")
