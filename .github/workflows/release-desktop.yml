@@ -27,6 +27,8 @@ env:
 jobs:
   build:
     name: Build ${{ matrix.archive }}
+    # These machines are free for a public repository only.
+    if: ${{ !github.event.repository.private }}
     strategy:
       fail-fast: false
       matrix:
@@ -91,7 +93,7 @@ jobs:
   test:
     name: Tests on ${{ matrix.system }}
     # The same files passed these before they were tagged.
-    if: github.ref_type != 'tag'
+    if: ${{ !github.event.repository.private && github.ref_type != 'tag' }}
     strategy:
       fail-fast: false
       matrix:

@@ -10,7 +10,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 UNIX = ["split", "migration", "matching", "connection", "catalog", "usage", "usage_recovery", "acceptance",
-        "fidelity", "schema", "dx", "terminal", "team_policy", "team_sync", "watch"]
+        "fidelity", "schema", "dx", "terminal", "team_policy", "team_sync", "watch", "update"]
 WINDOWS = ["windows", "catalog", "usage", "usage_recovery", "team_policy", "team_sync"]
 
 
