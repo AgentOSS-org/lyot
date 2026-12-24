@@ -10,20 +10,23 @@
 </head><body><a class="skip" href="#main">Skip to content</a><header><a href="/" class="brand"><picture><source media="(prefers-color-scheme:dark)" srcset="/brand/logo.reverse.svg"><img src="/brand/logo.svg" width="108" height="36" alt="Lyot"></picture></a>
 <nav aria-label="Main"><a href="/features">Features</a><a href="/agents">Agents</a><a href="/teams">Teams</a><a href="/docs" aria-current="page">Docs</a><a href="/security">Security</a></nav>
 <a class="guide" href="/#compare">Try the filter <span aria-hidden="true">→</span></a></header>
-<main id="main"><div class="reader"><details class="toc" open><summary>On this page</summary><nav aria-label="On this page"><a href="#build">Install Lyot on Linux</a><a href="#build-from-source">Build from source</a><a href="#check-the-output">Check the output</a><a href="#report">Filter the full release report</a><a href="#choose-the-right-view">Choose the right view</a><a href="#compare-token-counts">Compare token counts</a><a href="#save-a-view-for-build-checks">Save a view for build checks</a><a href="#inspect-a-missing-field">Inspect a missing field</a><a href="#agents">Give an agent control of its view</a><a href="#team">Try a team review</a><a href="#reporting">Report usage to your team</a></nav></details><article><h1>Try Lyot in your browser.</h1>
+<main id="main"><div class="reader"><details class="toc" open><summary>On this page</summary><nav aria-label="On this page"><a href="#build">Install Lyot</a><a href="#build-from-source">Build from source</a><a href="#check-the-output">Check the output</a><a href="#report">Filter the full release report</a><a href="#choose-the-right-view">Choose the right view</a><a href="#compare-token-counts">Compare token counts</a><a href="#save-a-view-for-build-checks">Save a view for build checks</a><a href="#inspect-a-missing-field">Inspect a missing field</a><a href="#agents">Give an agent control of its view</a><a href="#team">Try a team review</a><a href="#reporting">Report usage to your team</a></nav></details><article><h1>Try Lyot in your browser.</h1>
 <p>Open the <a href="/#compare">sample build report</a> and select <strong>Add run IDs</strong>. You’ll see that the failed deployment was run 7843. The extra column takes the filtered response from 30 to 41 tokens.</p>
 <p><a href="https://get.lyot.dev/">Download the example files</a> to compare the full report with the two filtered results. You can open all three in a text editor.</p>
-<h2 id="build">Install Lyot on Linux</h2>
-<p>Run this command on x86-64 Linux. Then try <code>~/.local/bin/lyot demo</code> to see a build report filtered offline. Pipe your own JSON into <code>lyot try</code> to see what each field costs.</p>
+<h2 id="build">Install Lyot</h2>
+<p>Run this command on a Mac or on x86-64 Linux. Then try <code>~/.local/bin/lyot demo</code> to see a build report filtered offline. Pipe your own JSON into <code>lyot try</code> to see what each field costs.</p>
 <pre data-copy="Copy install command">curl -fsSL https://get.lyot.dev/install.sh | sh</pre>
 <p>The shell script verifies the release signatures and checksums, then installs <code>lyot</code> and <code>lyot-server</code> in <code>~/.local/bin</code>. It leaves the server stopped.</p>
 <p>To update later, run <code>lyot update</code>. Lyot never checks for updates on its own.</p>
-<p>You’ll need glibc 2.34 or newer, libgcc_s, curl, ca-certificates, Python 3.8 or newer and OpenSSH with <code>ssh-keygen -Y verify</code> support.</p>
+<p>Macs have everything it needs. On Linux you’ll need glibc 2.34 or newer, libgcc_s, curl, ca-certificates and OpenSSH with <code>ssh-keygen -Y verify</code> support.</p>
 <p>If your shell can’t find <code>lyot</code>, add the install directory to your path for this session.</p>
 <pre>export PATH="$HOME/.local/bin:$PATH"</pre>
+<h3 id="windows">On Windows</h3>
+<p>Run this in PowerShell on 64-bit Windows. It makes the same checks and puts the programs in <code>%LOCALAPPDATA%\lyot\bin</code>.</p>
+<pre data-copy="Copy Windows install command">irm https://get.lyot.dev/install.ps1 | iex</pre>
 <p>For instructions your agent can read, open <a href="/llms.txt">llms.txt</a>.</p>
 <h2 id="build-from-source">Build from source</h2>
-<p>To install just the CLI, run this from the root of a trusted source checkout on Linux x86-64 with Rust 1.100.1 and a C compiler.</p>
+<p>To install just the CLI, run this from the root of a trusted source checkout with Rust 1.100.1 and a C compiler.</p>
 <pre data-copy="Copy source install command">cargo install --locked --path . --bin lyot</pre>
 <p>With Cargo’s bin directory on your path, run <code>lyot demo</code>. To build both the CLI and server locally instead, use the following commands. Keep this shell open for the examples.</p>
 <pre>cargo build <span class="word">--release</span> <span class="word">--locked</span>

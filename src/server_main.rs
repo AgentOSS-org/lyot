@@ -51,16 +51,21 @@ enum Action {
     /// Check for embedded web assets.
     Doctor,
 }
-#[derive(Subcommand)]
-enum Operator {
-    /// Issue or rotate a member's token on the daemon host. Prints the secret once.
-    #[command(
-        after_help = "Redirect stdout to a new private file on the service host.
+#[cfg(not(windows))]
+const GRANT: &str = "Redirect stdout to a new private file on the service host.
   umask 077
   keys=$(mktemp -d)
   lyot-server team grant alice writer > \"$keys/alice\"
-A repeat grant rotates the token immediately. Deliver it privately."
-    )]
+A repeat grant rotates the token immediately. Deliver it privately.";
+// The profile folder of an account is private to it by default.
+#[cfg(windows)]
+const GRANT: &str = "In PowerShell, redirect the output to a new file in your profile folder.
+  lyot-server team grant alice writer > $HOME\\alice.token
+A repeat grant rotates the token immediately. Deliver it privately.";
+#[derive(Subcommand)]
+enum Operator {
+    /// Issue or rotate a member's token on the daemon host. Prints the secret once.
+    #[command(after_help = GRANT)]
     Grant {
         user: String,
         #[arg(value_parser=["reader","writer","reviewer","admin"])]

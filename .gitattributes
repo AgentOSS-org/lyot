@@ -1,0 +1,2 @@
+# The installers are built into lyot, and sh and the release signature need these exact bytes.
+install/* text eol=lf

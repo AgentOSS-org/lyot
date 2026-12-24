@@ -1,4 +1,4 @@
-"""Collect the license files bundled with resolved Linux dependencies."""
+"""Collect the license files bundled with the dependencies on every released system."""
 from pathlib import Path
 from hashlib import sha256
 import subprocess
@@ -9,9 +9,11 @@ TEAR_SOURCE = f"git+https://github.com/anomalyco/tear?rev={TEAR_REV}#{TEAR_REV}"
 TEAR_LICENSE = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
 
 root = Path(__file__).resolve().parents[1]
-cmd=['cargo','metadata','--locked','--offline','--filter-platform','x86_64-unknown-linux-gnu','--format-version','1']
+targets=['x86_64-unknown-linux-gnu','aarch64-apple-darwin','x86_64-apple-darwin','x86_64-pc-windows-msvc']
+cmd=['cargo','metadata','--locked','--offline','--format-version','1']
+for target in targets:cmd+=['--filter-platform',target]
 packages=json.loads(subprocess.check_output(cmd,cwd=root))['packages']
-parts=['Lyot dependency notices\n\nLinux Cargo resolution, including build and test dependencies, plus frontend components.\n']
+parts=['Lyot dependency notices\n\nLinux, macOS and Windows Cargo resolution, including build and test dependencies, plus frontend components.\n']
 def add(title, files):
     if not files:
         raise SystemExit(f"Missing license text for {title}")

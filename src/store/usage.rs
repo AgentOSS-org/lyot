@@ -335,14 +335,10 @@ fn page(
 mod tests {
     use super::Store;
     use crate::store::Enrollment;
-    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
     #[test]
     fn delayed_ack_cannot_clean_an_intervening_write_or_reset() {
-        let dir = tempfile::Builder::new()
-            .permissions(Permissions::from_mode(0o700))
-            .tempdir()
-            .unwrap();
+        let dir = crate::store::tests::tempdir().unwrap();
         let home = dir.path().join("usage");
         let sender = Store::open_at(&home, "demo").unwrap();
         let writer = Store::open_at(&home, "demo").unwrap();

@@ -4,7 +4,6 @@ from contextlib import closing,contextmanager
 from http.client import HTTPConnection
 import json
 from pathlib import Path
-import select
 import signal
 import sqlite3
 import time
@@ -13,7 +12,7 @@ from urllib.parse import urlsplit
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from team_demo import sandbox
+from team_demo import first_line, sandbox
 
 REPORT = Path(__file__).with_name("build-report.json").read_bytes()
 SOURCE = "ci.release"
@@ -24,9 +23,7 @@ def website(lab):
     with subprocess.Popen([lab.server,"site"],env=lab.env("site"),stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE,text=True) as proc:
         try:
-            if not select.select([proc.stdout],[],[],20)[0]:
-                raise RuntimeError("Timed out starting the website")
-            url=proc.stdout.readline().strip()
+            url=first_line(proc,20).strip()
             if urlsplit(url).hostname!="127.0.0.1":
                 raise RuntimeError("Missing preview link")
             yield url
@@ -198,7 +195,8 @@ def stop(*_):
 
 if __name__=="__main__":
     signal.signal(signal.SIGTERM,stop)
-    signal.signal(signal.SIGHUP,stop)
+    if hasattr(signal,"SIGHUP"):
+        signal.signal(signal.SIGHUP,stop)
     try:
         tour()
     except (EOFError,KeyboardInterrupt):

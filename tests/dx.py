@@ -38,7 +38,8 @@ class FirstRun(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.home = self.root / "state"
         self.env = dict(HOME=str(self.root), LYOT_HOME=str(self.home),
-                        PATH="/usr/bin:/bin", TERM="dumb", PYTHONDONTWRITEBYTECODE="1")
+                        PATH="/usr/bin:/bin", TERM="dumb", PYTHONDONTWRITEBYTECODE="1",
+                        TMPDIR=tempfile.gettempdir())
 
     def cli(self, *args, data=b"", status=0, binary=BIN):
         result = subprocess.run([binary, *args], cwd=self.root, env=self.env,
@@ -73,18 +74,17 @@ class FirstRun(unittest.TestCase):
         try:
             result = subprocess.run([BIN, *args], cwd=self.root, env=self.env, input=data,
                                     stdout=subprocess.PIPE, stderr=slave, timeout=20)
-            os.close(slave)
-            slave = None
+            # Read before closing the other end, because macOS then drops the text.
+            os.set_blocking(master, False)
             parts = []
             try:
                 while part := os.read(master, 4096):
                     parts.append(part)
-            except OSError:
-                pass  # Linux reports EIO once the other end closes.
+            except BlockingIOError:
+                pass
         finally:
             os.close(master)
-            if slave is not None:
-                os.close(slave)
+            os.close(slave)
         self.assertEqual((result.returncode, result.stdout), (2, b""))
         return b"".join(parts).decode().replace("\r\n", "\n")
 
@@ -387,7 +387,7 @@ class FirstRun(unittest.TestCase):
         guide = (ROOT / "docs/team.md").read_text()
         block = guide.split("## Practice the full CLI workflow", 1)[1].split("```bash\n", 1)[1]
         script = block.split("\n```", 1)[0]
-        output = subprocess.check_output(["timeout", "90", "bash", "-c", script],
+        output = subprocess.check_output(["bash", "-c", script], timeout=90,
                                          cwd=self.root, env=self.env, text=True)
         records = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
         views = [row for row in records if "columns" in row]

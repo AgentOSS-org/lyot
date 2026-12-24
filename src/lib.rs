@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod compat;
 pub mod engine;
+pub mod os;
 pub mod store;
 use engine::Profile;
 use serde::Deserialize;

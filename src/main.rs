@@ -56,12 +56,14 @@ fn read_input() -> Result<String, String> {
         return Err(engine::TOO_LARGE.into());
     }
     if data.iter().all(u8::is_ascii_whitespace) {
-        return Err(
+        return Err(if cfg!(windows) {
+            "No JSON on stdin. Pipe a command that prints JSON, such as type data.json | lyot."
+        } else {
             "No JSON on stdin. Pipe a command that prints JSON, or redirect a file with < data.json."
-                .into(),
-        );
+        }
+        .into());
     }
-    String::from_utf8(data).map_err(|_| "Supply UTF-8 JSON.".into())
+    engine::text(data).ok_or_else(|| "Supply UTF-8 JSON.".into())
 }
 fn encoded<T: Serialize>(value: &T, machine: bool) -> Result<String, String> {
     if machine {
@@ -502,9 +504,12 @@ fn execute(opts: &Cli) -> Result<String, String> {
         }
         Some(Action::Try) => {
             if io::stdin().is_terminal() {
-                return Err(
-                    "Pipe JSON in: your-command | lyot try, or lyot try < data.json.".into(),
-                );
+                return Err(if cfg!(windows) {
+                    "Pipe JSON in: your-command | lyot try, or type data.json | lyot try."
+                } else {
+                    "Pipe JSON in: your-command | lyot try, or lyot try < data.json."
+                }
+                .into());
             }
             let costs = engine::costs(&read_input()?)?;
             return if machine {

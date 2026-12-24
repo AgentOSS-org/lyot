@@ -4,12 +4,14 @@
 
 The built program keeps its real release keys. A stand-in ssh-keygen checks the fixture signature
 with the throwaway key instead, and a stand-in curl reads the release from disk. No network.
+For Linux and macOS. On Windows, tests/installer_real.py and the unit tests of src/update.rs do this.
 """
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -17,7 +19,8 @@ import tarfile
 import tempfile
 
 BIN = Path(sys.argv[1]).resolve()
-ARCHIVE = "lyot-x86_64-unknown-linux-gnu.tar.gz"
+MACHINE = "aarch64" if platform.machine() == "arm64" else platform.machine()
+ARCHIVE = f"lyot-{MACHINE}-{'apple-darwin' if sys.platform == 'darwin' else 'unknown-linux-gnu'}.tar.gz"
 RECEIPT = ".lyot-install.json"
 HERE = subprocess.run([BIN, "--version"], capture_output=True, text=True, check=True).stdout.split()[1]
 
@@ -159,6 +162,7 @@ def main(root):
         ("npm/node_modules/@agentoss/lyot-linux-x64/bin", None, "npm install -g @agentoss/lyot@latest"),
         ("uv/tools/lyot/bin", Path("uv-receipt.toml"), "uv tool upgrade lyot"),
         ("pipx/venvs/lyot/bin", Path("pipx_metadata.json"), "pipx upgrade lyot"),
+        ("uv/cache/archive-v0/F4aVzEC-GXcr2YLn/bin", Path("pyvenv.cfg"), "uvx lyot@latest"),
         ("local/bin", site, "pip install -U lyot"),
     ):
         place = root / where
@@ -180,7 +184,7 @@ def main(root):
         assert not release.log.exists() and digest((place / "lyot").read_bytes()) == digest(BIN.read_bytes())
         done = subprocess.run([link, "update", "--check"], env=env, capture_output=True, text=True, timeout=60)
         assert done.returncode == 0 and done.stdout.endswith(f"Install it with: {command}\n"), done
-    print("PASS copies from npm, uv, pipx and pip name the command that updates them")
+    print("PASS copies from npm, uv, uvx, pipx and pip name the command that updates them")
 
     install()
     release.publish("99.10.0", says="broken")
@@ -191,4 +195,4 @@ def main(root):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="lyot-update.") as tmp:
-        main(Path(tmp))
+        main(Path(tmp).resolve())
