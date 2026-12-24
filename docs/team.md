@@ -63,9 +63,10 @@ The helper `as_member alice` runs Lyot with Alice's private home and token. Rile
   "$server" team grant alice writer > "$lab/alice.token"
   "$server" team grant riley reviewer > "$lab/riley.token"
   "$server" team grant bob reader > "$lab/bob.token"
-  coproc SERVICE { exec "$server" team serve --port 0; }
-  server_pid=$SERVICE_PID
-  read -r -t 15 address <&"${SERVICE[0]}"
+  mkfifo "$lab/address"
+  "$server" team serve --port 0 > "$lab/address" &
+  server_pid=$!
+  read -r -t 15 address < "$lab/address"
   address=${address%/}
   export LYOT_TEAM_PORT=${address##*:}
   as_member() {

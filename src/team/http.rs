@@ -31,7 +31,7 @@ pub(super) fn serve(project: &str, port: u16) -> Result<(), String> {
         .block_on(async {
             let socket = tokio::net::TcpListener::bind(("127.0.0.1", port))
                 .await
-                .map_err(|_| "Cannot listen on the selected team port.")?;
+                .map_err(|e| format!("Cannot listen on the selected team port: {e}."))?;
             let host = socket
                 .local_addr()
                 .map_err(|_| "Cannot read team port.")?

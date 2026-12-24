@@ -40,9 +40,13 @@ def main():
         if node := shutil.which("node"):
             commands["agent"] = [node, "tests/agent.mjs", binary]
     failed = []
-    with ThreadPoolExecutor(4) as pool:
+    # Leave a processor free, because some suites check how fast a reply comes.
+    with ThreadPoolExecutor(max(2, min(4, (os.cpu_count() or 2) - 1))) as pool:
         for name, code, text, seconds in pool.map(lambda c: run(*c), commands.items()):
             print(f"{'PASS' if code == 0 else 'FAIL'} {name} {seconds:.0f}s", flush=True)
+            for line in text.splitlines():
+                if code == 0 and " ms" in line:
+                    print("    " + line)
             if code != 0:
                 failed.append(name)
                 print(f"--- {name} ({code})\n{text[-6000:]}\n---", flush=True)

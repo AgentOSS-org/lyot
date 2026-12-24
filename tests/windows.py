@@ -42,8 +42,8 @@ class Windows(unittest.TestCase):
         subprocess.run(["icacls", path, "/grant", EVERYONE + ":(R)"], check=True, capture_output=True)
 
     def listed(self, path):
-        text = subprocess.run(["icacls", path], check=True, capture_output=True, text=True).stdout
-        return [line for line in text.splitlines() if ":(" in line]
+        text = subprocess.run(["icacls", path], check=True, capture_output=True).stdout
+        return [line for line in text.splitlines() if b":(" in line]
 
     def test_saved_data_is_private_and_in_the_local_folder(self):
         self.call("profile", "update", "ci.checks", "--rows", "/checks", "--keep", "name,result")
@@ -125,6 +125,15 @@ class Windows(unittest.TestCase):
             self.assertIn("http://127.0.0.1:", first_line(p))
             p.send_signal(signal.CTRL_BREAK_EVENT)
             self.assertEqual(p.wait(timeout=10), 0)
+
+    def test_start_time(self):
+        for name, args in [("no saved data", ["--stateless"]), ("saved data", ["ci.checks"])]:
+            times = []
+            for _ in range(8):
+                start = time.perf_counter()
+                self.call(*args, data=CHECKS)
+                times.append((time.perf_counter() - start) * 1000)
+            print(f"{name}: median {sorted(times)[4]:.0f} ms, slowest {max(times):.0f} ms", flush=True)
 
     def test_plain_output(self):
         for args in (["demo"], ["--help"], ["skill"]):
