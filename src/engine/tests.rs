@@ -547,6 +547,33 @@ fn conditions_pick_records_and_never_guess() {
 }
 
 #[test]
+fn a_value_without_digits_is_never_the_number_zero() {
+    let input = r#"[{"id":1,"n":0},{"id":2,"n":""},{"id":3,"n":"-"},{"id":4,"n":"e5"},{"id":5,"n":0.0},{"id":6,"n":1}]"#;
+    for (wanted, expected) in [
+        ("n=", "2"),
+        ("n=-", "3"),
+        ("n=e5", "4"),
+        ("n=-e5", ""),
+        ("n!=", "1,3,4,5,6"),
+        // Zero still matches every way of writing it.
+        ("n=0", "1,5"),
+        ("n=-0.0", "1,5"),
+        ("n=.0", "1,5"),
+        ("n=0e5", "1,5"),
+    ] {
+        let p = Profile {
+            wheres: vec![wanted.into()],
+            keep: vec!["id".into()],
+            format: "compact".into(),
+            ..Profile::default()
+        };
+        let rows: Vec<Value> = serde_json::from_str(&render(input, &p).unwrap().text).unwrap();
+        let found: Vec<_> = rows.iter().map(|r| r["id"].to_string()).collect();
+        assert_eq!(found.join(","), expected, "{wanted}");
+    }
+}
+
+#[test]
 fn marked_text_from_windows_tools_is_read() {
     let json = r#"{"name":"Zoë 🦀"}"#;
     let wide = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
