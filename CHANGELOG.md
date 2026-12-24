@@ -1,5 +1,22 @@
 # Changes
 
+## 0.1.3 · 24 December 2026
+
+**Lyot now runs on macOS and Windows.** There are builds for Macs with Apple silicon or Intel and for 64-bit Windows, next to the one for x86-64 Linux. All of them do the same things and share filters through the same team service.
+
+- On macOS, use the same install command as on Linux.
+- On Windows, run `irm https://get.lyot.dev/install.ps1 | iex` in PowerShell. Your data stays in a folder that only your account, administrators and the system can open. `lyot run` finds programs such as `npm` that are `.cmd` files, and a timeout stops everything the command started. See [Use Lyot on Windows](docs/client.md#use-lyot-on-windows).
+- `lyot update` works on every system. The first Mac and Windows version is this one, so `--version` cannot go further back there.
+
+Smaller changes:
+
+- The installer for macOS and Linux no longer needs Python.
+- JSON, filter files and token files that start with a byte order mark are read, and so are the UTF-16 files that Windows PowerShell writes.
+- The team server handles many requests in a row faster, because it keeps its database open.
+- The team server says why it could not open its port.
+- A command that waits for another one to finish writing gives up after five seconds on every system. On a slow Mac it could wait longer than the team client does.
+- `lyot update` names `uvx lyot@latest` for a copy that `uvx` runs.
+
 ## 0.1.2 · 23 December 2026
 
 Most of this release comes from watching an AI agent use 0.1.1 on real files.

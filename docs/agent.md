@@ -4,7 +4,7 @@ There are two ways to connect an agent. **Start with the skill.** It teaches the
 
 ## Add the skill
 
-[Install Lyot](../README.md#install-on-linux-x86-64), then run this once.
+[Install Lyot](../README.md#install), then run this once.
 
 ```sh
 mkdir -p ~/.agents/skills/lyot ~/.claude/skills/lyot
@@ -13,6 +13,15 @@ cp ~/.agents/skills/lyot/SKILL.md ~/.claude/skills/lyot/SKILL.md
 ```
 
 The skill is [one short Markdown file](../skills/lyot/SKILL.md). Read it before you install it. From a checkout, copy `skills/lyot/SKILL.md` instead of downloading it. `lyot skill` prints the copy built into your version.
+
+In PowerShell on Windows, `~` in the table below is your profile folder:
+
+```powershell
+foreach ($d in '.agents', '.claude') {
+  mkdir -Force "$HOME\$d\skills\lyot" | Out-Null
+  irm https://raw.githubusercontent.com/AgentOSS-org/lyot/main/skills/lyot/SKILL.md -OutFile "$HOME\$d\skills\lyot\SKILL.md"
+}
+```
 
 | Agent | Reads the skill from | Call it by name | Checked |
 | --- | --- | --- | --- |
@@ -47,7 +56,7 @@ The agent should run a `lyot` command and read three rows. That is 30 tokens ins
 
 ### If it does not work
 
-- **`lyot: command not found`.** The agent’s shell needs `~/.local/bin` on its PATH. Add it to your shell profile and restart the agent.
+- **`lyot: command not found`.** The agent’s shell needs `~/.local/bin` on its PATH. Add it to your shell profile and restart the agent. On Windows the installer adds its folder for you, and programs that were already open need a restart to see it.
 - **`Other accounts can write to a parent of the Lyot data directory`.** Lyot will not save data under a folder that other accounts can write to. The message names the folders and the `chmod go-w` command that fixes them.
 - **`Lyot can't confirm who owns the path to its saved data`.** The Codex sandbox on Linux hides folder owners, so saved filters and history do not work there. Use `--stateless`, which the skill does by default.
 

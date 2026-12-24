@@ -89,7 +89,7 @@ class Website(unittest.TestCase):
             status, _, page = get("/downloads")
             self.assertEqual(status, 200)
             self.assertIn(b'rel="canonical" href="https://get.lyot.dev/"', page)
-            self.assertIn(b'href="https://lyot.dev/docs#build">Install Lyot on Linux</a>', page)
+            self.assertIn(b'href="https://lyot.dev/docs#build">Install Lyot</a>', page)
             self.assertNotIn(b"install.sh", page)
             files = {}
             for name in ("build-report.json", "build-errors.json", "build-runs.json"):

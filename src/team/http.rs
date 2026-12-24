@@ -17,13 +17,16 @@ struct Team {
     slots: Arc<tokio::sync::Semaphore>,
 }
 pub(super) fn serve(project: &str, port: u16) -> Result<(), String> {
-    let project_id = Store::team(project)?.project_id()?;
+    // Each request opens its own connection. Without this one, the last of them
+    // to close would write back and delete the log after every request.
+    let open = Store::team(project)?;
+    let project_id = open.project_id()?;
     if crate::server::team_asset("index.html").is_none()
         || crate::server::team_asset("app.js").is_none()
     {
         return Err("Team console assets missing. Rebuild the executable.".into());
     }
-    tokio::runtime::Builder::new_multi_thread()
+    let served = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
@@ -31,14 +34,12 @@ pub(super) fn serve(project: &str, port: u16) -> Result<(), String> {
         .block_on(async {
             let socket = tokio::net::TcpListener::bind(("127.0.0.1", port))
                 .await
-                .map_err(|_| "Cannot listen on the selected team port.")?;
+                .map_err(|e| format!("Cannot listen on the selected team port: {e}."))?;
             let host = socket
                 .local_addr()
                 .map_err(|_| "Cannot read team port.")?
                 .to_string();
-            let mut term =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .map_err(|_| "Cannot handle shutdown.")?;
+            let shutdown = lyot::os::shutdown().map_err(|_| "Cannot handle shutdown.")?;
             println!("http://{host}/");
             std::io::stdout()
                 .flush()
@@ -50,12 +51,12 @@ pub(super) fn serve(project: &str, port: u16) -> Result<(), String> {
                 slots: Arc::new(tokio::sync::Semaphore::new(4)),
             }));
             axum::serve(socket, app)
-                .with_graceful_shutdown(async move {
-                    tokio::select! {_=term.recv()=>{},_=tokio::signal::ctrl_c()=>{}}
-                })
+                .with_graceful_shutdown(shutdown)
                 .await
                 .map_err(|_| "Cannot serve team API.".to_owned())
-        })
+        });
+    drop(open);
+    served
 }
 fn fail(status: Status, error: &str) -> Response {
     let mut response = (status, Json(json!({"error":error}))).into_response();

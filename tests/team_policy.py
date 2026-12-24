@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -331,8 +332,9 @@ class TeamPolicy(unittest.TestCase):
         secrets.append(local["entry"]["id"].encode())
         files = list((self.lab.root / "server" / "teams").glob("*.sqlite3*"))
         self.assertTrue(files)
-        for file in files:
-            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":  # tests/windows.py checks access lists instead.
+            for file in files:
+                self.assertEqual(file.stat().st_mode & 0o777, 0o600)
         for data in [json.dumps(state).encode(), *(file.read_bytes() for file in files)]:
             self.assertFalse(any(secret in data for secret in secrets), "A private value escaped")
 

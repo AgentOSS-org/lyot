@@ -2,7 +2,7 @@
 
 **Bug reports and ideas are welcome. We are not taking pull requests from outside yet.** [Open an issue](https://github.com/AgentOSS-org/lyot/issues/new/choose) and tell us what happened.
 
-- **Bug:** include `lyot --version`, your Linux distribution, the command you ran, what you expected and what you got.
+- **Bug:** include `lyot --version`, your operating system, the command you ran, what you expected and what you got.
 - **Idea:** describe the task you were doing and where Lyot got in the way.
 - **JSON that filters badly:** include a small made-up example with the same shape.
 

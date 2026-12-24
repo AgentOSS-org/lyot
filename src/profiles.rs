@@ -3,28 +3,19 @@ use crate::{
     engine::{self, Profile},
     store::{Named, Store},
 };
-use rustix::fs::{self, Mode, OFlags, ResolveFlags};
-use std::{fs::File, io::Read, path::Path};
+use std::{io::Read, path::Path};
 
 fn read_profile(path: &Path) -> Result<Profile, String> {
     let invalid = "Use a regular, readable profile file without symlinks.";
-    let fd = fs::openat2(
-        fs::CWD,
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
-        Mode::empty(),
-        ResolveFlags::NO_SYMLINKS,
-    )
-    .map_err(|_| invalid)?;
-    let file = File::from(fd);
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return Err(invalid.into());
-    }
-    let mut data = String::new();
-    file.take(65537)
-        .read_to_string(&mut data)
-        .map_err(|_| "Profile must be readable UTF-8.")?;
-    if data.len() > 65536 || !data.trim_start().starts_with('{') {
+    let file = lyot::os::open_plain(path).map_err(|_| invalid)?;
+    let unreadable = "Profile must be readable UTF-8.";
+    let mut data = Vec::new();
+    file.take(131_073)
+        .read_to_end(&mut data)
+        .map_err(|_| unreadable)?;
+    let large = data.len() > 131_072;
+    let data = engine::text(data).ok_or(unreadable)?;
+    if large || data.len() > 65536 || !data.trim_start().starts_with('{') {
         return Err("Expected a JSON profile object up to 64 KiB.".into());
     }
     let profile: Profile = serde_json::from_str(&data).map_err(|e| {

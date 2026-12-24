@@ -2,7 +2,7 @@
 
 For a shared installation, start one project service using the team instructions below. Every member opens the same dashboard with their own credentials. For a single workspace, the optional `ui` command serves its read-only usage summary.
 
-The [Linux installer](https://lyot.dev/docs#build) places the server in `~/.local/bin`. Run `~/.local/bin/lyot-server doctor` to check your setup or `~/.local/bin/lyot-server ui` to open the personal dashboard.
+The [installer](https://lyot.dev/docs#build) sets up the server next to `lyot`. Run `lyot-server doctor` to check your setup or `lyot-server ui` to open the personal dashboard. The server runs on macOS, Linux and Windows. The [launch, backup and service scripts](deploy.md) need Linux.
 
 ## Use a standalone server archive
 

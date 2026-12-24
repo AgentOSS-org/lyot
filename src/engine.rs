@@ -25,6 +25,23 @@ use tiktoken_rs::{CoreBPE, cl100k_base_singleton, o200k_base_singleton};
 
 /// The caller should enforce this limit before buffering a stream.
 pub const INPUT_LIMIT: usize = 64 * 1024 * 1024;
+
+/// Text from a file or another program. Windows tools can mark the start of
+/// UTF-8, and Windows PowerShell writes files as UTF-16 with a mark.
+pub fn text(mut data: Vec<u8>) -> Option<String> {
+    if let Some(wide) = data.strip_prefix(b"\xff\xfe") {
+        let (units, rest) = wide.as_chunks::<2>();
+        let units = units.iter().map(|u| u16::from_le_bytes(*u));
+        return rest
+            .is_empty()
+            .then(|| char::decode_utf16(units).collect::<Result<_, _>>().ok())?;
+    }
+    // Windows PowerShell can add the mark more than once.
+    while data.starts_with(b"\xef\xbb\xbf") {
+        data.drain(..3);
+    }
+    String::from_utf8(data).ok()
+}
 pub const TOO_LARGE: &str = "Input exceeds 64 MiB. Ask for fewer records.";
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const OVERSIZE: &str =
