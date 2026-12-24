@@ -1,13 +1,14 @@
 name: macOS and Windows
 
-# Linux is built and tested in ci.yml and by the release tools. This builds the
-# other systems on their own machines, because they cannot be tested anywhere else.
-# On a version tag it also uploads the archives to a draft release. The release
-# tools find this file by its name, then sign and publish what it built.
+# Linux is built and tested in ci.yml and by the release tools. This builds and tests
+# the other systems on their own machines, because that works nowhere else.
+#
+# It runs for a release: by hand on the release branch before the merge, then on the
+# signed tag, where it also uploads the archives to a draft release. To try a change on
+# macOS and Windows, start it by hand on your branch. The release tools look for the
+# name of this file, of each "Build" job and of "Tests on Windows".
 on:
-  pull_request:
   push:
-    branches: [main, develop]
     tags: ["v*.*.*"]
   workflow_dispatch:
 
@@ -16,7 +17,7 @@ permissions:
 
 concurrency:
   group: release-desktop-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   CARGO_TERM_COLOR: never
@@ -24,8 +25,8 @@ env:
   COPYFILE_DISABLE: "1"
 
 jobs:
-  desktop:
-    name: ${{ matrix.target }}
+  build:
+    name: Build ${{ matrix.archive }}
     strategy:
       fail-fast: false
       matrix:
@@ -48,7 +49,7 @@ jobs:
         run: |
           channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
           [ -n "$channel" ] || { echo "rust-toolchain.toml names no channel" >&2; exit 1; }
-          rustup toolchain install "$channel" --profile minimal --component clippy --no-self-update --target "${{ matrix.target }}"
+          rustup toolchain install "$channel" --profile minimal --no-self-update --target "${{ matrix.target }}"
       - name: Build
         run: cargo build --locked --release --bins -p lyot --target "${{ matrix.target }}"
       - name: Run each program once
@@ -77,32 +78,59 @@ jobs:
             tar -C dist/stage -czf "dist/${{ matrix.archive }}" .
           fi
       - name: Install it, use it and remove it
-        if: ${{ !cancelled() }}
         timeout-minutes: 8
         run: |
           py="$(command -v python3 || command -v python)"
           "$py" tests/installer_real.py "dist/${{ matrix.archive }}"
-      # The same commit passed these before it was tagged.
-      - name: Lint and unit tests
-        if: ${{ !cancelled() && github.ref_type != 'tag' }}
-        run: |
-          cargo clippy --locked --release --all-targets -p lyot -p lyot-windows --target "${{ matrix.target }}" -- -D warnings
-          cargo test --locked --release --no-fail-fast -p lyot -p lyot-windows --target "${{ matrix.target }}"
-      - name: Integration suites
-        if: ${{ !cancelled() && github.ref_type != 'tag' }}
-        run: |
-          py="$(command -v python3 || command -v python)"
-          "$py" tests/suites.py "target/${{ matrix.target }}/release/lyot${{ matrix.exe }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.archive }}
           path: dist/${{ matrix.archive }}
           if-no-files-found: error
 
+  test:
+    name: Tests on ${{ matrix.system }}
+    # The same files passed these before they were tagged.
+    if: github.ref_type != 'tag'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: macOS, os: macos-15 }
+          - { system: macOS (Intel), os: macos-15-intel }
+          - { system: Windows, os: windows-latest, exe: .exe }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep the line endings of the repo
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain pinned in rust-toolchain.toml
+        run: |
+          channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
+          [ -n "$channel" ] || { echo "rust-toolchain.toml names no channel" >&2; exit 1; }
+          rustup toolchain install "$channel" --profile minimal --component clippy --no-self-update
+      - name: Unit tests
+        run: cargo test --locked --release --no-fail-fast -p lyot -p lyot-windows
+      - name: Integration suites
+        if: ${{ !cancelled() }}
+        run: |
+          cargo build --locked --release --bins -p lyot
+          py="$(command -v python3 || command -v python)"
+          "$py" tests/suites.py "target/release/lyot${{ matrix.exe }}"
+      - name: Lint
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --release --all-targets -p lyot -p lyot-windows -- -D warnings
+
   draft:
     name: Upload to the draft release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: desktop
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
