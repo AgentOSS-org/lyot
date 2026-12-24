@@ -36,6 +36,8 @@ signal-hook = "0.4"
 [target.'cfg(windows)'.dependencies]
 lyot-windows = { path = "crates/lyot-windows" }
 [dev-dependencies]
+fancy-regex = "0.19.2"
+regex-syntax = "0.8.12"
 tempfile = "3.27"
 [profile.release]
 strip = true
