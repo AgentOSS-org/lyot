@@ -67,6 +67,9 @@ impl Folder {
             Mode::RUSR | Mode::WUSR,
         ) {
             Ok(f) => {
+                // A umask can take the owner's bits away. This file is new
+                // and ours, so give it the mode every later check expects.
+                fs::fchmod(&f, Mode::RUSR | Mode::WUSR).map_err(|_| BAD_FILE)?;
                 drop(f);
                 fs::fsync(&self.0).map_err(|_| BAD_FILE.into())
             }
@@ -153,11 +156,13 @@ fn private_dir(path: &Path) -> Result<OwnedFd> {
         };
         walked.push(name);
         let last = walked == path;
+        let mut made = false;
         let next = match enter(&dir, name, last) {
             Ok(child) => child,
             Err(Errno::NOENT) => {
                 match fs::mkdirat(&dir, name, Mode::RWXU) {
-                    Ok(()) | Err(Errno::EXIST) => (),
+                    Ok(()) => made = true,
+                    Err(Errno::EXIST) => (),
                     Err(Errno::ROFS) => return Err(READ_ONLY.into()),
                     Err(_) => return Err(NO_ACCESS.into()),
                 }
@@ -165,7 +170,13 @@ fn private_dir(path: &Path) -> Result<OwnedFd> {
             }
             Err(e) => return Err(refused(e, &dir, name, last, uid)),
         };
-        let meta = fs::fstat(&next).map_err(|_| NO_ACCESS)?;
+        let mut meta = fs::fstat(&next).map_err(|_| NO_ACCESS)?;
+        // A umask can take the owner's bits away. A directory made here gets
+        // them back, or the next run could not use what this one left behind.
+        if made && meta.st_uid == uid && meta.st_mode & 0o777 != 0o700 {
+            let _ = fs::fchmod(&next, Mode::RWXU);
+            meta = fs::fstat(&next).map_err(|_| NO_ACCESS)?;
+        }
         if meta.st_uid != uid && meta.st_uid != 0 {
             return Err(foreign(meta.st_uid).into());
         }
