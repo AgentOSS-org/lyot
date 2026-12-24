@@ -2,6 +2,11 @@
 //! types. Every test here failed once, or guards a limit that hostile input
 //! leans on. The general rules are in tests/properties.rs.
 use lyot::engine::{self, Profile};
+use std::time::{Duration, Instant};
+
+/// Far more than a linear pass needs on a busy machine, and far less than
+/// the quadratic ones took.
+const PROMPT: Duration = Duration::from_secs(3);
 
 fn filter(input: &str, keep: &[&str], wheres: &[&str]) -> Result<String, String> {
     let profile = Profile {
@@ -28,4 +33,20 @@ fn an_empty_where_value_is_empty_text_and_never_zero() {
     for zero in ["0", "-0", "0.0", ".0", "0e9"] {
         assert_eq!(ids(&format!("n={zero}")), r#"[{"id":1},{"id":3},{"id":4}]"#);
     }
+}
+
+#[test]
+fn many_byte_order_marks_are_dropped_in_one_pass() {
+    // 0.1.4 moved the whole input once for every mark. These 2.4 MB took 40
+    // seconds, and 64 MiB would have taken hours.
+    let mut data = b"\xef\xbb\xbf".repeat(800_000);
+    data.extend_from_slice(b"[1]");
+    let start = Instant::now();
+    assert_eq!(engine::text(data).as_deref(), Some("[1]"));
+    assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
+    assert_eq!(engine::text(b"\xef\xbb\xbf".to_vec()).as_deref(), Some(""));
+    assert_eq!(engine::text(b"\xef\xbb[1]".to_vec()), None);
+    // Only whole marks at the very start go.
+    let text = engine::text(b"\xef\xbb\xbf\xef\xbb\xbf\"\xef\xbb\xbf\"".to_vec());
+    assert_eq!(text.as_deref(), Some("\"\u{feff}\""));
 }
