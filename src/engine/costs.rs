@@ -249,12 +249,14 @@ fn subject(doc: &Node<'_>) -> Result<Subject, String> {
             let (mut path, mut node) = (Vec::new(), doc);
             while let Node::Object(fields) = node {
                 let mut next = None;
+                // Measure this object once, not again for each of its fields.
+                let mut whole = None;
                 for (key, inner) in fields {
                     if let Node::Object(names) = inner
                         && !names.is_empty()
                         && printable(key)
                         && (fields.len() == 1
-                            || !by_name(names) && size(inner)? * 10 >= size(node)? * 9)
+                            || !by_name(names) && size(inner)? * 10 >= once(&mut whole, node)? * 9)
                     {
                         next = Some((key, inner));
                     }
@@ -432,6 +434,13 @@ fn size<T: Serialize + ?Sized>(value: &T) -> Result<usize, String> {
     serde_json::to_vec(value)
         .map(|v| v.len())
         .map_err(|_| "Unable to measure this input.".into())
+}
+
+fn once(known: &mut Option<usize>, node: &Node<'_>) -> Result<usize, String> {
+    match *known {
+        Some(bytes) => Ok(bytes),
+        None => Ok(*known.insert(size(node)?)),
+    }
 }
 
 fn empty_list(doc: &Node<'_>) -> Option<String> {

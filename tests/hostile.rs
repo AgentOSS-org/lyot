@@ -50,3 +50,17 @@ fn many_byte_order_marks_are_dropped_in_one_pass() {
     let text = engine::text(b"\xef\xbb\xbf\xef\xbb\xbf\"\xef\xbb\xbf\"".to_vec());
     assert_eq!(text.as_deref(), Some("\"\u{feff}\""));
 }
+
+#[test]
+fn try_reads_a_wide_object_in_one_pass() {
+    // Many fields that each hold a small object of its own. 0.1.4 measured
+    // the whole object again for every field. These 700 KB took 110 seconds,
+    // and each doubling took almost four times as long.
+    let field = |i: usize| format!(r#""k{i}":{{"u{i}":1}}"#);
+    let fields: Vec<_> = (0..30_000).map(field).collect();
+    let input = format!("{{{}}}", fields.join(","));
+    let start = Instant::now();
+    let costs = engine::costs(&input).unwrap();
+    assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
+    assert_eq!((costs.records, costs.field_count), (1, 30_000));
+}
