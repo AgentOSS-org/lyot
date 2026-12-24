@@ -4,12 +4,15 @@
 //! Every run gets a temporary home. Nothing here uses the network.
 #![cfg(unix)]
 
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use std::{
     fs,
     io::Write,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
+    process::{Child, Command, ExitStatus, Output, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
 };
 
 const LYOT: &str = env!("CARGO_BIN_EXE_lyot");
@@ -62,6 +65,68 @@ fn finish(command: &mut Command, input: &str) -> Output {
     match child.wait_with_output() {
         Ok(done) => done,
         Err(e) => panic!("{command:?} did not end: {e}"),
+    }
+}
+
+/// Look every few milliseconds, for at most ten seconds.
+fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(found) = look() {
+            return found;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no {what}");
+        sleep(Duration::from_millis(5));
+    }
+}
+
+/// The process numbers a command wrote to this file, once all are there.
+fn pids(file: &Path, count: usize) -> Vec<Pid> {
+    wait_for("process numbers", || {
+        let text = fs::read_to_string(file).ok()?;
+        let found: Vec<Pid> = text
+            .split_whitespace()
+            .filter_map(|n| Pid::from_raw(n.parse().ok()?))
+            .collect();
+        (text.ends_with('\n') && found.len() == count).then_some(found)
+    })
+}
+
+fn gone(pid: Pid) -> bool {
+    test_kill_process(pid).is_err()
+}
+
+/// Whether all of these end within five seconds. What is left is stopped,
+/// so that a failed check leaves nothing running.
+fn all_gone(pids: &[Pid]) -> bool {
+    let start = Instant::now();
+    while !pids.iter().all(|pid| gone(*pid)) {
+        if start.elapsed() > Duration::from_secs(5) {
+            for pid in pids {
+                let _ = kill_process(*pid, Signal::KILL);
+            }
+            return false;
+        }
+        sleep(Duration::from_millis(5));
+    }
+    true
+}
+
+/// How the program ended, or nothing if it still ran after five seconds.
+fn ended(child: &mut Child) -> Option<ExitStatus> {
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if start.elapsed() < Duration::from_secs(5) => {
+                sleep(Duration::from_millis(5));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
     }
 }
 
@@ -148,5 +213,32 @@ fn a_rules_file_opens_without_openat2() {
             !done.status.success() && said.contains("without symlinks"),
             "{said}"
         );
+    }
+}
+
+#[test]
+fn every_signal_that_stops_lyot_stops_the_command() {
+    // The last one is Ctrl+\ on a keyboard.
+    for signal in [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT] {
+        let home = Home::new();
+        let list = home.path.join("pids");
+        let started = home
+            .command(LYOT)
+            .args(["--stateless", "run", "--timeout", "30", "--", "sh", "-c"])
+            .arg("sleep 600 & echo $$ $! > \"$0\"; wait")
+            .arg(&list)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let Ok(mut lyot) = started else {
+            panic!("cannot start lyot");
+        };
+        let command = pids(&list, 2);
+        assert!(kill_process(Pid::from_child(&lyot), signal).is_ok());
+        let status = ended(&mut lyot);
+        assert!(all_gone(&command), "{signal:?} left the command running");
+        // Lyot ends itself, after it stopped the command and said so.
+        assert_eq!(status.and_then(|s| s.code()), Some(1), "{signal:?}");
     }
 }

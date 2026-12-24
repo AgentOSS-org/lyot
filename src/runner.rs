@@ -221,7 +221,7 @@ fn read(mut pipe: ChildStdout) -> Result<Receiver<io::Result<Vec<u8>>>, String> 
 #[cfg(unix)]
 mod platform {
     use rustix::process::{Pid, Signal, kill_process_group};
-    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
     use std::{
         ffi::{OsStr, OsString},
         io,
@@ -238,7 +238,9 @@ mod platform {
     impl Tree {
         pub(super) fn new() -> Result<Self, String> {
             let stop = Arc::new(AtomicBool::new(false));
-            for signal in [SIGTERM, SIGINT, SIGHUP] {
+            // Ctrl+\ is on the list because it would otherwise end Lyot alone
+            // and leave the command running.
+            for signal in [SIGTERM, SIGINT, SIGHUP, SIGQUIT] {
                 signal_hook::flag::register(signal, Arc::clone(&stop))
                     .map_err(|_| "Could not register cancellation handlers.")?;
             }
