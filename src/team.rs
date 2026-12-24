@@ -234,8 +234,8 @@ fn team_var(key: &str) -> Option<std::ffi::OsString> {
 }
 
 fn credentials(file: Option<&str>) -> Result<String> {
-    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
-    use std::{fs::File, io::Read, os::unix::fs::MetadataExt, path::Path};
+    use lyot::os;
+    use std::{io::Read, path::Path};
     if let Some(path) = file
         .map(std::ffi::OsString::from)
         .or_else(|| team_var("TEAM_TOKEN_FILE"))
@@ -248,27 +248,15 @@ fn credentials(file: Option<&str>) -> Result<String> {
         if !path.is_absolute() {
             return Err(err.into());
         }
-        let file = File::from(
-            openat2(
-                CWD,
-                path,
-                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
-                Mode::empty(),
-                ResolveFlags::NO_SYMLINKS,
-            )
-            .map_err(|_| err)?,
-        );
-        let m = file.metadata().map_err(|_| err)?;
-        if !m.is_file()
-            || m.uid() != rustix::process::geteuid().as_raw()
-            || m.mode() & 0o077 != 0
-            || m.nlink() != 1
-            || m.len() > 66
-        {
+        let file = os::open_plain(path).map_err(|_| err)?;
+        if !os::owner_only(&file) {
             return Err(err.into());
         }
-        let mut text = String::new();
-        file.take(67).read_to_string(&mut text).map_err(|_| err)?;
+        // 64 characters and a line ending, or twice that and a mark when
+        // Windows PowerShell wrote the file.
+        let mut data = Vec::new();
+        file.take(135).read_to_end(&mut data).map_err(|_| err)?;
+        let text = engine::text(data).filter(|t| t.len() <= 66).ok_or(err)?;
         return Ok(text.trim_end_matches(['\r', '\n']).to_string());
     }
     team_var("TEAM_TOKEN")

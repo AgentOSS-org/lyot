@@ -1,6 +1,6 @@
 # Local storage and recovery
 
-Lyot uses one SQLite database per workspace. A workspace separates projects for the same Linux user. Anyone who can act as that user can open another workspace. Use separate OS accounts for people who should not see each other's data.
+Lyot uses one SQLite database per workspace. A workspace separates projects for the same user account. Anyone who can act as that user can open another workspace. Use separate OS accounts for people who should not see each other's data.
 
 ## Decide what to retain
 
@@ -49,13 +49,18 @@ The first applicable location holds `WORKSPACE.sqlite3` and SQLite sidecars.
 
 1. `$LYOT_HOME` when supplied
 2. `$FIELDKEEP_HOME` when supplied and `$LYOT_HOME` is absent
-3. The `lyot` directory under `$XDG_DATA_HOME`, or under `$HOME/.local/share` if the XDG setting is absent or empty. If only the older `fieldkeep` directory exists there, Lyot uses it. See [migration](migration.md) before selecting a backup directory.
+3. On Windows, `%LOCALAPPDATA%\lyot\data`
+4. On macOS and Linux, the `lyot` directory under `$XDG_DATA_HOME`, or under `$HOME/.local/share` if the XDG setting is absent or empty. If only the older `fieldkeep` directory exists there, Lyot uses it. See [migration](migration.md) before selecting a backup directory.
 
 Use an absolute path on a local filesystem that supports file locks and SQLite WAL. Let Lyot create its private directory, or create a new one with mode 0700. Do not point it at a shared project folder. The application opens each ancestor without following symlinks, checks ownership and rejects non-sticky ancestors that other accounts can write to. It rejects linked or nonprivate database files and sidecars. When it refuses a directory, the error names the problem and usually the command that fixes it.
 
 Ubuntu, Debian and other distributions give each user a private group and create group-writable folders. Lyot accepts a group-writable ancestor when the group is your primary group, has your username and has no other member in `/etc/passwd` or `/etc/group`. It still refuses the ancestor if that cannot be confirmed, or if the folder has an access list. Accounts from a directory service such as LDAP are not in those files, so Lyot cannot see one that shares your group number. The data directory itself always needs mode 0700.
 
-The database and its sidecars should be regular files owned by the current user with mode 0600. The source and workspace names accept 1–96 ASCII letters, digits, dots, underscores and hyphens, beginning with a letter or digit.
+macOS puts every account in one shared group, so a group-writable ancestor is always refused there. As in SSH, only permission bits are checked on macOS, not access lists you added yourself.
+
+On Windows, access lists take the place of modes. Lyot creates its folder so that only your account, administrators and the system can open it, whatever the parent folder allows. It refuses a folder, database or token file that any other account can open, and any path through a symlink or junction.
+
+On macOS and Linux, the database and its sidecars should be regular files owned by the current user with mode 0600. The source and workspace names accept 1–96 ASCII letters, digits, dots, underscores and hyphens, beginning with a letter or digit.
 
 ## Recover a workspace
 

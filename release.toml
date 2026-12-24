@@ -1,4 +1,4 @@
-# Signed Linux distribution settings.
+# Signed release settings.
 schema = 1
 
 [project]
@@ -21,10 +21,10 @@ feedback = false
 leads = false
 
 [artifacts]
-macos_targets = []
-windows_targets = []
-macos_bins = []
-windows_bins = []
+macos_targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+windows_targets = ["x86_64-pc-windows-msvc"]
+macos_bins = ["lyot", "lyot-server"]
+windows_bins = ["lyot.exe", "lyot-server.exe"]
 linux_targets = ["x86_64-unknown-linux-gnu"]
 linux_bins = ["lyot", "lyot-server"]
 cargo_packages = ["lyot"]

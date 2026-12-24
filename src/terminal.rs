@@ -36,7 +36,13 @@ fn strong(text: &str, style: bool) -> String {
 }
 pub fn styled() -> bool {
     env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
-        && env::var_os("TERM").is_some_and(|v| v != "dumb")
+        && env::var_os("TERM").map_or_else(windows_terminal, |v| v != "dumb")
+}
+
+// Windows sets no TERM. Windows Terminal shows bold text and names itself. An
+// old console can print the codes instead, so it gets plain text.
+fn windows_terminal() -> bool {
+    env::var_os("WT_SESSION").is_some()
 }
 
 pub fn commas(n: i64) -> String {

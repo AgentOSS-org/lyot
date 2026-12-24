@@ -3,7 +3,6 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
-import select
 import sqlite3
 import subprocess
 import sys
@@ -11,7 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"examples"))
-from team_demo import sandbox, CHECKS
+from team_demo import CHECKS, first_line, sandbox
 
 BIN = Path(sys.argv.pop(1)).resolve() if len(sys.argv)>1 else ROOT/"target/release/lyot"
 
@@ -122,7 +121,8 @@ class TeamSync(unittest.TestCase):
         env=t.env("bob")
         del env["LYOT_TEAM_TOKEN"]
         env["LYOT_TEAM_TOKEN_FILE"]=str(path)
-        for mode,success in [(0o644,False),(0o600,True)]:
+        # tests/windows.py shares a token file through its access list.
+        for mode,success in [(0o600,True)] if os.name=="nt" else [(0o644,False),(0o600,True)]:
             path.chmod(mode)
             p=subprocess.run([BIN,"team","state"],capture_output=True,env=env,timeout=12)
             self.assertEqual(p.returncode==0,success)
@@ -137,8 +137,7 @@ class TeamSync(unittest.TestCase):
                               stdout=subprocess.PIPE,env=t.env("bob")) as proc:
             try:
                 def revision():
-                    self.assertTrue(select.select([proc.stdout],[],[],16)[0])
-                    return json.loads(proc.stdout.readline())["profiles"][0]["team"]
+                    return json.loads(first_line(proc,16))["profiles"][0]["team"]
                 self.assertEqual(revision(),1)
                 t.run("riley","team","approve",self.pending)
                 self.assertEqual(revision(),2)
