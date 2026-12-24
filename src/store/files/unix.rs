@@ -96,9 +96,25 @@ fn closed(mode: fs::RawMode) -> String {
     )
 }
 
-// Open the next directory of the path without following a link.
-fn enter(dir: &OwnedFd, name: &OsStr) -> rustix::io::Result<OwnedFd> {
-    fs::openat(dir, name, DIRECTORY, Mode::empty())
+// A directory above the data only has to let this account pass. Some
+// computers keep /home closed to listing, for example with mode 711.
+#[cfg(target_os = "linux")]
+fn pass(dir: &OwnedFd, name: &OsStr) -> rustix::io::Result<OwnedFd> {
+    fs::openat(dir, name, DIRECTORY | OFlags::PATH, Mode::empty())
+}
+#[cfg(not(target_os = "linux"))]
+fn pass(_: &OwnedFd, _: &OsStr) -> rustix::io::Result<OwnedFd> {
+    Err(Errno::ACCESS)
+}
+
+// Open the next directory of the path without following a link. The handle
+// of a directory that may only be passed cannot read its access list, and
+// `accounts::shared` then counts it as shared whenever its mode allows that.
+fn enter(dir: &OwnedFd, name: &OsStr, last: bool) -> rustix::io::Result<OwnedFd> {
+    match fs::openat(dir, name, DIRECTORY, Mode::empty()) {
+        Err(Errno::ACCESS) if !last => pass(dir, name),
+        other => other,
+    }
 }
 
 // Why a directory of the path did not open. This only picks the message.
@@ -137,7 +153,7 @@ fn private_dir(path: &Path) -> Result<OwnedFd> {
         };
         walked.push(name);
         let last = walked == path;
-        let next = match enter(&dir, name) {
+        let next = match enter(&dir, name, last) {
             Ok(child) => child,
             Err(Errno::NOENT) => {
                 match fs::mkdirat(&dir, name, Mode::RWXU) {
@@ -145,7 +161,7 @@ fn private_dir(path: &Path) -> Result<OwnedFd> {
                     Err(Errno::ROFS) => return Err(READ_ONLY.into()),
                     Err(_) => return Err(NO_ACCESS.into()),
                 }
-                enter(&dir, name).map_err(|e| refused(e, &dir, name, last, uid))?
+                enter(&dir, name, last).map_err(|e| refused(e, &dir, name, last, uid))?
             }
             Err(e) => return Err(refused(e, &dir, name, last, uid)),
         };
@@ -289,6 +305,35 @@ mod tests {
         }
         set_mode(&home, 0o700);
         assert!(private_dir(&home).is_ok());
+    }
+
+    // A directory that may be passed but not listed, as /home is on computers
+    // that keep the list of accounts to themselves.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_parent_that_cannot_be_listed_still_leads_to_the_data() {
+        let (_dir, parent) = scratch();
+        let closed = parent.join("closed");
+        let home = closed.join("deeper").join("state");
+        std::fs::create_dir(&closed).unwrap();
+        set_mode(&closed, 0o311);
+        let opened = super::super::open(&home, "demo");
+        let again = super::super::open(&home, "demo");
+        // The data directory itself must still be one that can be listed.
+        let unreadable = opened.is_ok().then(|| {
+            set_mode(&home, 0o300);
+            let error = private_dir(&home).err().unwrap_or_default();
+            set_mode(&home, 0o700);
+            error
+        });
+        // Open it again before any check can fail, so the test can clean up.
+        set_mode(&closed, 0o700);
+        assert!(opened.is_ok() && again.is_ok(), "{:?}", opened.err());
+        let unreadable = unreadable.unwrap();
+        assert!(unreadable.contains("mode is 300"), "{unreadable}");
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&home), 0o700);
+        assert_eq!(mode(&home.join("demo.sqlite3")), 0o600);
     }
 
     #[test]
