@@ -11,6 +11,8 @@ ALLOWED_SIGNERS_CONTENT='release@agentoss.org namespaces="agentoss-release" ecds
 release@agentoss.org namespaces="agentoss-release" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPgbvJxlLB1rXyDaTJ2s2CBWQrOzMBv7tqCkdUP9Eo9whoEuFv6HIR+iTS2xruaj7oGCwD0fZz81Mxs/HSFnjiM='
 HOST="https://get.lyot.dev"
 RECEIPT=".lyot-install.json"
+# Seconds without progress before a download counts as stuck.
+STALL=30
 work="" stage="" changed=""
 
 usage() {
@@ -114,10 +116,13 @@ has_glibc() {
     [ -e /lib64/ld-linux-x86-64.so.2 ]
 }
 
+# Downloads $1 into $work. Gives up after $2 seconds, after $STALL seconds without progress,
+# and when the file would grow past $3 bytes.
 fetch() {
-    path=$1
+    path=$1 blocks=$(($3 / 512))
     file="$work/${path##*/}"
-    set -- -fsS --proto =https --tlsv1.2 -o "$file" --connect-timeout 20 "$HOST/$path"
+    set -- -fsS --proto =https --tlsv1.2 -o "$file" --connect-timeout 20 --max-time "$2" \
+        --speed-time "$STALL" --speed-limit 100 --max-filesize "$3" "$HOST/$path"
     # The staging verifier rewrites HOST only in its disposable copy.
     if [ "$HOST" = "https://staging-get.lyot.dev" ]; then
         facts "$HOME/.curlrc"
@@ -127,12 +132,19 @@ fetch() {
         esac
         set -- --config "$HOME/.curlrc" "$@"
     fi
-    curl -q "$@" || die "cannot download $path from ${HOST#https://}. Nothing changed. Check your connection, then try again."
+    # An older curl only counts the bytes when the server states the length. The limit of the
+    # shell holds for every curl. Without the trap, the system would end curl with a core dump.
+    (
+        command trap '' XFSZ 2>/dev/null || :
+        ulimit -f "$blocks" 2>/dev/null || :
+        exec curl -q "$@"
+    ) || die "cannot download $path from ${HOST#https://}. Nothing changed. Check your connection, then try again."
 }
 
+# The lists and their signatures are small. Four megabytes is room for thousands of releases.
 verified() {
-    fetch "$1"
-    fetch "$1.sig"
+    fetch "$1" 120 4194304
+    fetch "$1.sig" 120 4194304
     ssh-keygen -Y verify -f "$work/signers" -I release@agentoss.org -n agentoss-release \
         -s "$file" < "${file%.sig}" >/dev/null ||
         die "the signature on $1 is not valid. Nothing changed. Try again later. If it keeps happening, report it to security@lyot.dev."
@@ -178,7 +190,7 @@ download() {
     [ "${#expected}" = 64 ] &&
         [ "$(printf '%s\n' "$entry" | sed -n 's/.*"sha256":"\([^"]*\)".*/\1/p')" = "$expected" ] ||
         die "signed digests disagree"
-    fetch "$version/$archive"
+    fetch "$version/$archive" 1800 268435456
     [ "$(digest "$file")" = "$expected" ] &&
         [ "$(($(wc -c < "$file")))" = "$(printf '%s\n' "$entry" | sed -n 's/.*"bytes":\([0-9]*\).*/\1/p')" ] ||
         die "archive SHA-256 or size mismatch"

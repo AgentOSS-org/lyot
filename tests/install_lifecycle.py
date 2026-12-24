@@ -109,9 +109,17 @@ if [ "$2" = --config ]; then
     set -- -q "$@"
 fi
 test "$1 $2 $3 $4 $5 $6" = "-q -fsS --proto =https --tlsv1.2 -o"
-test "$8 $9" = "--connect-timeout 20"
-case "${10}" in
-    "$origin"/*) cp "$HOME/site/${10#"$origin"/}" "$7" ;;
+test "$8 $9 ${10}" = "--connect-timeout 20 --max-time"
+test "${12} ${13} ${14} ${15} ${16}" = "--speed-time 30 --speed-limit 100 --max-filesize"
+# Seconds and bytes: generous for the archive, small for the lists and signatures.
+case "${18}" in
+    *.tar.gz) test "${11} ${17}" = "1800 268435456" ;;
+    *) test "${11} ${17}" = "120 4194304" ;;
+esac
+# The shell's own limit on the size of the file, in blocks of 512 bytes or of 1024.
+case "$(ulimit -f)" in "$((${17} / 512))" | "$((${17} / 1024))") ;; *) exit 1 ;; esac
+case "${18}" in
+    "$origin"/*) cp "$HOME/site/${18#"$origin"/}" "$7" ;;
     *) exit 1 ;;
 esac
 """)
