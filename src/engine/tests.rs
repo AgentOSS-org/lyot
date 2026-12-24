@@ -547,6 +547,72 @@ fn conditions_pick_records_and_never_guess() {
 }
 
 #[test]
+fn rules_without_a_list_of_kept_fields_name_the_row_and_the_rule() {
+    let input = r#"[{"a":"x","b":2,"c":[1,2]},{"a":"y","b":4,"c":[]}]"#;
+    let view = |rules: &str, input: &str| render(input, &profile(rules));
+    // Every record has the field, so each rule applies and nothing stops.
+    for (rules, expected) in [
+        (
+            r#"{"remove":["b"]}"#,
+            r#"[{"a":"x","c":[1,2]},{"a":"y","c":[]}]"#,
+        ),
+        (
+            r#"{"rename":{"b":"n"},"remove":["c"]}"#,
+            r#"[{"a":"x","n":2},{"a":"y","n":4}]"#,
+        ),
+        (
+            r#"{"transform":{"a":"upper","c":"length"}}"#,
+            r#"[{"a":"X","b":2,"c":2},{"a":"Y","b":4,"c":0}]"#,
+        ),
+    ] {
+        assert_eq!(view(rules, input).unwrap().text, expected, "{rules}");
+    }
+    // The second record lacks b. The error names that row and the rule.
+    let short = r#"[{"a":"x","b":"z"},{"a":"y"}]"#;
+    for (rules, rule) in [
+        (r#"{"remove":["b"]}"#, 1),
+        (r#"{"remove":["a"],"rename":{"b":"n"}}"#, 2),
+        (r#"{"rename":{"a":"n"},"transform":{"b":"length"}}"#, 2),
+    ] {
+        let error = view(rules, short).unwrap_err();
+        let wanted = format!("Missing field at row 2, rule {rule}.");
+        assert!(error.starts_with(&wanted), "{rules}: {error}");
+    }
+    // A new name must not land on a field that is still there.
+    let error = view(r#"{"rename":{"b":"a"}}"#, input).unwrap_err();
+    assert!(error.starts_with("Name collision at row 1."), "{error}");
+    assert!(view(r#"{"rename":{"b":"a"},"remove":["a"]}"#, input).is_ok());
+    // Removing every field is an error. A record that never had one is not.
+    let error = view(r#"{"remove":["a","b","c"]}"#, input).unwrap_err();
+    assert!(
+        error.starts_with("The selection removes every field at row 1."),
+        "{error}"
+    );
+    assert_eq!(
+        view(r#"{"remove":["a?"]}"#, "[{},{}]").unwrap().text,
+        "[{},{}]"
+    );
+}
+
+#[test]
+fn a_path_through_a_list_can_be_counted_and_a_condition_names_its_row() {
+    let input = r#"[{"id":1,"tags":[{"k":"a"},{"k":"b"}]},{"id":2,"tags":[]},{"id":3}]"#;
+    let p =
+        profile(r#"{"keep":["id","tags.k?"],"transform":{"tags.k":"length"},"format":"compact"}"#);
+    assert_eq!(
+        render(input, &p).unwrap().text,
+        r#"[{"id":1,"tags.k":2},{"id":2,"tags.k":0},{"id":3,"tags.k":null}]"#
+    );
+    // The third record has no tags at all, and the error says so.
+    let p = Profile {
+        wheres: vec!["id!=0".into(), "tags.k=a".into()],
+        ..Profile::default()
+    };
+    let error = render(input, &p).unwrap_err();
+    assert_eq!(error, "Missing field at row 3, condition 2.");
+}
+
+#[test]
 fn a_value_without_digits_is_never_the_number_zero() {
     let input = r#"[{"id":1,"n":0},{"id":2,"n":""},{"id":3,"n":"-"},{"id":4,"n":"e5"},{"id":5,"n":0.0},{"id":6,"n":1}]"#;
     for (wanted, expected) in [
