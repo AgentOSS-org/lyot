@@ -8,7 +8,7 @@ use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use std::{
     fs,
     io::Write,
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::ExitStatusExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output, Stdio},
     thread::sleep,
@@ -240,5 +240,42 @@ fn every_signal_that_stops_lyot_stops_the_command() {
         assert!(all_gone(&command), "{signal:?} left the command running");
         // Lyot ends itself, after it stopped the command and said so.
         assert_eq!(status.and_then(|s| s.code()), Some(1), "{signal:?}");
+    }
+}
+
+#[test]
+fn once_the_command_is_over_a_signal_ends_lyot_as_usual() {
+    for signal in [Signal::TERM, Signal::INT, Signal::HUP] {
+        let home = Home::new();
+        let (list, data) = (home.path.join("pids"), home.path.join("data.json"));
+        // More than a pipe holds, so Lyot has to wait for a reader.
+        let rows: Vec<String> = (0..8000)
+            .map(|n| format!(r#"{{"id":{n},"name":"row {n}","state":"waiting"}}"#))
+            .collect();
+        assert!(fs::write(&data, format!("[{}]", rows.join(","))).is_ok());
+        let started = home
+            .command(LYOT)
+            .args(["--stateless", "run", "--", "sh", "-c"])
+            .arg("echo $$ > \"$1\"; exec cat \"$0\"")
+            .args([&data, &list])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut lyot) = started else {
+            panic!("cannot start lyot");
+        };
+        // Lyot has taken the command's exit status, so the command is over.
+        let command = pids(&list, 1);
+        wait_for("end of the command", || gone(command[0]).then_some(()));
+        sleep(Duration::from_millis(300));
+        assert!(
+            matches!(lyot.try_wait(), Ok(None)),
+            "nobody reads, so Lyot waits"
+        );
+        assert!(kill_process(Pid::from_child(&lyot), signal).is_ok());
+        let status = ended(&mut lyot);
+        assert!(status.is_some(), "{signal:?} did not end Lyot");
+        assert_eq!(status.and_then(|s| s.signal()), Some(signal.as_raw()));
     }
 }

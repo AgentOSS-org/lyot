@@ -221,7 +221,11 @@ fn read(mut pipe: ChildStdout) -> Result<Receiver<io::Result<Vec<u8>>>, String> 
 #[cfg(unix)]
 mod platform {
     use rustix::process::{Pid, Signal, kill_process_group};
-    use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+    use signal_hook::{
+        consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM},
+        flag,
+        low_level::emulate_default_handler,
+    };
     use std::{
         ffi::{OsStr, OsString},
         io,
@@ -229,36 +233,60 @@ mod platform {
         process::{Child, Command},
         sync::{
             Arc,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
     };
 
-    pub(super) struct Tree(Arc<AtomicBool>);
+    /// `asked` holds the signal that asked Lyot to stop, or 0. `over` says
+    /// that the command is gone.
+    pub(super) struct Tree {
+        asked: Arc<AtomicUsize>,
+        over: Arc<AtomicBool>,
+    }
 
     impl Tree {
+        // While the command runs, a signal only leaves a note, so that Lyot
+        // can stop the command before it ends itself. Afterwards a signal
+        // ends Lyot as it ends any program. Ctrl+\ is on the list because it
+        // would otherwise end Lyot alone and leave the command running.
         pub(super) fn new() -> Result<Self, String> {
-            let stop = Arc::new(AtomicBool::new(false));
-            // Ctrl+\ is on the list because it would otherwise end Lyot alone
-            // and leave the command running.
+            let failed = "Could not register cancellation handlers.";
+            let asked = Arc::new(AtomicUsize::new(0));
+            let over = Arc::new(AtomicBool::new(false));
             for signal in [SIGTERM, SIGINT, SIGHUP, SIGQUIT] {
-                signal_hook::flag::register(signal, Arc::clone(&stop))
-                    .map_err(|_| "Could not register cancellation handlers.")?;
+                let number = usize::try_from(signal).map_err(|_| failed)?;
+                flag::register_conditional_default(signal, Arc::clone(&over))
+                    .and_then(|_| flag::register_usize(signal, Arc::clone(&asked), number))
+                    .map_err(|_| failed)?;
             }
-            Ok(Self(stop))
+            Ok(Self { asked, over })
         }
         pub(super) fn start(&self, command: &mut Command) -> io::Result<Child> {
             command.process_group(0).spawn()
         }
         pub(super) fn interrupted(&self) -> bool {
-            self.0.load(Ordering::Relaxed)
+            self.asked.load(Ordering::SeqCst) != 0
         }
-        pub(super) fn release(self) {}
+        // A signal may have come after the last look at the note. Lyot was
+        // asked to stop, so it does not go on to print the result.
+        pub(super) fn release(self) {
+            self.over.store(true, Ordering::SeqCst);
+            if let Ok(signal @ 1..) = i32::try_from(self.asked.load(Ordering::SeqCst)) {
+                let _ = emulate_default_handler(signal);
+            }
+        }
         // The child is not reaped yet, even if it ended. That keeps its
         // process ID taken, so the group cannot be another one.
         pub(super) fn kill(self, child: &mut Child) {
             let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
             let _ = child.kill();
             let _ = child.wait();
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            self.over.store(true, Ordering::SeqCst);
         }
     }
 
