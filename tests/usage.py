@@ -298,7 +298,8 @@ class Usage(unittest.TestCase):
         local=self.run_as("bob","usage","--limit","3","--offset","9998","--sort","name")
         self.assertEqual([r["name"] for r in local["rows"]],["jobs.09998","jobs.09999"])
         self.assertEqual(local["totals"]["calls"],250000)
-        report=self.run_as("bob","team","report")
+        # Each batch of 48 waits for the disk twice, which takes a shared Windows machine 5 to 25 seconds.
+        report=self.run_as("bob","team","report",timeout=90)
         self.assertEqual(report["added_calls"],250000)
         shared=time.perf_counter()
         self.assertEqual(self.run_as("bob","team","report")["sources"],0)

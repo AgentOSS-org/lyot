@@ -44,12 +44,12 @@ class Lab:
             env["LYOT_TEAM_TOKEN"] = self.tokens[user]
         return env
 
-    def run(self, user, *args, data=b"", success=True):
-        return self._call(self.binary, user, *args, data=data, success=success)
+    def run(self, user, *args, data=b"", success=True, timeout=20):
+        return self._call(self.binary, user, *args, data=data, success=success, timeout=timeout)
 
-    def _call(self, executable, user, *args, data=b"", success=True):
+    def _call(self, executable, user, *args, data=b"", success=True, timeout=20):
         result = subprocess.run([executable, "--json", *args], env=self.env(user),
-                                capture_output=True, input=data, timeout=20)
+                                capture_output=True, input=data, timeout=timeout)
         if success != (result.returncode == 0):
             raise RuntimeError(f"Unexpected result for {args[0]} (exit {result.returncode}) "
                                +result.stderr.decode()[:350])

@@ -1,6 +1,7 @@
 use super::{Checked, Result};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, config::DbConfig};
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -85,6 +86,21 @@ fn lock_setup(dir: &Folder) -> Result<()> {
     Ok(())
 }
 
+/// Waits up to five seconds for another writer. SQLite's own limit adds up the pauses it asked
+/// for, and a Mac can stretch each of them, so this one reads the clock.
+fn wait(before: i32) -> bool {
+    const LIMIT: Duration = Duration::from_secs(5);
+    thread_local!(static START: Cell<Instant> = Cell::new(Instant::now()));
+    if before == 0 {
+        START.set(Instant::now());
+    }
+    let left = LIMIT.saturating_sub(START.get().elapsed());
+    let pause = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50];
+    let pause = usize::try_from(before).ok().and_then(|n| pause.get(n));
+    std::thread::sleep(left.min(Duration::from_millis(*pause.unwrap_or(&100))));
+    !left.is_zero()
+}
+
 pub(super) fn open(home: &Path, workspace: &str) -> Result<Connection> {
     let home = &crate::os::real(home);
     let dir = Folder::open(home)?;
@@ -99,7 +115,7 @@ pub(super) fn open(home: &Path, workspace: &str) -> Result<Connection> {
             | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .checked()?;
-    db.busy_timeout(Duration::from_secs(5)).checked()?;
+    db.busy_handler(Some(wait)).checked()?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
         .checked()?;
     db.execute_batch(
