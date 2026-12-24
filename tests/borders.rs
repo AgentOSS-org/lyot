@@ -335,3 +335,53 @@ fn a_helper_of_a_command_that_ended_keeps_running() {
     assert!(!gone(helper[0]), "the helper was stopped");
     assert!(kill_process(helper[0], Signal::KILL).is_ok());
 }
+
+/// Start a program in a terminal of its own and type one line. Print how
+/// many seconds it took to end, how it ended and what it wrote.
+const IN_A_TERMINAL: &str = r#"
+import os, pty, select, sys, time
+pid, terminal = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], sys.argv[1:])
+start, said = time.time(), b""
+time.sleep(0.3)
+os.write(terminal, b"typed\n")
+while time.time() - start < 15:
+    if select.select([terminal], [], [], 0.05)[0]:
+        try:
+            said += os.read(terminal, 4096)
+        except OSError:
+            break
+    elif os.waitpid(pid, os.WNOHANG)[0]:
+        pid = 0
+        break
+if pid:
+    try:
+        os.kill(pid, 9)
+    except OSError:
+        pass
+print(round(time.time() - start), said.decode("utf-8", "replace"))
+"#;
+
+/// The system stops a command that reads the terminal from the background.
+/// Lyot must say so, not wait for the time limit and blame that.
+#[test]
+fn a_command_that_asks_the_terminal_is_reported_at_once() {
+    let home = Home::new();
+    for command in ["read answer; echo '{}'", "stty -echo; echo '{}'"] {
+        let done = finish(
+            home.command("python3")
+                .args(["-I", "-c", IN_A_TERMINAL, LYOT, "--stateless", "run"])
+                .args(["--timeout", "10", "--", "sh", "-c", command]),
+            "",
+        );
+        let said = String::from_utf8_lossy(&done.stdout);
+        let seconds: u64 = said
+            .split(' ')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(99);
+        assert!(said.contains("asked for the terminal"), "{command}: {said}");
+        assert!(seconds < 5, "{command} took {seconds} seconds: {said}");
+    }
+}

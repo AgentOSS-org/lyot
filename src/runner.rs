@@ -117,6 +117,8 @@ pub fn source(args: &[OsString]) -> Match {
     }
 }
 
+const TERMINAL: &str = "Command stopped because it asked for the terminal, which lyot run keeps for itself. Give it its input with a pipe or < FILE, or run it without lyot first if it asks a question.";
+
 pub fn capture(args: &[OsString], seconds: u64) -> Result<String, String> {
     let Some((cmd, argv)) = args.split_first() else {
         return Err("Supply a command after --.".into());
@@ -162,6 +164,9 @@ pub fn capture(args: &[OsString], seconds: u64) -> Result<String, String> {
                             .into(),
                     ),
                     Ok(Err(_)) => return Err("Could not read command output.".into()),
+                    Err(RecvTimeoutError::Timeout) if tree.waits_for_terminal(&child) => {
+                        return Err(TERMINAL.into());
+                    }
                     Err(RecvTimeoutError::Timeout) => (),
                     Err(RecvTimeoutError::Disconnected) => open = false,
                 }
@@ -180,6 +185,7 @@ pub fn capture(args: &[OsString], seconds: u64) -> Result<String, String> {
                         "Command failed ({status}). Discarded output. Check the producer separately."
                     ));
                 }
+                None if tree.waits_for_terminal(&child) => return Err(TERMINAL.into()),
                 None => std::thread::sleep(Duration::from_millis(2)),
             }
         }
@@ -220,9 +226,9 @@ fn read(mut pipe: ChildStdout) -> Result<Receiver<io::Result<Vec<u8>>>, String> 
 /// The command and every process it starts.
 #[cfg(unix)]
 mod platform {
-    use rustix::process::{Pid, Signal, kill_process_group};
+    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
     use signal_hook::{
-        consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM},
+        consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTTIN, SIGTTOU},
         flag,
         low_level::emulate_default_handler,
     };
@@ -267,6 +273,17 @@ mod platform {
         }
         pub(super) fn interrupted(&self) -> bool {
             self.asked.load(Ordering::SeqCst) != 0
+        }
+        // The command is in a group of its own, in the background of the
+        // terminal. When it reads the terminal or changes its settings, the
+        // system stops the whole group until somebody brings it forward.
+        // Nobody will, so do not wait for the time limit. The look takes
+        // nothing away from what `try_wait` gets to see later.
+        pub(super) fn waits_for_terminal(&self, child: &Child) -> bool {
+            let look = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+            let stopped = waitid(WaitId::Pid(Pid::from_child(child)), look);
+            let by = stopped.ok().flatten().and_then(|s| s.stopping_signal());
+            by == Some(SIGTTIN) || by == Some(SIGTTOU)
         }
         // A signal may have come after the last look at the note. Lyot was
         // asked to stop, so it does not go on to print the result.
@@ -380,6 +397,9 @@ mod platform {
             })
         }
         pub(super) fn interrupted(&self) -> bool {
+            false
+        }
+        pub(super) fn waits_for_terminal(&self, _: &Child) -> bool {
             false
         }
         pub(super) fn release(self) {
