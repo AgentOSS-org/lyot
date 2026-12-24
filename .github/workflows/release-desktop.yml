@@ -63,6 +63,10 @@ jobs:
               exit 1
             fi
           done
+      - name: Check that a new computer has everything they need
+        run: |
+          py="$(command -v python3 || command -v python)"
+          "$py" scripts/check_binary.py "target/${{ matrix.target }}/release/lyot${{ matrix.exe }}" "target/${{ matrix.target }}/release/lyot-server${{ matrix.exe }}"
       - name: Package
         run: |
           mkdir -p dist/stage
