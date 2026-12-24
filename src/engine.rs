@@ -10,6 +10,7 @@ mod profile;
 mod rows;
 mod schema;
 mod select;
+mod tokens;
 
 pub use costs::{Costs, Field, costs};
 use document::Node;
@@ -20,8 +21,8 @@ use rows::Records;
 use schema::Schema;
 pub use select::bare;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, fmt::Write, io};
-use tiktoken_rs::{CoreBPE, cl100k_base_singleton, o200k_base_singleton};
+use std::{fmt::Write, io};
+use tokens::Tokenizer;
 
 /// The caller should enforce this limit before buffering a stream.
 pub const INPUT_LIMIT: usize = 64 * 1024 * 1024;
@@ -203,22 +204,10 @@ pub fn benchmark(input: &str, profile: &Profile) -> Result<Vec<Output>, String> 
     Ok(views)
 }
 
-// count_ordinary unwraps regex failures on adversarial runs of whitespace.
-// The fallible encoder with no special markers gives the same tokenization.
-fn count(tokenizer: &CoreBPE, text: &str) -> Result<usize, String> {
-    tokens(tokenizer, text).map(|ids| ids.len())
-}
-fn tokens(tokenizer: &CoreBPE, text: &str) -> Result<Vec<u32>, String> {
-    tokenizer
-        .encode(text, &HashSet::new())
-        .map(|(ids, _)| ids)
-        .map_err(|_| "Tokenizer limit reached. Shorten long runs of whitespace or text.".into())
-}
-
 struct Request<'a> {
     input: &'a str,
     doc: Node<'a>,
-    tokenizer: &'static CoreBPE,
+    tokenizer: Tokenizer,
     input_tokens: usize,
 }
 
@@ -227,16 +216,12 @@ impl<'a> Request<'a> {
         validate(p)?;
         check_size(input)?;
         let doc = Node::parse(input)?;
-        let tokenizer = if p.tokenizer == "cl100k_base" {
-            cl100k_base_singleton()
-        } else {
-            o200k_base_singleton()
-        };
+        let tokenizer = Tokenizer::named(&p.tokenizer);
         Ok(Self {
             doc,
             tokenizer,
             input,
-            input_tokens: count(tokenizer, input)?,
+            input_tokens: tokenizer.count(input)?,
         })
     }
 
@@ -245,7 +230,7 @@ impl<'a> Request<'a> {
         if text == self.input {
             Ok(self.input_tokens)
         } else {
-            count(self.tokenizer, text)
+            self.tokenizer.count(text)
         }
     }
 
