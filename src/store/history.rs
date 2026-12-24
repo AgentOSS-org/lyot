@@ -52,6 +52,16 @@ fn settings(db: &Connection) -> Result<Settings> {
     .checked()
 }
 
+/// Whether `expire` would remove anything.
+pub(super) fn expired(db: &Connection, now: i64) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM events WHERE expires<=?1)",
+        [now],
+        |r| r.get(0),
+    )
+    .checked()
+}
+
 fn expire(db: &Connection, now: i64) -> Result<()> {
     db.execute(
         "DELETE FROM payload WHERE rowid IN (SELECT seq FROM events WHERE expires<=?1)",

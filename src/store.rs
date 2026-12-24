@@ -152,12 +152,28 @@ impl Store {
             #[cfg(test)]
             clock: None,
         };
-        store.history(|tx, now| {
-            usage::ensure(tx)?;
-            trend::ensure(tx, now)?;
-            guards::ensure(tx)
-        })?;
+        // A command that only reads must not wait for a writer. Take the write
+        // lock only when a table is missing or something has expired.
+        if !store.settled()? {
+            store.history(|tx, now| {
+                usage::ensure(tx)?;
+                trend::ensure(tx, now)?;
+                guards::ensure(tx)
+            })?;
+        }
         Ok(store)
+    }
+
+    /// Whether opening has nothing to create and nothing to sweep, read from one snapshot.
+    fn settled(&self) -> Result<bool> {
+        let now = self.now()?;
+        let tx = self.db.unchecked_transaction().checked()?;
+        let settled = usage::ready(&tx)?
+            && guards::ready(&tx)?
+            && trend::ready(&tx, now)?
+            && !history::expired(&tx, now)?;
+        tx.commit().checked()?;
+        Ok(settled)
     }
 
     fn now(&self) -> Result<i64> {

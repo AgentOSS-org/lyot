@@ -8,8 +8,11 @@ use serde_json::{Value, json};
 
 const BATCH: usize = 48;
 const MAX_TOTAL: i64 = 9_007_199_254_740_991;
+pub(super) fn ready(db: &Connection) -> Result<bool> {
+    db.table_exists(None, c"usage_local").checked()
+}
 pub(super) fn ensure(db: &Connection) -> Result<()> {
-    if db.table_exists(None, c"usage_local").checked()? {
+    if ready(db)? {
         return Ok(());
     }
     db.execute_batch("

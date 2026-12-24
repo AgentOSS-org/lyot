@@ -10,12 +10,31 @@ fn midnight(now: i64) -> i64 {
     now / DAY * DAY
 }
 
+fn cutoff(now: i64) -> i64 {
+    midnight(now) - (WINDOW - 1) * DAY
+}
+
+/// Whether the tables exist and hold no day that `ensure` would remove.
+pub(super) fn ready(db: &Connection, now: i64) -> Result<bool> {
+    if !db.table_exists(None, c"usage_days").checked()? {
+        return Ok(false);
+    }
+    db.query_row(
+        "SELECT NOT (EXISTS(SELECT 1 FROM usage_days WHERE day<?1)
+         OR EXISTS(SELECT 1 FROM pending_days WHERE day<?1)
+         OR EXISTS(SELECT 1 FROM remote_days WHERE day<?1))",
+        [cutoff(now)],
+        |r| r.get(0),
+    )
+    .checked()
+}
+
 pub(super) fn ensure(db: &Connection, now: i64) -> Result<()> {
     if !db.table_exists(None, c"usage_days").checked()? {
         db.execute_batch(include_str!("trend.sql")).checked()?;
     }
     // Each delete is indexed. No scan of the command catalog on a filter.
-    let cutoff = midnight(now) - (WINDOW - 1) * DAY;
+    let cutoff = cutoff(now);
     db.execute("DELETE FROM usage_days WHERE day<?1", [cutoff])
         .checked()?;
     db.execute("DELETE FROM pending_days WHERE day<?1", [cutoff])
