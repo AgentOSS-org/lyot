@@ -4,12 +4,14 @@
 #   tests/mutants.sh PART [cargo-mutants options]
 #
 # PART is select, schema, profiles, team or tokens: the code where a quiet
-# mistake hurts most. Each mutant is judged by `cargo test` and then by the
-# Python suites, one after the other, starting with the suites for that part.
-# A mutant counts as missed only if every one of them passes. The run works
-# on a copy, so this checkout does not change. Results go to
-# target/mutation/PART, or under LYOT_MUTANTS_OUT. Settings and the mutants
-# that are known to make no difference are in .cargo/mutants.toml.
+# mistake hurts most. PART proofs is the functions that proofs/ covers.
+#
+# Each mutant is judged by `cargo test`, then by the Python suites one after
+# the other, starting with the suites for that part, and last by the
+# small-range tests in proofs/. A mutant counts as missed only if all of them
+# pass. The run works on a copy, so this checkout does not change. Results go
+# to target/mutation/PART, or under LYOT_MUTANTS_OUT. Settings are in
+# .cargo/mutants.toml.
 #
 # Needs python3 and cargo-mutants 27.1.0 (cargo install --locked
 # cargo-mutants@27.1.0). A caught mutant takes a few seconds and a missed one
@@ -38,8 +40,14 @@ case "${1-}" in
     tokens)
         files=(src/engine.rs)
         first=(fidelity acceptance usage dx) ;;
+    proofs)
+        # Only the functions that proofs/ covers. See proofs/build.rs.
+        files=(src/update.rs src/usage.rs src/terminal.rs src/engine/guide.rs src/main.rs src/store.rs
+            src/engine/select.rs src/engine/schema.rs)
+        only='(replace| in) (Number::read|rank|share|reduction|bar|commas|distance|valid_name|label|descend)( ->|$)'
+        first=(acceptance dx usage terminal update) ;;
     *)
-        echo "Usage: tests/mutants.sh select|schema|profiles|team|tokens [cargo-mutants options]" >&2
+        echo "Usage: tests/mutants.sh select|schema|profiles|team|tokens|proofs [cargo-mutants options]" >&2
         exit 2 ;;
 esac
 suites="${first[*]}"
@@ -47,6 +55,8 @@ for name in "${all[@]}"; do
     [[ " $suites " = *" $name "* ]] || suites+=" $name"
 done
 suites="${suites// /,}"
+# The proof crate tries its properties on small ranges of the same source.
+[[ ! -f proofs/Cargo.toml ]] || suites+=",proofs"
 part="$1"
 shift
 
@@ -55,11 +65,11 @@ target="${CARGO_TARGET_DIR:-$PWD/target}"
 out="${LYOT_MUTANTS_OUT:-$target/mutation}/$part"
 mkdir -p "$out"
 
-# Tests run built programs and need private homes, so the copy must not be
-# in a folder that others can write to.
+# Tests run built programs and need private homes, so neither the copy nor
+# the temporary folder may be writable by others.
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/lyot-mutants.XXXXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
-mkdir "$scratch/tree" "$scratch/tmp"
+mkdir -m 700 "$scratch/tree" "$scratch/tmp"
 git ls-files -coz --exclude-standard |
     tar --null --ignore-failed-read -T - -cf - | tar -xf - -C "$scratch/tree"
 cp tests/mutants/suites.rs "$scratch/tree/tests/mutant_suites.rs"
@@ -69,7 +79,7 @@ unset CARGO_TARGET_DIR
 code=0
 LYOT_MUTANT_SUITES="$suites" TMPDIR="$scratch/tmp" cargo mutants --dir "$scratch/tree" --output "$out" \
     --jobs "${LYOT_MUTANTS_JOBS:-2}" --no-times --colors never \
-    "${files[@]/#/--file=}" "$@" || code=$?
+    "${files[@]/#/--file=}" ${only:+--re "$only"} "$@" || code=$?
 
 python3 -IB tests/mutants/score.py "$out/mutants.out"
 exit "$code"
