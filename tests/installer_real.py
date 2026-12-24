@@ -117,13 +117,14 @@ exec cp "{self.site}/${{1#https://get.lyot.dev/}}" "$out"
         self.write(path, text)
         subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", self.key, "-n", "agentoss-release", path], check=True)
 
-    def start(self, command, shell, **options):
+    def command(self, text, shell):
         if WINDOWS:
-            command = [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", WINDOW + command + "; exit $LASTEXITCODE"]
-        else:
-            command = [shell, "-c", command]
-        return subprocess.Popen(command, env=self.env, cwd=self.home, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
+            return [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", WINDOW + text]
+        return [shell, "-c", text]
+
+    def start(self, command, shell):
+        return subprocess.Popen(self.command(command + ("; exit $LASTEXITCODE" if WINDOWS else ""), shell), env=self.env,
+                                cwd=self.home, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
     def run(self, command, shell, ok=True):
         done = self.start(command, shell)
@@ -267,6 +268,12 @@ def journey(pc, shell, path, live):
     refused("archive SHA-256 or size mismatch", "a changed archive")
     shutil.rmtree(pc.site / NEW)
     refused(f"cannot download {NEW}/SHA256SUMS", "a file that is not there")
+    if WINDOWS:
+        # A person types this in a window, which has to stay open. It has no exit code, so there is none to check.
+        command = pc.command(f"irm {pc.url}/{SCRIPT} | iex; 'the window is still here, code ' + $LASTEXITCODE; exit", shell)
+        command.insert(1, "-NoExit")
+        text = subprocess.run(command, env=pc.env, cwd=pc.home, stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+        say("error: cannot download" in text and "still here, code 1" in text, "an error leaves the window open", text)
     pc.publish(NEW)
     shared = pc.home / "shared"
     shared.mkdir()

@@ -374,51 +374,61 @@ function Write-LeftBehind {
   }
 }
 
-if ($env:OS -ne "Windows_NT") { Stop-Install "on Linux and macOS, run: curl -fsSL $HostUrl/install.sh | sh" }
-if (-not [Environment]::Is64BitOperatingSystem) { Stop-Install "requires 64-bit Windows" }
-$lyotHome = Join-Path $env:LOCALAPPDATA "lyot"
-$dir = Join-Path $lyotHome "bin"
-if ($BinDir) { $dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BinDir) }
-$dir = $dir.TrimEnd("\")
-$state = @{ Stage = $null; Running = @() }
-
-if ($Uninstall) {
-  Update-Lyot "" ""
-  if (-not $BinDir) {
-    # Only when empty. The data folder beside it stays.
-    foreach ($folder in $dir, $lyotHome) {
-      try { [System.IO.Directory]::Delete($folder) } catch { break }
-    }
-  }
-  Write-Host "Lyot uninstalled. Saved filters and history stay in $lyotHome\data, or in LYOT_HOME if you set it."
-  Write-LeftBehind
-  return
-}
-
-# Windows PowerShell on an old Windows starts with older protocols that the download host refuses.
-$protocols = [System.Net.ServicePointManager]::SecurityProtocol
-if ([int]$protocols -ne 0 -and -not ($protocols -band [System.Net.SecurityProtocolType]::Tls12)) {
-  [System.Net.ServicePointManager]::SecurityProtocol = $protocols -bor [System.Net.SecurityProtocolType]::Tls12
-}
-$keygen = Find-SshKeygen
-$work = Join-Path ([System.IO.Path]::GetTempPath()) ("lyot-" + [guid]::NewGuid().ToString("N"))
-[void][System.IO.Directory]::CreateDirectory($work)
 try {
-  $signers = Join-Path $work "signers"
-  [System.IO.File]::WriteAllText($signers, ($AllowedSigners -replace "`r", "") + "`n", $Utf8)
-  $index = Get-Index
-  if ($PrintLatest) {
-    Write-Output $index.latest
+  if ($env:OS -ne "Windows_NT") { Stop-Install "on Linux and macOS, run: curl -fsSL $HostUrl/install.sh | sh" }
+  if (-not [Environment]::Is64BitOperatingSystem) { Stop-Install "requires 64-bit Windows" }
+  $lyotHome = Join-Path $env:LOCALAPPDATA "lyot"
+  $dir = Join-Path $lyotHome "bin"
+  if ($BinDir) { $dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BinDir) }
+  $dir = $dir.TrimEnd("\")
+  $state = @{ Stage = $null; Running = @() }
+
+  if ($Uninstall) {
+    Update-Lyot "" ""
+    if (-not $BinDir) {
+      # Only when empty. The data folder beside it stays.
+      foreach ($folder in $dir, $lyotHome) {
+        try { [System.IO.Directory]::Delete($folder) } catch { break }
+      }
+    }
+    Write-Host "Lyot uninstalled. Saved filters and history stay in $lyotHome\data, or in LYOT_HOME if you set it."
+    Write-LeftBehind
     return
   }
-  $tag = $Version
-  if ($tag -eq "latest") { $tag = $index.latest } elseif ($tag -cnotlike "v*") { $tag = "v$tag" }
-  Assert-Tag $tag
-  $path = Save-Archive $index $tag
-  Update-Lyot $tag $path
-  Write-Host "Installed verified Lyot $tag in $dir"
-  Write-NextSteps
-} finally {
-  Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
+
+  # Windows PowerShell on an old Windows starts with older protocols that the download host refuses.
+  $protocols = [System.Net.ServicePointManager]::SecurityProtocol
+  if ([int]$protocols -ne 0 -and -not ($protocols -band [System.Net.SecurityProtocolType]::Tls12)) {
+    [System.Net.ServicePointManager]::SecurityProtocol = $protocols -bor [System.Net.SecurityProtocolType]::Tls12
+  }
+  $keygen = Find-SshKeygen
+  $work = Join-Path ([System.IO.Path]::GetTempPath()) ("lyot-" + [guid]::NewGuid().ToString("N"))
+  [void][System.IO.Directory]::CreateDirectory($work)
+  try {
+    $signers = Join-Path $work "signers"
+    [System.IO.File]::WriteAllText($signers, ($AllowedSigners -replace "`r", "") + "`n", $Utf8)
+    $index = Get-Index
+    if ($PrintLatest) {
+      Write-Output $index.latest
+      return
+    }
+    $tag = $Version
+    if ($tag -eq "latest") { $tag = $index.latest } elseif ($tag -cnotlike "v*") { $tag = "v$tag" }
+    Assert-Tag $tag
+    $path = Save-Archive $index $tag
+    Update-Lyot $tag $path
+    Write-Host "Installed verified Lyot $tag in $dir"
+    Write-NextSteps
+  } finally {
+    Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
+  }
+} catch {
+  $message = "$($_.Exception.Message)" -replace "^(error: )?", "error: "
+  # `exit` gives a script or a command its exit code, but would close a window that a person is typing in.
+  $call = [Environment]::GetCommandLineArgs()
+  $single = $call -match "^[-/](c|co|com[a-z]*|cwa|f|fi[a-z]*|e|ec|en[a-z]*)$" -and -not ($call -match "^[-/]noe")
+  if ($single) { [Console]::Error.WriteLine($message) } else { Write-Host $message -ForegroundColor Red }
+  if ($single -or $PSCommandPath) { exit 1 }
+  $global:LASTEXITCODE = 1
 }
 }
