@@ -269,6 +269,25 @@ esac
     publish(starts=False)
     assert "Lyot v1.2.3 does not start on this computer. Nothing changed." in run("a program that does not start", fail=True)
 
+    # A release list that was signed long ago can be served again. It must not take a newer Lyot away.
+    assert json.loads((dest / RECEIPT).read_text())["version"] == TAG
+    for old in ("v1.2.2", "v1.2.3-rc.1", "v1.1.9", "v0.9.9"):
+        publish(payload=b"old", tag=old)
+        text = run(f"an old list that names {old}", fail=True)
+        assert f"names Lyot {old} as the newest, but Lyot {TAG} is installed" in text and "--version " + old[1:] in text, text
+        assert run("an old list still answers", "--print-latest") == old + "\n"
+    # Going back is a decision, so it takes the version by name. The way forward stays open.
+    publish(payload=b"old", tag="v1.2.2")
+    run("an older release by name", "--version", "1.2.2")
+    assert json.loads((dest / RECEIPT).read_text())["version"] == "v1.2.2"
+    assert (dest / "lyot").read_bytes() == program(b"old", "lyot")
+    for new in ("v1.2.3-rc.1", TAG, "v1.2.10", "v1.10.0-rc.2", "v1.10.0"):
+        publish(payload=b"new", tag=new)
+        run(f"forward to {new}")
+        assert json.loads((dest / RECEIPT).read_text())["version"] == new
+    publish(payload=b"new")
+    run("back to the release of this test", "--version", TAG)
+    print("PASS an older release list never replaces a newer Lyot")
     publish()
     server = dest / "lyot-server"
     server.write_bytes(b"altered")

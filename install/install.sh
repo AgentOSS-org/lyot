@@ -155,6 +155,24 @@ is_tag() {
     printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
 }
 
+# Whether tag $1 is an older release than tag $2. A trial such as v1.2.0-rc.1 comes before v1.2.0.
+older() {
+    one=${1#v} two=${2#v}
+    IFS=. read -r a1 b1 c1 <<EOF
+${one%%-*}
+EOF
+    IFS=. read -r a2 b2 c2 <<EOF
+${two%%-*}
+EOF
+    for pair in "$a1 $a2" "$b1 $b2" "$c1 $c2"; do
+        [ "${pair% *}" -eq "${pair#* }" ] 2>/dev/null || {
+            [ "${pair% *}" -lt "${pair#* }" ] 2>/dev/null
+            return
+        }
+    done
+    case "$one $two" in *-*" "*-*) return 1 ;; *-*" "*) return 0 ;; *) return 1 ;; esac
+}
+
 # Sets latest, and leaves the signed list in $work/index with each JSON object on a line of its own.
 newest() {
     need curl
@@ -324,6 +342,12 @@ update() {
     done
     owned=""
     [ ! -e "$bin_dir/$RECEIPT" ] || owned=$(tr -d ' \t\r\n' < "$bin_dir/$RECEIPT") || die "cannot read $bin_dir/$RECEIPT"
+    # An old release list can be served again long after it was signed. Only a version that
+    # was asked for by name may replace a newer one.
+    have=$(printf '%s\n' "$owned" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+    if [ "$1" = install ] && [ "$requested" = latest ] && is_tag "$have" && older "$version" "$have"; then
+        die "the release list names Lyot $version as the newest, but Lyot $have is installed in $bin_dir. Nothing changed. Try again later, or add --version ${version#v} to go back to that one."
+    fi
     present=""
     for name in lyot lyot-server; do
         dest="$bin_dir/$name"
