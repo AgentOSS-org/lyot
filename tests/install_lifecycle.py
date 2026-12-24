@@ -395,6 +395,21 @@ echo >> {count}
         fcntl.flock(held, fcntl.LOCK_UN)
         assert "Installed" in waiting.communicate(timeout=30)[0] and waiting.returncode == 0
         assert (dest / "lyot").read_bytes() == program(b"later", "lyot")
+        # Whoever can read the folder can hold its lock, and a run can get stuck. The wait has an
+        # end. Only the copy for this test has a shorter one.
+        hurried = root / "hurried.sh"
+        text, count = re.subn(r"(?m)^LOCK_WAIT=120$", "LOCK_WAIT=2", script.read_text())
+        assert count == 1
+        hurried.write_text(text)
+        publish()
+        fcntl.flock(held, fcntl.LOCK_EX)
+        start = time.monotonic()
+        text = run(f"a lock that is never let go, with {tool}", fail=True, installer=hurried)
+        assert "is still running, or something else holds its lock. Nothing changed." in text, text
+        assert 1.5 < time.monotonic() - start < 20, time.monotonic() - start
+        fcntl.flock(held, fcntl.LOCK_UN)
+        publish(payload=b"later")
+        run("forward again")
         env["PATH"] = path
         publish()
         run("back to the first release")

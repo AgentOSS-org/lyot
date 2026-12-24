@@ -11,8 +11,9 @@ ALLOWED_SIGNERS_CONTENT='release@agentoss.org namespaces="agentoss-release" ecds
 release@agentoss.org namespaces="agentoss-release" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPgbvJxlLB1rXyDaTJ2s2CBWQrOzMBv7tqCkdUP9Eo9whoEuFv6HIR+iTS2xruaj7oGCwD0fZz81Mxs/HSFnjiM='
 HOST="https://get.lyot.dev"
 RECEIPT=".lyot-install.json"
-# Seconds without progress before a download counts as stuck.
+# Seconds without progress before a download counts as stuck, and seconds to wait for another run.
 STALL=30
+LOCK_WAIT=120
 work="" stage="" changed=""
 
 usage() {
@@ -293,16 +294,17 @@ safe_directory() {
     [ -w "$bin_dir" ] || die "cannot write to $bin_dir"
 }
 
-# Waits for another run in the same folder. The lock ends with this process.
+# Waits for another run in the same folder, but not for ever: whoever can read the folder can
+# hold this lock. The lock ends with this process.
 lock() {
     exec 9< "$bin_dir"
     if command -v flock >/dev/null 2>&1; then
-        flock 9
+        flock -w "$LOCK_WAIT" 9
     elif command -v perl >/dev/null 2>&1; then
-        perl -e 'open(D, "<&=9") && flock(D, 2) or exit 1'
+        perl -e 'open(D, "<&=9") or exit 1; for (0 .. $ARGV[0] * 10) { exit 0 if flock(D, 6); select(undef, undef, undef, 0.1) } exit 1' "$LOCK_WAIT"
     else
         die "needs flock or perl. Install one, then run this again."
-    fi || die "cannot lock $bin_dir"
+    fi || die "another installation in $bin_dir is still running, or something else holds its lock. Nothing changed. Try again later."
 }
 
 # Puts $stage/NAME in place, or only takes the old one away. Cleanup undoes every swap until the last is done.
