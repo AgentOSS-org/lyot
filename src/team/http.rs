@@ -50,8 +50,7 @@ pub(super) fn serve(project: &str, port: u16) -> Result<(), String> {
                 host,
                 slots: Arc::new(tokio::sync::Semaphore::new(4)),
             }));
-            axum::serve(socket, app)
-                .with_graceful_shutdown(shutdown)
+            crate::server::guard::serve(socket, app, shutdown)
                 .await
                 .map_err(|_| "Cannot serve team API.".to_owned())
         });
