@@ -4,7 +4,7 @@ Lyot runs commands and filters responses on each developer's computer. The optio
 
 ## Open the console from an installed copy
 
-The installer adds `lyot` and `lyot-server` to `~/.local/bin`. On the computer that will host the project, create your administrator token and start the service.
+The installer sets up `lyot` and `lyot-server`. On the computer that will host the project, create your administrator token and start the service.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
@@ -12,13 +12,20 @@ export PATH="$HOME/.local/bin:$PATH"
 lyot-server team serve
 ```
 
+On Windows, run these in PowerShell from your profile folder, which other accounts cannot open:
+
+```powershell
+lyot-server team grant $env:USERNAME admin > lyot-admin.token
+lyot-server team serve
+```
+
 Open the printed address and paste the contents of `lyot-admin.token`. Every other member needs their own token, and nobody can approve their own proposal. [Set up one project](#set-up-one-project) covers roles and delivery.
 
-The two exercises below also need the `examples` folder from a [source checkout](https://github.com/AgentOSS-org/lyot) or the extracted Linux bundle.
+The two exercises below also need the `examples` folder from a [source checkout](https://github.com/AgentOSS-org/lyot) or the extracted development bundle.
 
 ## Try a review in two minutes
 
-For this local tour, put `lyot` and `lyot-server` together in the extracted Linux bundle root. Run the demo with Python 3.11+ and pass the client path. It finds the server beside the client. From source use `./target/release/lyot` as the argument.
+For this local tour, put `lyot` and `lyot-server` together in the extracted development bundle root. Run the demo with Python 3.11+ and pass the client path. It finds the server beside the client. From source use `./target/release/lyot` as the argument.
 
 ```sh
 python3 examples/team_demo.py ./lyot
@@ -112,7 +119,7 @@ Each step shows Riley’s preview, then Bob’s matching result after sync. In s
 
 Install `lyot-server` on the operator’s host and `lyot` wherever a member or agent runs commands. Each works independently. Check the installation with `lyot-server doctor` on the host and `lyot doctor` on the client. Put the corresponding executable on PATH. From the bundle root use `export PATH="$PWD:$PATH"`. For each user, `LYOT_PROJECT` selects the service project. `LYOT_WORKSPACE` selects a local database. Matching names are convenient and entirely optional.
 
-Give the daemon its own Linux account and local data directory. The OS account controls membership. Only the operator should have shell and file access to that account. Grant credentials on the **daemon host**, once per person or agent, before starting the service. This example creates a new private directory for initial delivery.
+Give the daemon its own account and local data directory. The OS account controls membership. Only the operator should have shell and file access to that account. Grant credentials on the **daemon host**, once per person or agent, before starting the service. This example creates a new private directory for initial delivery.
 
 ```sh
 export LYOT_PROJECT=builds

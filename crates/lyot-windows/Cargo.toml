@@ -1,6 +1,6 @@
 [package]
 name = "lyot-windows"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 description = "The Windows calls Lyot needs that the standard library does not cover"
 license = "Apache-2.0"

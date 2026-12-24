@@ -18,20 +18,23 @@
 
 Lyot is a command-line tool that runs on your machine. `lyot try` shows which JSON fields use up your agent's tokens. A filter then keeps the fields you choose, and **stops if one goes missing**. On our [sample build report](examples/build-report.json), your agent sees all three failures in **30 tokens instead of 8,826**.
 
-## Install on Linux x86-64
+## Install
+
+**macOS and Linux**
 
 ```sh
 curl -fsSL https://get.lyot.dev/install.sh | sh
 ```
 
-The [installer](install/install.sh) verifies the signed release and puts `lyot` and `lyot-server` in `~/.local/bin`. It needs glibc 2.34 or newer, Python 3.8 or newer, `curl`, `ca-certificates` and OpenSSH's `ssh-keygen`.
+**Windows**, in PowerShell
 
-```sh
-export PATH="$HOME/.local/bin:$PATH"
-lyot demo
+```powershell
+irm https://get.lyot.dev/install.ps1 | iex
 ```
 
-You can also use a package manager on Linux x86-64:
+Then run `lyot demo`. The installer verifies the signed release and prints the line to run if your terminal can't find `lyot` yet. It works on Macs with Apple silicon or Intel, on 64-bit Windows, and on x86-64 Linux with glibc 2.34 or newer. See [what it needs and where it puts things](docs/client.md).
+
+You can also use a package manager:
 
 ```sh
 npm install -g @agentoss/lyot   # lyot
@@ -63,10 +66,16 @@ lyot update
 
 It verifies the signed release before replacing anything, and keeps your filters and history. Lyot never checks for updates on its own. `lyot update --check` only tells you whether there is a newer version. If you have 0.1.1 or older, rerun the installer once to get this command. If you used npm, uv or pipx, it changes nothing and prints the command to run instead.
 
-To uninstall while keeping your data:
+To uninstall while keeping your data, on macOS and Linux:
 
 ```sh
 curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --uninstall
+```
+
+On Windows:
+
+```powershell
+& ([scriptblock]::Create((irm https://get.lyot.dev/install.ps1))) -Uninstall
 ```
 
 </details>

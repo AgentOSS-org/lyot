@@ -1,6 +1,28 @@
 # Lyot client
 
-The [Linux installer](https://lyot.dev/docs#build) puts the CLI and server in `~/.local/bin`. Try `~/.local/bin/lyot demo` to see a sample build report filtered offline, then `your-command | lyot try` to see what your own JSON costs. Run `~/.local/bin/lyot skill` for the instructions you can give an agent.
+The [installer](https://lyot.dev/docs#build) sets up the CLI and the server. Try `lyot demo` to see a sample build report filtered offline, then `your-command | lyot try` to see what your own JSON costs. Run `lyot skill` for the instructions you can give an agent.
+
+| | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| Works on | Apple silicon and Intel | x86-64 with glibc 2.34 or newer | 64-bit x86 |
+| Programs | `~/.local/bin` | `~/.local/bin` | `%LOCALAPPDATA%\lyot\bin` |
+| Saved data | `~/.local/share/lyot` | `~/.local/share/lyot` | `%LOCALAPPDATA%\lyot\data` |
+| Installer needs | Nothing extra | `curl`, `ca-certificates` and OpenSSH’s `ssh-keygen` | The OpenSSH client, which Windows includes |
+
+Every release is tested on macOS 15 and Windows Server 2025 machines, as well as Linux.
+
+## Use Lyot on Windows
+
+Commands in these guides are written for a Unix shell. In PowerShell, pipe a file instead of using `<`:
+
+```powershell
+Get-Content -Raw data.json | lyot try
+lyot run -- gh pr list --json number,title
+```
+
+**Windows PowerShell 5.1 replaces letters such as é with `?` when it pipes text to a program.** The pipe does this before Lyot sees anything. Use PowerShell 7.4 or newer, or let Lyot run the command itself with `lyot run --`, which reads its output directly. Lyot reads files in UTF-8, and in the UTF-16 that Windows PowerShell writes with `>`.
+
+`lyot run` finds programs such as `npm` that are really `.cmd` files. When a command times out, Lyot stops everything that command started.
 
 ## Use a standalone client archive
 

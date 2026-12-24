@@ -6,7 +6,7 @@ The CLI filters JSON offline. Download the sample report from https://get.lyot.d
 
 ## First run
 
-- [Command line](https://lyot.dev/docs#build) — On x86-64 Linux, install with `curl -fsSL https://get.lyot.dev/install.sh | sh` and run `~/.local/bin/lyot demo`. Pipe your own JSON into `lyot try` to see what each field costs. Save the report under `examples/build-report.json` to reproduce the browser example.
+- [Command line](https://lyot.dev/docs#build) — On a Mac or x86-64 Linux, install with `curl -fsSL https://get.lyot.dev/install.sh | sh`. On Windows, use `irm https://get.lyot.dev/install.ps1 | iex` in PowerShell. Then run `~/.local/bin/lyot demo`. Pipe your own JSON into `lyot try` to see what each field costs. Save the report under `examples/build-report.json` to reproduce the browser example.
 - [Build report](https://lyot.dev/#compare) — On the synthetic examples/build-report.json, o200k_base measures 8826 original tokens, 5862 minified, 30 for job and error or 41 with run IDs. Try `lyot --stateless --stats --rows /failures --format table --keep job,error < examples/build-report.json`. The input already groups failures.
 - [Field selection](https://lyot.dev/features) — Use `lyot resolve` to check the source before editing. Preserve errors and pagination. Use stateless compact JSON when every field matters.
 - [Add run IDs](https://lyot.dev/agents#replay) — Agents can save a field with `lyot add`. For automatic views the optional OpenCode hook filters configured commands. `lyot more` lists recent runs. Replay requires an explicitly cached original. Avoid repeating a consuming command.

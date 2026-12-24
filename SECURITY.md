@@ -11,7 +11,7 @@ Include the output of `lyot --version`, your operating system and a minimal exam
 
 ## What to know before you use Lyot
 
-Use an isolated Linux account for sensitive work. Personal workspaces rely on operating system permissions. The optional team service has its own project accounts. Workspaces separate profiles and history within one OS account. Local storage is plaintext. See [storage](docs/storage.md) for file permissions, cleanup, backups and retention. Raw caching is opt-in. Do not use real confidential data to test a development build.
+Use a separate account on your computer for sensitive work. Personal workspaces rely on operating system permissions. The optional team service has its own project accounts. Workspaces separate profiles and history within one OS account. Local storage is plaintext. See [storage](docs/storage.md) for file permissions, cleanup, backups and retention. Raw caching is opt-in. Do not use real confidential data to test a development build.
 
 - The optional [agent hook](docs/agent.md) can show the complete original. Only route tools already authorized for full display. Never use Lyot for redaction. A host can retain tool output independently. Use a trusted plugin directory, binary and environment. Cache consent for host displays is separate from ordinary CLI retention.
 - Optional schema guards persist field names and types locally. Field names can contain private data. Use a trusted representative sample and review [guard retention](docs/schema.md) before enrollment. Treat candidate mappings as untrusted until independently verified. A shape fingerprint cannot authenticate an input or validate business meaning.

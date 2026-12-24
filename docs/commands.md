@@ -1,6 +1,6 @@
 # Command reference
 
-The installer puts `lyot` in `~/.local/bin`. If your shell can't find it, run `export PATH="$HOME/.local/bin:$PATH"` and add that line to your shell's startup file. Commands below that read `examples/` need a source checkout. From an extracted archive use `./lyot`. With no arguments, Lyot shows help on a terminal and filters redirected or piped JSON. Append `--help` to a command, including nested commands such as `lyot profile update --help`. Shell scripts should check the exit code. The normal output is the selected text alone. `--stats` prints a summary to stderr. An opted-in cache run also prints its ID on stderr unless JSON mode is selected.
+On macOS and Linux the installer puts `lyot` in `~/.local/bin`. If your shell can't find it, run `export PATH="$HOME/.local/bin:$PATH"` and add that line to your shell's startup file. On Windows, see [Use Lyot on Windows](client.md#use-lyot-on-windows). Commands below that read `examples/` need a source checkout. From an extracted archive use `./lyot`. With no arguments, Lyot shows help on a terminal and filters redirected or piped JSON. Append `--help` to a command, including nested commands such as `lyot profile update --help`. Shell scripts should check the exit code. The normal output is the selected text alone. `--stats` prints a summary to stderr. An opted-in cache run also prints its ID on stderr unless JSON mode is selected.
 
 For [automatic agent views](agent.md), `lyot present SOURCE` handles one authorized JSON result on stdin. It emits no cache banner. Use `--json` for a private host receipt and `--introduce` for a savings-funded hint. Use `lyot more [ID]` on demand. The short skill is available with `lyot skill` and its reference with `lyot skill --full`. Existing stdin sources called present or more can use `--source present` or `--source more`.
 
@@ -178,7 +178,7 @@ lyot reset ci
 
 Each edit prints one line with the new version and its rules. `profile versions` prints one line per version. Add `--json` for the complete records. `profile list`, `profile show SOURCE` and `profile versions SOURCE` inspect history. `profile export SOURCE` emits a profile file. `profile import SOURCE FILE` replaces a profile. For a concurrent edit pass `--expected N` to update or import. Zero means create only. Reload after a conflict. A source's latest 32 revisions are kept. Workspace totals and limits are in the [storage guide](storage.md).
 
-Use `--rules FILE` for a one-off profile in place of the current stored profile. Profile files are regular JSON files up to 64 KiB. Reading them requires Linux openat2 and a path without symlinks. A persisted profile cannot exceed 16 KiB. Arrays in a JSON file support names containing commas. One-shot CLI flags apply last. `--stateless` skips both saved rules and local history.
+Use `--rules FILE` for a one-off profile in place of the current stored profile. Profile files are regular JSON files up to 64 KiB. The path cannot contain a symlink. A persisted profile cannot exceed 16 KiB. Arrays in a JSON file support names containing commas. One-shot CLI flags apply last. `--stateless` skips both saved rules and local history.
 
 ```json
 {"rows":"/checks","keep":["name","result"],"rename":{"name":"job"},"transform":{"result":"upper"},"format":"table","tokenizer":"o200k_base","max_tokens":128}
@@ -218,15 +218,17 @@ lyot update --check
 lyot update
 ```
 
-`lyot update` works on Linux copies that came from `install.sh`. It leaves any other copy alone and tells you how to update it. For its own copies it asks get.lyot.dev for the signed release list, verifies the signature with the keys built into your copy, and replaces `lyot` and `lyot-server` together. It never installs an older version. If a download or a check fails, your copy stays as it was. Filters and history are not touched. Restart `lyot-server` afterwards if it is running, and copy the [agent skill](agent.md) again if you keep one in your agent's folder.
+`lyot update` works on copies that came from `install.sh` or `install.ps1`. It leaves any other copy alone and tells you how to update it. For its own copies it asks get.lyot.dev for the signed release list, verifies the signature with the keys built into your copy, and replaces `lyot` and `lyot-server` together. It never installs an older version. If a download or a check fails, your copy stays as it was. Filters and history are not touched. Restart `lyot-server` afterwards if it is running, and copy the [agent skill](agent.md) again if you keep one in your agent's folder.
 
 These are the only `lyot` commands that contact get.lyot.dev, and nothing runs them for you. The request names the version being fetched and carries no data about you or your workspace. With `--json` you get `installed`, `latest`, `available` and `updated`. A failure exits 1 with `E_UPDATE`.
 
 To go back to an earlier release, name it. Data written by a newer version may not open in an older one, so [back up your workspace](storage.md#recover-a-workspace) first.
 
 ```sh
-curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --version v0.1.1
+curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --version v0.1.2
 ```
+
+macOS and Windows builds start with 0.1.3.
 
 ## Find expensive commands
 
