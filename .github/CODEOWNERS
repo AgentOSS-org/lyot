@@ -1,2 +1,7 @@
 /.github/ @0xDub
 /tests/gates.sh @0xDub
+/LICENSE @0xDub
+/NOTICE @0xDub
+/SECURITY.md @0xDub
+/deny.toml @0xDub
+/release.toml @0xDub
