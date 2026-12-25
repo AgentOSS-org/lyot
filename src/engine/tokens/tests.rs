@@ -388,6 +388,23 @@ fn random_text_of_odd_characters_is_cut_alike() {
     }
 }
 
+/// Long enough that pieces repeat and the counter remembers them, with many
+/// more pieces than it has room to remember.
+#[test]
+fn long_random_text_is_counted_alike() {
+    let mut random = Random(0xc0ffee);
+    let few = &ODD[..40];
+    for run in 0..if cfg!(debug_assertions) { 8 } else { 150 } {
+        let from = if run % 3 == 0 { few } else { ODD };
+        let mut text = random.text(from, 2000);
+        text += &text.clone();
+        text += &random.text(from, 4000);
+        for tokenizer in BOTH {
+            same(tokenizer, &text);
+        }
+    }
+}
+
 /// Every character there is, in several places: first, last, doubled, after
 /// a space, inside words, after a number and around the endings of words.
 fn every_character(part: u32) {

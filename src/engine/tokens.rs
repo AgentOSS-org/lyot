@@ -34,9 +34,11 @@ impl Tokenizer {
     /// How many tokens this text is. Markers such as <|endoftext|> count as
     /// ordinary text, because nothing here is sent to a model as a control.
     pub(super) fn count(self, text: &str) -> Result<usize, String> {
-        let mut total = 0;
-        self.each(text, |_, tokens| total += tokens.len())?;
-        Ok(total)
+        let total = match self {
+            Self::O200k => count(text.as_bytes(), &O200K, o200k),
+            Self::Cl100k => count(text.as_bytes(), &CL100K, cl100k),
+        };
+        total.map_err(|TooLong| LIMIT.into())
     }
 
     /// Refuse what `count` refuses, without counting. Only a very long run of
@@ -73,6 +75,71 @@ const LIMIT: &str = "Tokenizer limit reached. Shorten long runs of whitespace or
 
 /// The reference cannot cut this text, so there is no count to agree with.
 struct TooLong;
+
+/// A piece that was joined before, and how many tokens it became. Documents
+/// repeat their pieces: the names of fields, and words after a quotation mark.
+#[derive(Clone, Copy, Default)]
+struct Known {
+    start: u32,
+    length: u32,
+    tokens: u32,
+}
+
+/// How many pieces to remember, as a power of two, and the least text that
+/// is worth the table.
+const KNOWN_BITS: u32 = 12;
+const KNOWN_FROM: usize = 4096;
+
+fn count(
+    text: &[u8],
+    table: &Table,
+    cut: impl Fn(&[u8], usize) -> Result<Option<usize>, TooLong>,
+) -> Result<usize, TooLong> {
+    let mut merge = Merge::default();
+    let room = if text.len() < KNOWN_FROM {
+        0
+    } else {
+        1 << KNOWN_BITS
+    };
+    let mut known = vec![Known::default(); room];
+    let (mut at, mut total) = (0, 0);
+    while let Some(first) = read(text, at) {
+        let end = cut(text, at)?.filter(|end| *end > at);
+        if let Some(piece) = end.and_then(|end| text.get(at..end)) {
+            let hash = hash(piece);
+            if table.find(hash, piece) != NONE {
+                total += 1;
+            } else {
+                let slot = known.get_mut(index(hash >> (64 - KNOWN_BITS)));
+                let seen = slot.as_ref().is_some_and(|known| {
+                    let (start, length) = (known.start as usize, known.length as usize);
+                    length == piece.len() && text.get(start..start + length) == Some(piece)
+                });
+                match slot {
+                    Some(known) if seen => total += known.tokens as usize,
+                    slot => {
+                        let tokens = merge.tokens(table, piece)?.len();
+                        total += tokens;
+                        if let (Some(slot), Ok(start), Ok(length), Ok(tokens)) = (
+                            slot,
+                            u32::try_from(at),
+                            u32::try_from(piece.len()),
+                            u32::try_from(tokens),
+                        ) {
+                            *slot = Known {
+                                start,
+                                length,
+                                tokens,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+        at = end.unwrap_or(first.end);
+    }
+    Ok(total)
+}
 
 fn pieces(
     text: &[u8],
@@ -135,7 +202,10 @@ impl Table {
 
     /// The rank of these bytes if they are one token. A lower rank merges first.
     fn rank(&self, bytes: &[u8]) -> u32 {
-        let hash = hash(bytes);
+        self.find(hash(bytes), bytes)
+    }
+
+    fn find(&self, hash: u64, bytes: &[u8]) -> u32 {
         let mask = (self.slots.len() >> 3).wrapping_sub(1);
         let mut at = index(hash >> self.shift);
         loop {
@@ -588,15 +658,21 @@ fn o200k(text: &[u8], at: usize) -> Result<Option<usize>, TooLong> {
     let Some(first) = read(text, at) else {
         return Ok(None);
     };
-    // A mark can be the character before a word or part of the word, so each
-    // rule is tried with it and then without.
+    // A word starts here, or after this character if it may stand before a
+    // word. A mark may do both, so each rule is tried after it and then from
+    // it. Any other character before a word needs a word right after it.
+    let in_word = |c: Char| upper(c.class) || lower(c.class);
     let after = before_word(first).then_some(first.end);
+    let after = after.filter(|next| read(text, *next).is_some_and(in_word));
+    let here = in_word(first).then_some(at);
     let word = |rule: fn(&[u8], usize) -> Option<usize>| {
         after
             .and_then(|start| rule(text, start))
-            .or_else(|| rule(text, at))
+            .or_else(|| here.and_then(|start| rule(text, start)))
     };
-    if let Some(end) = word(lower_word).or_else(|| word(upper_word)) {
+    if (after.is_some() || here.is_some())
+        && let Some(end) = word(lower_word).or_else(|| word(upper_word))
+    {
         let ending = (text.get(end) == Some(&b'\'')).then(|| contraction(text, end + 1));
         return Ok(Some(ending.flatten().unwrap_or(end)));
     }
