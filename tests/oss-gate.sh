@@ -51,6 +51,10 @@ integration_checks() {
     python3 tests/team_policy.py "$bin"
     python3 tests/team_sync.py "$bin"
     python3 tests/watch.py "$bin"
+    python3 tests/team_abuse.py "$bin"
+    python3 tests/sim_many.py "$bin"
+    # Kills the programs at every write. Without strace on Linux only its file damage tests run.
+    python3 tests/sim_crash.py "$bin"
 }
 
 browser_checks() {
