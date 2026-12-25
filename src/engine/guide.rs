@@ -3,7 +3,7 @@
 use super::{
     Profile,
     costs::alike,
-    document::Node,
+    document::{Fields, Node},
     profile::unsafe_char,
     select::{Column, Condition, Selection, bare, split},
 };
@@ -168,8 +168,6 @@ fn unknown(key: &str, records: &[Node<'_>], option: &str) -> String {
     };
     out
 }
-
-type Fields<'a> = BTreeMap<String, Node<'a>>;
 
 /// The objects in this value, whether it is one or a list of them.
 fn objects<'n>(node: &'n Node<'n>, out: &mut Vec<&'n Fields<'n>>) {

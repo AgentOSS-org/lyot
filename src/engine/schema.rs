@@ -2,11 +2,11 @@
 //! one wildcard. Keep indexes above a specific rows selection distinguishable.
 use super::{
     Profile,
-    document::Node,
+    document::{Fields, Node},
     escape_controls,
     select::{Selection, split},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub(super) struct Schema {
     pub fields: BTreeSet<String>,
@@ -177,7 +177,7 @@ type Kept<'a> = (&'a str, Option<&'a str>);
 
 impl<'a> Rules<'a> {
     /// Nothing means that this object has no list of kept fields.
-    fn kept(&self, map: &BTreeMap<String, Node<'_>>, scope: Scope<'a>) -> Option<Vec<Kept<'a>>> {
+    fn kept(&self, map: &Fields<'_>, scope: Scope<'a>) -> Option<Vec<Kept<'a>>> {
         match scope {
             Scope::Nested(paths) => Some(paths.iter().filter_map(|p| split(map, p)).collect()),
             Scope::Record if !self.p.keep.is_empty() => {
