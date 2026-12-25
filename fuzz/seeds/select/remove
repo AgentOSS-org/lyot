@@ -1,0 +1,15 @@
+rows=/items
+remove=spec,gone?
+---
+{"apiVersion":"v1","kind":"List","metadata":{"resourceVersion":"","continue":null},
+ "items":[
+  {"metadata":{"name":"web-1","labels":{"app.kubernetes.io/name":"web","tier":"front"}},
+   "spec":{"containers":[{"name":"app","image":"example/web:1.4","ports":[{"containerPort":8080}]},{"name":"log","image":"example/log:2"}]},
+   "status":{"phase":"Running","restarts":0,"startTime":"2026-01-05T08:00:00Z"}},
+  {"metadata":{"name":"web-2","labels":{"app.kubernetes.io/name":"web"}},
+   "spec":{"containers":[{"name":"app","image":"example/web:1.4"}]},
+   "status":{"phase":"Failed","restarts":23.0,"reason":"OOMKilled","startTime":null}},
+  {"metadata":{"name":"job-9","labels":null},
+   "spec":{"containers":[]},
+   "status":{"phase":"Pending","restarts":2.3e1,"id":98765432109876543210987654321}}
+ ]}
