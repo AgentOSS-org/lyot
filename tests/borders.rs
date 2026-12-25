@@ -130,6 +130,27 @@ fn ended(child: &mut Child) -> Option<ExitStatus> {
     }
 }
 
+/// The parent of a process, or nothing if there is no such process.
+fn parent(pid: Pid) -> Option<i32> {
+    let number = pid.as_raw_nonzero();
+    #[cfg(target_os = "linux")]
+    let text = {
+        // The name of the program is in brackets and may hold anything.
+        let all = fs::read_to_string(format!("/proc/{number}/stat")).ok()?;
+        let after = all.rsplit_once(')')?.1;
+        after.split_whitespace().nth(1)?.to_owned()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let text = {
+        let seen = Command::new("ps")
+            .args(["-o", "ppid=", "-p", &number.to_string()])
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&seen.stdout).trim().to_owned()
+    };
+    text.parse().ok()
+}
+
 fn mode(path: &Path) -> u32 {
     match fs::metadata(path) {
         Ok(meta) => meta.permissions().mode() & 0o7777,
@@ -314,6 +335,74 @@ fn a_process_that_left_the_group_does_not_outlive_the_command() {
         assert!(all_gone(&escaped), "a {stop} left processes running");
         assert_eq!(status.and_then(|s| s.code()), Some(1), "{stop}");
     }
+}
+
+/// A shell can turn into Lyot: `exec lyot run` does, and bash does it by
+/// itself for the last command of `-c`. The jobs that shell started are then
+/// children of Lyot. They are no part of its command, and neither is what
+/// they leave behind. Lyot stops its command and nothing else.
+#[test]
+fn the_jobs_of_a_shell_that_became_lyot_are_left_alone() {
+    // $0 is Lyot, $1 the list for the command, $2 the time limit. The
+    // command writes down Lyot and itself, and never ends.
+    let run = r#""$0" --stateless run --timeout "$2" -- sh -c 'echo $PPID $$ > "$0"; exec sleep 600' "$1""#;
+    let job = r#"sleep 600 & echo $! > "$1.jobs";"#;
+    // A job that starts a child and ends as soon as the command runs.
+    let leaves = r#"sh -c 'sleep 600 & echo $$ $! > "$0.jobs"; until [ -s "$0" ]; do sleep 0.05; done' "$1" &"#;
+    let mut wrong = Vec::new();
+    for (name, shell, script, count) in [
+        (
+            "the last command of bash -c",
+            "bash",
+            format!("{job} {run}"),
+            1,
+        ),
+        ("exec", "sh", format!("{job} exec {run}"), 1),
+        ("a job that ends", "sh", format!("{leaves} exec {run}"), 2),
+    ] {
+        for stop in ["timeout", "signal"] {
+            let home = Home::new();
+            let list = home.path.join("pids");
+            let started = home
+                .command(shell)
+                .args(["-c", &script, LYOT])
+                .arg(&list)
+                .arg(if stop == "timeout" { "3" } else { "30" })
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            let Ok(mut lyot) = started else {
+                panic!("cannot start {shell}");
+            };
+            let jobs = pids(&home.path.join("pids.jobs"), count);
+            let command = pids(&list, 2);
+            let kept = jobs[jobs.len() - 1];
+            if let [first, _] = jobs[..] {
+                // Its parent ends while the command runs.
+                let first = first.as_raw_nonzero().get();
+                wait_for("end of the parent", || parent(kept).filter(|p| *p != first));
+                assert!(matches!(lyot.try_wait(), Ok(None)), "the command is over");
+            }
+            if stop == "signal" {
+                assert!(kill_process(command[0], Signal::TERM).is_ok());
+            }
+            let status = ended(&mut lyot);
+            let stopped = all_gone(&command[1..]);
+            sleep(Duration::from_millis(200));
+            if gone(kept) {
+                wrong.push(format!("{name}, {stop}: the job of the shell was stopped"));
+            }
+            let _ = kill_process(kept, Signal::KILL);
+            if !stopped {
+                wrong.push(format!("{name}, {stop}: the command still runs"));
+            }
+            if status.and_then(|s| s.code()) != Some(1) {
+                wrong.push(format!("{name}, {stop}: ended with {status:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// A command that ends in time may leave a helper running, as before.

@@ -244,10 +244,12 @@ mod platform {
     };
 
     /// `asked` holds the signal that asked Lyot to stop, or 0. `over` says
-    /// that the command is gone.
+    /// that the command is gone. `adopted` says that whatever the command
+    /// leaves behind becomes a child of Lyot, and that Lyot has no others.
     pub(super) struct Tree {
         asked: Arc<AtomicUsize>,
         over: Arc<AtomicBool>,
+        adopted: bool,
     }
 
     impl Tree {
@@ -265,8 +267,12 @@ mod platform {
                     .and_then(|_| flag::register_usize(signal, Arc::clone(&asked), number))
                     .map_err(|_| failed)?;
             }
-            orphans::adopt();
-            Ok(Self { asked, over })
+            let adopted = orphans::adopt();
+            Ok(Self {
+                asked,
+                over,
+                adopted,
+            })
         }
         pub(super) fn start(&self, command: &mut Command) -> io::Result<Child> {
             command.process_group(0).spawn()
@@ -299,7 +305,9 @@ mod platform {
             let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
             let _ = child.kill();
             let _ = child.wait();
-            orphans::stop();
+            if self.adopted {
+                orphans::stop();
+            }
         }
     }
 
@@ -313,6 +321,12 @@ mod platform {
     /// `timeout` of GNU do with what they start. Stopping the group misses
     /// it. Linux can hand every process that loses its parent to Lyot, so
     /// that whatever is left of the command shows up as a child of Lyot.
+    ///
+    /// That is only safe while Lyot has no children of its own. It has some
+    /// when a shell turned into Lyot, as `exec lyot run` does and as bash
+    /// does by itself for the last command of `-c`: the background jobs of
+    /// that shell are then children of Lyot, and what they leave behind
+    /// would come to Lyot as well. Nothing here may touch them.
     #[cfg(target_os = "linux")]
     mod orphans {
         use rustix::process::{
@@ -320,36 +334,38 @@ mod platform {
         };
         use std::{fs, thread::sleep, time::Duration};
 
-        pub(super) fn adopt() {
-            let _ = set_child_subreaper(Some(getpid()));
+        /// Ask for the orphans, before the command starts. Says no, and asks
+        /// for nothing, when Lyot has children already or cannot tell.
+        pub(super) fn adopt() -> bool {
+            children().is_some_and(|mine| mine.is_empty())
+                && set_child_subreaper(Some(getpid())).is_ok()
         }
 
-        /// The children of this process. Linux lists them for each thread.
-        fn children() -> Vec<Pid> {
-            let threads = fs::read_dir("/proc/self/task").into_iter().flatten();
-            threads
-                .flatten()
-                .filter_map(|thread| fs::read_to_string(thread.path().join("children")).ok())
-                .flat_map(|list| {
-                    let found: Vec<_> = list
-                        .split_ascii_whitespace()
-                        .filter_map(|number| Pid::from_raw(number.parse().ok()?))
-                        .collect();
-                    found
-                })
-                .collect()
+        /// The children of this process, or nothing if the list cannot be
+        /// read in full. Linux lists them for each thread.
+        fn children() -> Option<Vec<Pid>> {
+            let mut found = Vec::new();
+            for thread in fs::read_dir("/proc/self/task").ok()? {
+                let list = fs::read_to_string(thread.ok()?.path().join("children")).ok()?;
+                for number in list.split_ascii_whitespace() {
+                    found.push(Pid::from_raw(number.parse().ok()?)?);
+                }
+            }
+            Some(found)
         }
 
-        /// Stop what is left, and what that leaves behind in turn. Lyot has
-        /// no other children at this point. A second is enough for thousands
-        /// of processes, and bounds the wait for one that keeps starting more.
+        /// Stop what is left, and what that leaves behind in turn. Only for
+        /// a `Tree` that adopted: then every child comes from the command.
+        /// A second is enough for thousands of processes, and bounds the
+        /// wait for one that keeps starting more.
         pub(super) fn stop() {
             for _ in 0..1000 {
+                // A list that cannot be read now may be readable next time.
                 let left = children();
-                if left.is_empty() {
+                if left.as_ref().is_some_and(Vec::is_empty) {
                     return;
                 }
-                for pid in left {
+                for pid in left.into_iter().flatten() {
                     let _ = kill_process(pid, Signal::KILL);
                 }
                 // Take the ones that ended off the list.
@@ -361,7 +377,9 @@ mod platform {
 
     #[cfg(not(target_os = "linux"))]
     mod orphans {
-        pub(super) fn adopt() {}
+        pub(super) fn adopt() -> bool {
+            false
+        }
         pub(super) fn stop() {}
     }
 
