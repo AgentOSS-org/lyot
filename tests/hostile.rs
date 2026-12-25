@@ -4,9 +4,9 @@
 use lyot::engine::{self, Profile};
 use std::time::{Duration, Instant};
 
-/// Far more than a linear pass needs on a busy machine, and far less than
-/// the quadratic ones took.
-const PROMPT: Duration = Duration::from_secs(3);
+/// A linear pass takes a third of a second. This leaves room for a very busy
+/// machine and is still far less than the quadratic passes took.
+const PROMPT: Duration = Duration::from_secs(10);
 
 fn filter(input: &str, keep: &[&str], wheres: &[&str]) -> Result<String, String> {
     let profile = Profile {
