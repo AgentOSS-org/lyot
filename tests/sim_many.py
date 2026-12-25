@@ -2,6 +2,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from threading import Barrier
+from threading import Barrier, Thread
 import time
 import unittest
 
@@ -219,6 +220,53 @@ class ManyMembers(unittest.TestCase):
             installs = [v["provenance"]["team_version"] for v in lab.run(user, "profile", "versions", "ci.checks")]
             self.assertEqual(installs, sorted(set(installs), reverse=True))
             self.assertEqual(installs[0], 5)
+
+    def test_the_log_file_of_a_busy_service_stays_small(self):
+        # Members read without a pause while others report. SQLite can only start its log file
+        # again when nobody reads from it, so the service has to make that moment itself.
+        lab = self.lab
+        log = lab.root / "server" / "teams" / "builds.sqlite3-wal"
+        today = int(time.time()) // 86400 * 86400
+        stop = time.monotonic() + 12
+        seen = Counter()
+
+        def post(user, route, body):
+            with closing(HTTPConnection("127.0.0.1", int(lab.port), timeout=30)) as c:
+                c.request("POST", "/api/" + route, json.dumps(body),
+                          {"Authorization": "Bearer " + lab.tokens[user], "Content-Type": "application/json"})
+                reply = c.getresponse()
+                reply.read()
+                return reply.status
+
+        def read():
+            while time.monotonic() < stop:
+                seen["read", post("bob", "usage", {})] += 1
+
+        def report(member):
+            batch = 0
+            while time.monotonic() < stop:
+                batch += 1
+                days = [[today - 86400 * age, 1, 10, 1] for age in (2, 1, 0)]
+                rows = [{"source": f"m{member}.b{batch}.{n}", "calls": 3, "input": 30, "output": 3, "days": days}
+                        for n in range(48)]
+                seen["report", post("alice", "report", {"client": f"{member:016x}{batch:016x}", "rows": rows})] += 1
+
+        crowd = [Thread(target=read) for _ in range(12)] + [Thread(target=report, args=(n,)) for n in range(3)]
+        for thread in crowd:
+            thread.start()
+        longest = 0
+        while time.monotonic() < stop:
+            longest = max(longest, log.stat().st_size if log.exists() else 0)
+            time.sleep(0.05)
+        for thread in crowd:
+            thread.join()
+        self.assertEqual({status for _, status in seen}, {200}, seen)
+        self.assertGreater(seen["report", 200], 40, "enough was written to fill the log more than once")
+        self.assertLess(longest, 12 * 1024 * 1024, "bytes in the log file")
+        with closing(sqlite3.connect(lab.root / "server" / "teams" / "builds.sqlite3")) as db:
+            self.assertEqual(db.execute("SELECT count(*), sum(calls) FROM usage_remote").fetchone(),
+                             (seen["report", 200] * 48, seen["report", 200] * 144))
+            self.assertEqual(db.execute("SELECT count(*) FROM remote_days").fetchone(), (seen["report", 200] * 144,))
 
     def test_many_members_report_usage_at_once(self):
         lab = self.lab

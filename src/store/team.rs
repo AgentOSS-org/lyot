@@ -204,15 +204,18 @@ impl Store {
           CREATE TABLE IF NOT EXISTS proposals(id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL,status TEXT NOT NULL,reviewer TEXT NOT NULL) STRICT;
           CREATE TABLE IF NOT EXISTS published(source TEXT NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL, PRIMARY KEY(source,version)) STRICT;").checked()?;
         // Serialize first open, including upgrades from databases without an identity.
-        s.write(|tx| {
-            if !tx.table_exists(None, c"team_identity").checked()? {
-                tx.execute_batch("CREATE TABLE team_identity(id INTEGER PRIMARY KEY CHECK(id=1), project_id TEXT UNIQUE NOT NULL) STRICT;
+        // Once it exists the identity never changes, so later opens need no lock.
+        if !s.db.table_exists(None, c"team_identity").checked()? {
+            s.write(|tx| {
+                if !tx.table_exists(None, c"team_identity").checked()? {
+                    tx.execute_batch("CREATE TABLE team_identity(id INTEGER PRIMARY KEY CHECK(id=1), project_id TEXT UNIQUE NOT NULL) STRICT;
                     INSERT INTO team_identity VALUES(1,lower(hex(randomblob(16))));
                     CREATE TRIGGER immutable_identity BEFORE UPDATE ON team_identity BEGIN SELECT raise(ABORT,'immutable identity'); END;
                     CREATE TRIGGER retain_identity BEFORE DELETE ON team_identity BEGIN SELECT raise(ABORT,'immutable identity'); END;").checked()?;
-            }
-            project_id(tx)
-        })?;
+                }
+                project_id(tx)
+            })?;
+        }
         Ok(s)
     }
     pub fn project_id(&self) -> Result<String> {
@@ -253,7 +256,7 @@ impl Store {
         bytes: &[u8],
     ) -> Result<Value> {
         let now = self.now()?;
-        self.write(|tx| {
+        let serve = |tx: &Connection| {
             let (user, role): (String, String) = tx
                 .query_row(
                     "SELECT name,role FROM members WHERE digest=?1",
@@ -281,7 +284,39 @@ impl Store {
                 "rollback" if reviewer => rollback(tx, &user, now, &parse(bytes)?),
                 _ => Err(DENIED.into()),
             }
-        })
+        };
+        // A read checks the token and reads the data in one snapshot. It takes no
+        // write lock, so it neither waits for a writer nor makes other readers wait.
+        if matches!(
+            route,
+            "state" | "published" | "catalog" | "fetch" | "trend" | "usage"
+        ) {
+            let tx = self.db.unchecked_transaction().checked()?;
+            let result = serve(&tx)?;
+            tx.commit().checked()?;
+            return Ok(result);
+        }
+        let result = self.write(|tx| serve(tx))?;
+        self.restart_log();
+        Ok(result)
+    }
+
+    /// SQLite starts its log file again only at a moment when nobody reads from it. With
+    /// readers that always overlap there is no such moment, and every write makes the file
+    /// longer. Past the size it is kept at anyway, wait for the readers and empty it.
+    fn restart_log(&self) {
+        const KEPT: u64 = 8 * 1024 * 1024;
+        let long = self
+            .db
+            .path()
+            .and_then(|path| std::fs::metadata(format!("{path}-wal")).ok())
+            .is_some_and(|log| log.len() > KEPT);
+        if long {
+            // The write is already saved. A busy database only puts this off until the next one.
+            let _ = self
+                .db
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
     }
     /// Read the author's edit and its starting team revision together. A newer
     /// publication must not silently turn stale local work into a fresh proposal.

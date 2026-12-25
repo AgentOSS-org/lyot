@@ -73,8 +73,14 @@ class TeamPolicy(unittest.TestCase):
         path = self.lab.root / "server" / "teams" / "builds.sqlite3"
         with closing(sqlite3.connect(path)) as db:
             db.execute("BEGIN IMMEDIATE")
-            self.check(429, "bob", "published")
-        self.assertEqual(self.check(200, "bob", "published")["revisions"], [])
+            # Reading takes no lock, so it does not wait for whoever is writing.
+            self.assertEqual(self.check(200, "bob", "published")["revisions"], [])
+            self.assertEqual(self.check(200, "bob", "usage", {})["totals"]["calls"], 0)
+            # Without a valid token there is still nothing to read.
+            self.check(401, None, "published")
+            self.check(429, "alice", "propose", proposal())
+        self.assertEqual(self.state()["proposals"], [])
+        self.check(200, "alice", "propose", proposal())
 
     def test_revocation_during_submission(self):
         body = json.dumps(proposal()).encode()
