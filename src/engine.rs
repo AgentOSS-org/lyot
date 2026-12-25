@@ -83,6 +83,12 @@ impl std::fmt::Debug for Output {
     }
 }
 
+/// How many tokens a text is for one of the two tokenizers that a profile can
+/// name. Any other name counts as o200k_base, as it does in a profile.
+pub fn tokens(text: &str, tokenizer: &str) -> Result<usize, String> {
+    Tokenizer::named(tokenizer).count(text)
+}
+
 /// Retrieve one exact JSON Pointer from a validated response. A missing
 /// field is distinct from a field whose value is JSON null.
 pub fn extract(input: &str, pointer: &str) -> Result<String, String> {

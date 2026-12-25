@@ -68,3 +68,7 @@ exit = "warn"
 [[bin]]
 name = "lyot-server"
 path = "src/server_main.rs"
+
+[[bench]]
+name = "stages"
+harness = false
