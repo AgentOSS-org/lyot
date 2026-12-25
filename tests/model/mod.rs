@@ -424,10 +424,9 @@ impl Found {
     }
 }
 
-/// Follow a dotted path from a record. Nothing at all means that the record
-/// lacks a field it needs. This reader takes every dot as a step, so use it
-/// only where no name has a dot of its own.
-pub fn reach(record: &Json, path: &str, optional: bool) -> Option<Found> {
+/// Follow a dotted path from a record, taking every dot as a step. Nothing at
+/// all means that the record lacks a field it needs.
+fn reach(record: &Json, path: &str, optional: bool) -> Option<Found> {
     let lacking = optional.then_some(Found::Nothing);
     let (name, rest) = match path.split_once('.') {
         Some((name, rest)) => (name, Some(rest)),
@@ -474,6 +473,50 @@ pub fn unmarked(name: &str) -> (&str, bool) {
     match name.strip_suffix('?') {
         Some(bare) if !bare.is_empty() => (bare, true),
         _ => (name, false),
+    }
+}
+
+/// A name as typed, read for one list of records. An exact field name always
+/// wins over a path or a mark, and one record that has it decides for all.
+struct Named {
+    path: String,
+    optional: bool,
+    exact: bool,
+}
+
+impl Named {
+    fn read(typed: &str, records: &[Json]) -> Self {
+        let known = |name: &str| records.iter().any(|r| r.field(name).is_some());
+        if known(typed) {
+            return Self {
+                path: typed.to_owned(),
+                optional: false,
+                exact: true,
+            };
+        }
+        let (path, optional) = unmarked(typed);
+        Self {
+            path: path.to_owned(),
+            optional,
+            exact: optional && known(path),
+        }
+    }
+
+    /// The value in one record. Nothing at all means that the record lacks a
+    /// field it needs.
+    fn reach(&self, record: &Json, optional: bool) -> Option<Found> {
+        if !self.exact {
+            return reach(record, &self.path, optional);
+        }
+        match record.field(&self.path) {
+            Some(value) => Some(Found::Value(value.clone())),
+            None => optional.then_some(Found::Nothing),
+        }
+    }
+
+    /// Whether no record has the field while some record plainly lacks it.
+    fn unseen(&self, records: &[Json]) -> bool {
+        !self.exact && nobody_has(records, &self.path)
     }
 }
 
@@ -558,14 +601,13 @@ enum Wanted {
 }
 
 struct Condition {
-    path: String,
-    optional: bool,
+    field: Named,
     equal: bool,
     wanted: Wanted,
 }
 
 impl Condition {
-    fn read(text: &str) -> Option<Self> {
+    fn read(text: &str, records: &[Json]) -> Option<Self> {
         let (field, value) = text.split_once('=')?;
         // Lyot also takes == for =, a habit from other tools.
         let value = value.strip_prefix('=').unwrap_or(value);
@@ -586,10 +628,8 @@ impl Condition {
         } else {
             Wanted::Bare(value.to_owned())
         };
-        let (path, optional) = unmarked(field);
         Some(Self {
-            path: path.to_owned(),
-            optional,
+            field: Named::read(field, records),
             equal,
             wanted,
         })
@@ -598,12 +638,12 @@ impl Condition {
     /// A question about null asks which records have the field, so it allows
     /// records without it.
     fn lenient(&self) -> bool {
-        self.optional || matches!(self.wanted, Wanted::Null)
+        self.field.optional || matches!(self.wanted, Wanted::Null)
     }
 
     /// Whether the record passes. Nothing means that Lyot must stop.
     fn passes(&self, record: &Json) -> Option<bool> {
-        let found = reach(record, &self.path, self.lenient())?;
+        let found = self.field.reach(record, self.lenient())?;
         if matches!(self.wanted, Wanted::Null) {
             return Some(found.present() != self.equal);
         }
@@ -645,9 +685,8 @@ impl Condition {
 /// A list of records gives a list, and one object gives one row. Nothing means
 /// that Lyot must stop and print no result.
 ///
-/// The rules are those of docs/commands.md. Give it names without dots or a
-/// trailing question mark of their own, and conditions whose bare values pass
-/// `plain_value`.
+/// The rules are those of docs/commands.md. Give it conditions whose bare
+/// values pass `plain_value`.
 pub fn select(doc: &Json, rows: &str, keep: &[String], wheres: &[String]) -> Option<Json> {
     let target = pointer(doc, rows)?;
     let (records, list) = match target {
@@ -660,19 +699,18 @@ pub fn select(doc: &Json, rows: &str, keep: &[String], wheres: &[String]) -> Opt
     }
     let conditions: Vec<Condition> = wheres
         .iter()
-        .map(|text| Condition::read(text))
+        .map(|text| Condition::read(text, records))
         .collect::<Option<_>>()?;
     // A field that no record has always stops, so a renamed field never looks
     // like zero matches.
-    let gone = |c: &Condition| c.lenient() && nobody_has(records, &c.path);
+    let gone = |c: &Condition| c.lenient() && c.field.unseen(records);
     if conditions.iter().any(gone) {
         return None;
     }
-    let unseen = |name: &String| nobody_has(records, unmarked(name).0);
-    let optional = |name: &String| unmarked(name).1;
+    let kept: Vec<Named> = keep.iter().map(|k| Named::read(k, records)).collect();
     // The documentation says that an optional field nobody has gets a note.
     // When that is every kept field there is nothing to show, and Lyot stops.
-    if !keep.is_empty() && keep.iter().all(|k| optional(k) && unseen(k)) {
+    if !kept.is_empty() && kept.iter().all(|k| k.optional && k.unseen(records)) {
         return None;
     }
     let mut out = Vec::new();
@@ -688,11 +726,11 @@ pub fn select(doc: &Json, rows: &str, keep: &[String], wheres: &[String]) -> Opt
             return None;
         };
         let mut row = Vec::new();
-        for name in keep {
-            let (path, optional) = unmarked(name);
-            row.push((path.to_owned(), reach(record, path, optional)?.shown()));
+        for field in &kept {
+            let found = field.reach(record, field.optional)?;
+            row.push((field.path.clone(), found.shown()));
         }
-        out.push(if keep.is_empty() {
+        out.push(if kept.is_empty() {
             record.clone()
         } else {
             Json::Object(row)
@@ -700,7 +738,7 @@ pub fn select(doc: &Json, rows: &str, keep: &[String], wheres: &[String]) -> Opt
     }
     // Records that do not match cannot show that a kept field is gone, so
     // with no match at all the whole list has to.
-    if out.is_empty() && keep.iter().any(|k| !optional(k) && unseen(k)) {
+    if out.is_empty() && kept.iter().any(|k| !k.optional && k.unseen(records)) {
         return None;
     }
     if list {

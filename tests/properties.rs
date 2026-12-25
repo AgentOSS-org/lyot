@@ -210,6 +210,8 @@ fn document() -> impl Strategy<Value = Json> {
 
 /// Names without a dot or a mark of their own, so a path means one thing.
 const NAMES: [&str; 8] = ["id", "name", "state", "note", "tags", "meta", "été", "n"];
+/// Whole names that --keep and --where could also read as a path or a mark.
+const ODD: [&str; 6] = ["meta.n", "meta.name", "tags.name", "note?", "id?", "n?"];
 
 /// Values that conditions can ask about. Several spell the same number, some
 /// texts look like numbers or words with a meaning, and two ids differ only
@@ -269,13 +271,16 @@ fn record(full: bool) -> impl Strategy<Value = Json> {
     } else {
         option::weighted(0.85, field).boxed()
     };
-    vec(maybe, NAMES.len()).prop_map(|values| {
+    // Now and then a field whose whole name reads like a path or a mark. One
+    // record that has it decides how every record is read.
+    let odd = option::weighted(0.1, (select(ODD.to_vec()), plain_scalar()));
+    (vec(maybe, NAMES.len()), odd).prop_map(|(values, odd)| {
         let named = NAMES.iter().zip(values);
-        Json::Object(
-            named
-                .filter_map(|(name, value)| Some(((*name).to_owned(), value?)))
-                .collect(),
-        )
+        let mut fields: Vec<_> = named
+            .filter_map(|(name, value)| Some(((*name).to_owned(), value?)))
+            .collect();
+        fields.extend(odd.map(|(name, value)| (name.to_owned(), value)));
+        Json::Object(fields)
     })
 }
 
@@ -328,8 +333,9 @@ fn placed(records: Vec<Json>, place: usize) -> (String, Json) {
 fn path() -> impl Strategy<Value = String> {
     let steps = prop_oneof![6 => 1..2usize, 3 => 2..3usize, 1 => 3..4usize];
     let names = steps.prop_flat_map(|n| vec(select(NAMES.to_vec()), n));
-    (names, 0..4u8).prop_map(|(names, mark)| {
-        let path = names.join(".");
+    let dotted = names.prop_map(|names| names.join("."));
+    let whole = select(ODD.to_vec()).prop_map(str::to_owned);
+    (prop_oneof![5 => dotted, 1 => whole], 0..4u8).prop_map(|(path, mark)| {
         if mark == 0 { format!("{path}?") } else { path }
     })
 }
@@ -683,6 +689,39 @@ proptest! {
         let wheres = vec![format!("n{operator}{wanted}")];
         let expected = model::select(&doc, "", &keep, &wheres);
         prop_assert!(expected.is_some(), "every record has both fields");
+        let answer = engine::render(&spell(&doc, seed), &profile("", &keep, &wheres));
+        check(expected.as_ref(), &answer)?;
+    }
+
+    /// One record with a field really called `meta.n` decides how every
+    /// record is read, with a mark or without, in --keep and in --where.
+    #[test]
+    fn one_exact_name_decides_for_every_record(
+        fields in vec(
+            (
+                option::weighted(0.8, plain_scalar()),
+                option::weighted(0.5, plain_scalar()),
+                option::weighted(0.2, plain_scalar()),
+            ),
+            1..5,
+        ),
+        kept in select(vec!["meta.n", "meta.n?", "meta.n??"]),
+        asks in vec(any::<u64>(), 0..2),
+        seed: u64,
+    ) {
+        let mut records = Vec::new();
+        for (inside, exact, marked) in fields {
+            let mut fields = vec![("id".to_owned(), Json::Number((records.len() + 1).to_string()))];
+            let meta = |n| ("meta".to_owned(), Json::Object(vec![("n".to_owned(), n)]));
+            fields.extend(inside.map(meta));
+            fields.extend(exact.map(|n| ("meta.n".to_owned(), n)));
+            fields.extend(marked.map(|n| ("meta.n?".to_owned(), n)));
+            records.push(Json::Object(fields));
+        }
+        let wheres = conditions(&records, &asks, Vec::new());
+        let doc = Json::List(records);
+        let keep = vec!["id".to_owned(), kept.to_owned()];
+        let expected = model::select(&doc, "", &keep, &wheres);
         let answer = engine::render(&spell(&doc, seed), &profile("", &keep, &wheres));
         check(expected.as_ref(), &answer)?;
     }
