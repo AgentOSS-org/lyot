@@ -110,6 +110,19 @@ pub fn guarded(
     request.render_for(profile, baseline.is_some())
 }
 
+/// The same view for a caller that never shows how large the input was. The
+/// input is not counted and `input_tokens` is 0. Counting it takes longer
+/// than everything else together. Every check and refusal stays.
+pub fn guarded_unmeasured(
+    input: &str,
+    profile: &Profile,
+    baseline: Option<&contract::Shape>,
+) -> Result<Output, String> {
+    let request = Request::new(input, profile, false)?;
+    verify_shape(&request, baseline)?;
+    request.render_for(profile, baseline.is_some())
+}
+
 fn verify_shape(request: &Request<'_>, baseline: Option<&contract::Shape>) -> Result<(), String> {
     if let Some(known) = baseline {
         let shape = contract::Shape::of(&request.doc)?;
@@ -208,29 +221,39 @@ struct Request<'a> {
     input: &'a str,
     doc: Node<'a>,
     tokenizer: Tokenizer,
-    input_tokens: usize,
+    /// Nothing if no caller will read it.
+    input_tokens: Option<usize>,
 }
 
 impl<'a> Request<'a> {
     fn parse(input: &'a str, p: &Profile) -> Result<Self, String> {
+        Self::new(input, p, true)
+    }
+
+    fn new(input: &'a str, p: &Profile, measured: bool) -> Result<Self, String> {
         validate(p)?;
         check_size(input)?;
         let doc = Node::parse(input)?;
         let tokenizer = Tokenizer::named(&p.tokenizer);
+        let input_tokens = if measured {
+            Some(tokenizer.count(input)?)
+        } else {
+            tokenizer.check(input)?;
+            None
+        };
         Ok(Self {
             doc,
             tokenizer,
             input,
-            input_tokens: tokenizer.count(input)?,
+            input_tokens,
         })
     }
 
     fn measure(&self, text: &str) -> Result<usize, String> {
         bound(text)?;
-        if text == self.input {
-            Ok(self.input_tokens)
-        } else {
-            self.tokenizer.count(text)
+        match self.input_tokens {
+            Some(tokens) if text == self.input => Ok(tokens),
+            _ => self.tokenizer.count(text),
         }
     }
 
@@ -335,7 +358,7 @@ impl<'a> Request<'a> {
         Ok(Output {
             text,
             format: format.into(),
-            input_tokens: self.input_tokens,
+            input_tokens: self.input_tokens.unwrap_or(0),
             output_tokens,
             fields: schema.fields.into_iter().collect(),
             omitted: schema.omitted.into_iter().collect(),
@@ -401,3 +424,90 @@ fn escape_controls(text: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod unmeasured {
+    use super::*;
+
+    const INBOX: &str = include_str!("../examples/inbox.json");
+    const CHECKS: &str = include_str!("../examples/checks.json");
+
+    fn profile(json: &str) -> Profile {
+        serde_json::from_str(json).unwrap()
+    }
+
+    /// Everything but the size of the input, as JSON, or the refusal.
+    fn both(input: &str, p: &Profile) -> [Result<String, String>; 2] {
+        [guarded, guarded_unmeasured].map(|render| {
+            render(input, p, None).map(|mut view| {
+                view.input_tokens = 0;
+                serde_json::to_string(&(&view, &view.warnings)).unwrap()
+            })
+        })
+    }
+
+    #[test]
+    fn the_view_is_the_same_without_the_input_count() {
+        let profiles = [
+            "{}",
+            r#"{"format":"compact"}"#,
+            r#"{"format":"table","rows":"/checks","keep":["name","result"]}"#,
+            r#"{"format":"lines","rows":"/checks","keep":["name"],"tokenizer":"cl100k_base"}"#,
+            r#"{"rows":"/checks","keep":["name","nothing"]}"#,
+            r#"{"rows":"/checks","keep":["name"],"max_tokens":3}"#,
+            r#"{"format":"chat"}"#,
+            r#"{"max_tokens":1}"#,
+        ];
+        let mut refused = 0;
+        for input in [
+            INBOX,
+            CHECKS,
+            "[1,2]",
+            "{\"a\":[{\"b\":1},{\"b\":2}]}",
+            "nope",
+            "\"x\"",
+        ] {
+            for p in profiles {
+                let [measured, unmeasured] = both(input, &profile(p));
+                refused += usize::from(measured.is_err());
+                assert_eq!(measured, unmeasured, "{p} on {input}");
+            }
+        }
+        assert!(refused > 5 && refused < 40);
+        assert_eq!(render(CHECKS, &profile("{}")).unwrap().input_tokens, 53);
+        let unmeasured = guarded_unmeasured(CHECKS, &profile("{}"), None).unwrap();
+        assert_eq!(unmeasured.input_tokens, 0);
+    }
+
+    /// Input that is already compact is its own view, and the view is counted.
+    #[test]
+    fn compact_input_is_still_counted_as_output() {
+        let input = r#"[{"a":1},{"a":2},{"b":"three four five"}]"#;
+        let p = profile(r#"{"format":"compact"}"#);
+        let measured = render(input, &p).unwrap();
+        let unmeasured = guarded_unmeasured(input, &p, None).unwrap();
+        assert_eq!(measured.text, input);
+        assert_eq!(measured.input_tokens, measured.output_tokens);
+        assert_eq!(unmeasured.output_tokens, measured.output_tokens);
+    }
+
+    /// Text that the counter refuses is refused although nothing is counted.
+    #[test]
+    fn a_refusal_does_not_depend_on_counting() {
+        let blank = " ".repeat(999_999);
+        let p = profile(r#"{"format":"compact","keep":["a"]}"#);
+        for (spaces, refused) in [(&blank[1..], false), (&blank[..], true)] {
+            for input in [
+                format!("[{{\"a\":1}},{spaces}{{\"a\":2}}]"),
+                format!("[{{\"a\":1,\"b\":\"{spaces}x\"}}]"),
+            ] {
+                let [measured, unmeasured] = both(&input, &p);
+                assert_eq!(measured, unmeasured);
+                assert_eq!(measured.is_err(), refused);
+                if refused {
+                    assert!(measured.unwrap_err().starts_with("Tokenizer limit reached"));
+                }
+            }
+        }
+    }
+}

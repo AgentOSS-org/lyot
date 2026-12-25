@@ -265,8 +265,14 @@ fn filter(
     } else {
         read_input()?
     };
-    let out = engine::guarded(&input, profile, resolution.guard.as_ref().map(|g| &g.shape))
-        .map_err(|e| {
+    // Only history, --stats and --json show how large the input was.
+    let render = if db.is_some() || opts.stats || opts.json {
+        engine::guarded
+    } else {
+        engine::guarded_unmeasured
+    };
+    let out =
+        render(&input, profile, resolution.guard.as_ref().map(|g| &g.shape)).map_err(|e| {
             let mut text = explain(&input, profile, e);
             if text.contains('\n') && resolution.version.is_some() {
                 let _ = write!(

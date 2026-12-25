@@ -147,7 +147,7 @@ pub fn costs(input: &str) -> Result<Costs, String> {
         input,
         doc,
         tokenizer,
-        input_tokens: starts.len(),
+        input_tokens: Some(starts.len()),
     };
     if let Some(name) = keyed {
         out.reshape = Some(reshape(&path, &name)?);
@@ -744,9 +744,10 @@ fn suggest(
             }
         }
     }
-    let keep = pick(seen, records, request.input_tokens, &withheld);
+    let input_tokens = request.input_tokens.unwrap_or(0);
+    let keep = pick(seen, records, input_tokens, &withheld);
     // A tenth is the least worth changing a command for.
-    let worthwhile = |n: usize| n * 10 <= request.input_tokens * 9;
+    let worthwhile = |n: usize| n * 10 <= input_tokens * 9;
     if !keep.is_empty() && keep.len() < seen.len() {
         let profile = Profile {
             rows: rows.into(),

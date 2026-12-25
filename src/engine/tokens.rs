@@ -39,6 +39,16 @@ impl Tokenizer {
         Ok(total)
     }
 
+    /// Refuse what `count` refuses, without counting. Only a very long run of
+    /// white space is ever refused, so most text needs no more than a look.
+    pub(super) fn check(self, text: &str) -> Result<(), String> {
+        if long_blank(text.as_bytes()) {
+            self.count(text).map(drop)
+        } else {
+            Ok(())
+        }
+    }
+
     /// Where each token starts in the text, in bytes.
     pub(super) fn starts(self, text: &str) -> Result<Vec<usize>, String> {
         let mut starts = Vec::new();
@@ -479,6 +489,22 @@ fn blank(text: &[u8], start: usize) -> Option<Blank> {
 /// It has one already when it starts this rule. The count stays the same as
 /// the reference's only if this fails where it does.
 const NOTES: usize = 999_999;
+
+/// Whether some run of white space is long enough to be refused. A run that
+/// holds line breaks may still be fine, which only cutting the text shows.
+fn long_blank(text: &[u8]) -> bool {
+    let (mut at, mut run) = (0, 0);
+    while text.len() >= NOTES
+        && let Some(c) = read(text, at)
+    {
+        run = if c.class == SPACE { run + 1 } else { 0 };
+        if run >= NOTES {
+            return true;
+        }
+        at = c.end;
+    }
+    false
+}
 
 impl Blank {
     /// What `\s+(?!\S)` leaves: all of the run at the end of the text, or

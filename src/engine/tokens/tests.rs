@@ -53,6 +53,7 @@ fn same(tokenizer: Tokenizer, text: &str) -> bool {
         panic!("{tokenizer:?} cuts {shown:?} at {found:?}, and the reference at {expected:?}");
     }
     assert_eq!(tokenizer.count(text).ok(), expected.as_ref().map(Vec::len));
+    assert_eq!(tokenizer.check(text).is_ok(), expected.is_some());
     expected.is_some()
 }
 
