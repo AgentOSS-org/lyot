@@ -44,6 +44,11 @@ impl Dice {
             .wrapping_add(1_442_695_040_888_963_407);
         usize::try_from((self.0 >> 33) % sides).unwrap_or(0)
     }
+
+    /// A position in something of this length.
+    fn pick(&mut self, length: usize) -> usize {
+        self.roll(u64::try_from(length).unwrap_or(1).max(1))
+    }
 }
 
 /// The same data as `doc.write()`, spelled the way an odd but valid producer
@@ -343,8 +348,10 @@ fn keeps() -> impl Strategy<Value = Vec<String>> {
     })
 }
 
-fn condition() -> impl Strategy<Value = String> {
-    let value = select(vec![
+/// Values to ask about. Many could be taken for another: a number written
+/// three ways, text that reads like a number, and words that are not zero.
+fn wanted() -> impl Strategy<Value = &'static str> {
+    select(vec![
         "open",
         "closed",
         "",
@@ -355,6 +362,7 @@ fn condition() -> impl Strategy<Value = String> {
         "0",
         "-0",
         "0.0",
+        "0e9",
         "23",
         "23.0",
         "2.3e1",
@@ -366,7 +374,11 @@ fn condition() -> impl Strategy<Value = String> {
         "false",
         "null",
         "-",
+        ".",
         "e5",
+        "-E9",
+        "+0",
+        "00",
         "007",
         "Running",
         "日本",
@@ -377,37 +389,84 @@ fn condition() -> impl Strategy<Value = String> {
         "\"true\"",
         "\"\\u65e5\\u672c\"",
         "\"0\"",
-    ]);
-    (path(), select(vec!["=", "!=", "=="]), value)
+    ])
+}
+
+fn condition() -> impl Strategy<Value = String> {
+    (path(), select(vec!["=", "!=", "=="]), wanted())
         .prop_map(|(field, operator, value)| format!("{field}{operator}{value}"))
 }
 
-/// A condition about a value that one of the records really has, so that
-/// conditions match records more often than chance allows.
-fn asked(records: &[Json], seed: (usize, usize, usize)) -> Option<String> {
-    let (which, name, form) = seed;
-    let record = records.get(which % records.len().max(1))?;
-    let name = NAMES[name % NAMES.len()];
-    let value = match model::pointer(record, &format!("/{name}")) {
-        Some(Json::Text(text)) if form % 2 == 0 && !text.starts_with('"') && text != "null" => {
-            text.clone()
+/// Another way to write the same number, so equal values meet as different text.
+fn respelled(written: &str, dice: &mut Dice) -> String {
+    let whole = !written.contains(['.', 'e', 'E']);
+    match (dice.roll(5), whole) {
+        (0, true) => format!("{written}.0"),
+        (1, true) => format!("{written}0e-1"),
+        (2, true) => format!("{written}.000e0"),
+        (3, _) if !written.contains(['e', 'E']) => format!("{written}e0"),
+        _ => written.to_owned(),
+    }
+}
+
+/// A different number that a rounding comparison would take for the same one.
+fn neighbour(written: &str) -> Option<String> {
+    let long = written.len() > 16 && written.bytes().all(|b| b.is_ascii_digit());
+    let last = if written.ends_with('0') { '1' } else { '0' };
+    long.then(|| format!("{}{last}", &written[..written.len() - 1]))
+}
+
+/// A condition about a value that the records really have: walk into one
+/// record, through objects and lists, and ask about what is there. Some ask
+/// in a way that must match and some in a way that only looks like it.
+fn asked(records: &[Json], seed: u64) -> Option<String> {
+    let mut dice = Dice(seed);
+    let mut here = records.get(dice.pick(records.len()))?;
+    let mut path = String::new();
+    for _ in 0..4 {
+        match here {
+            Json::Object(fields) if !fields.is_empty() => {
+                let (name, value) = &fields[dice.pick(fields.len())];
+                if !path.is_empty() {
+                    path.push('.');
+                }
+                path.push_str(name);
+                here = value;
+            }
+            Json::List(items) if !items.is_empty() && !path.is_empty() => {
+                here = &items[dice.pick(items.len())];
+            }
+            _ => break,
         }
-        Some(text @ Json::Text(_)) => text.write(),
-        Some(Json::Number(written)) => written.clone(),
-        Some(Json::Bool(flag)) => flag.to_string(),
+    }
+    if path.is_empty() {
+        return None;
+    }
+    let value = match here {
+        Json::Text(text) => match dice.roll(4) {
+            0 | 1 if !text.starts_with('"') && text != "null" => text.clone(),
+            // Text that reads like a number, asked for under another spelling.
+            2 if model::weighable(text) => respelled(text, &mut dice),
+            _ => here.write(),
+        },
+        Json::Number(written) => match dice.roll(8) {
+            0 => String::new(),
+            1 => "-".to_owned(),
+            2 => neighbour(written).unwrap_or_else(|| written.clone()),
+            // In quotes it asks for text, which a number is not.
+            3 => format!("\"{written}\""),
+            _ => respelled(written, &mut dice),
+        },
+        Json::Bool(flag) => flag.to_string(),
         _ => "null".to_owned(),
     };
-    let operator = ["=", "=", "=", "!=", "!=", "=="][form % 6];
-    let mark = if form % 5 == 0 { "?" } else { "" };
-    Some(format!("{name}{mark}{operator}{value}"))
+    let operator = ["=", "=", "=", "!=", "!=", "=="][dice.roll(6)];
+    let mark = if dice.roll(5) == 0 { "?" } else { "" };
+    Some(format!("{path}{mark}{operator}{value}"))
 }
 
 /// Conditions for these records: some about their values, some at random.
-fn conditions(
-    records: &[Json],
-    asks: &[(usize, usize, usize)],
-    random: Vec<String>,
-) -> Vec<String> {
+fn conditions(records: &[Json], asks: &[u64], random: Vec<String>) -> Vec<String> {
     let mut all: Vec<String> = asks
         .iter()
         .filter_map(|seed| asked(records, *seed))
@@ -503,6 +562,24 @@ proptest! {
         prop_assert!(!view.text.chars().any(engine::unsafe_char));
     }
 
+    /// Lists and objects nest 64 deep and no deeper, whatever is inside.
+    #[test]
+    fn nesting_stops_at_the_documented_depth(inner in scalar(), levels in 0_usize..70, shape: u64) {
+        let mut doc = inner;
+        for level in 0..levels {
+            doc = if (shape >> (level % 64)) & 1 == 0 {
+                Json::List(vec![doc])
+            } else {
+                Json::Object(vec![("a".to_owned(), doc)])
+            };
+        }
+        let answer = engine::render(&doc.write(), &profile("", &[], &[]));
+        prop_assert_eq!(answer.is_ok(), levels <= 64, "{} levels", levels);
+        if let Ok(view) = answer {
+            prop_assert_eq!(model::parse(&view.text), Ok(doc));
+        }
+    }
+
     /// Table and lines carry the same records as compact, in the same order.
     #[test]
     fn every_format_holds_the_same_records(records in records(), seed: u64) {
@@ -572,7 +649,7 @@ proptest! {
     #[test]
     fn where_keeps_the_documented_records(
         records in records(), place: usize,
-        asks in vec(any::<(usize, usize, usize)>(), 0..3), random in vec(condition(), 0..2),
+        asks in vec(any::<u64>(), 0..3), random in vec(condition(), 0..2),
         keep in prop_oneof![Just(vec!["id".to_owned()]), Just(Vec::new()), keeps()],
         seed: u64,
     ) {
@@ -582,6 +659,31 @@ proptest! {
         let input = spell(&doc, seed);
         let expected = model::select(&doc, &rows, &keep, &wheres);
         let answer = engine::render(&input, &profile(&rows, &keep, &wheres));
+        check(expected.as_ref(), &answer)?;
+    }
+
+    /// One field that every record has, so nothing stops: a plain value or a
+    /// list of them, asked about in every spelling that could pass for another.
+    #[test]
+    fn where_weighs_every_spelling(
+        values in vec(
+            prop_oneof![2 => plain_scalar(), 1 => vec(plain_scalar(), 0..4).prop_map(Json::List)],
+            1..6,
+        ),
+        wanted in wanted(),
+        operator in select(vec!["=", "!=", "=="]),
+        seed: u64,
+    ) {
+        let record = |(i, value): (usize, Json)| {
+            let id = Json::Number((i + 1).to_string());
+            Json::Object(vec![("id".to_owned(), id), ("n".to_owned(), value)])
+        };
+        let doc = Json::List(values.into_iter().enumerate().map(record).collect());
+        let keep = vec!["id".to_owned()];
+        let wheres = vec![format!("n{operator}{wanted}")];
+        let expected = model::select(&doc, "", &keep, &wheres);
+        prop_assert!(expected.is_some(), "every record has both fields");
+        let answer = engine::render(&spell(&doc, seed), &profile("", &keep, &wheres));
         check(expected.as_ref(), &answer)?;
     }
 
@@ -686,7 +788,7 @@ proptest! {
     #[test]
     fn errors_hints_and_costs_never_show_a_value(
         records in records(), place: usize, keep in keeps(),
-        asks in vec(any::<(usize, usize, usize)>(), 0..2), random in vec(condition(), 0..2),
+        asks in vec(any::<u64>(), 0..2), random in vec(condition(), 0..2),
         wrong in select(vec!["", "/nope", "/items/9", "x"]),
         seed: u64,
     ) {
@@ -772,7 +874,7 @@ proptest! {
     #[test]
     fn the_program_stops_with_2_and_no_result(
         records in records(), place: usize, keep in keeps(),
-        asks in vec(any::<(usize, usize, usize)>(), 0..2), random in vec(condition(), 0..2),
+        asks in vec(any::<u64>(), 0..2), random in vec(condition(), 0..2),
         seed: u64,
     ) {
         let wheres = conditions(&records, &asks, random);
