@@ -11,18 +11,21 @@ script changes the real one, puts it back at the end, and runs only on a CI mach
 import functools
 import hashlib
 import http.server
+import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import platform
 import re
 import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS, MAC = os.name == "nt", sys.platform == "darwin"
@@ -49,6 +52,41 @@ def check(ok, text, more=""):
     if not ok:
         raise SystemExit(f"FAILED: {text}\n{more}")
     print("PASS", text, flush=True)
+
+
+def swapped(archive, packed, body):
+    """Write a copy of the archive in which the first program is something else."""
+    def first(name):
+        return PurePosixPath(name).name == BINS[0]
+
+    if WINDOWS:
+        with zipfile.ZipFile(archive) as old, zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as new:
+            for item in old.infolist():
+                new.writestr(item, body if first(item.filename) else old.read(item))
+        return
+    with tarfile.open(archive) as old, tarfile.open(packed, "w:gz") as new:
+        for item in old:
+            if first(item.name):
+                item.size = len(body)
+                new.addfile(item, io.BytesIO(body))
+            else:
+                new.addfile(item, old.extractfile(item) if item.isfile() else None)
+
+
+def stand_ins(root):
+    """What a release may hold in place of a program that works: one that starts and fails, and no program at all."""
+    if not WINDOWS:
+        return [("a release that starts and fails", b"#!/bin/sh\nexit 3\n"),
+                ("a release that is no program", b"\x7fELF and then nothing that a computer can run\n")]
+    found = [("a release that is no program", b"This is not a program.\r\n")]
+    # Any program of Windows that takes --version for a mistake. Not a check of Lyot: it says whether this one does.
+    fails = root / "fails.exe"
+    shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe", fails)
+    code = subprocess.run([fails, "--version"], stdin=subprocess.DEVNULL, capture_output=True).returncode
+    print(f"     whoami --version ends with {code}", flush=True)
+    if code:
+        found.append(("a release that starts and fails", fails.read_bytes()))
+    return found
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -86,12 +124,16 @@ exec cp "{self.site}/${{1#https://get.lyot.dev/}}" "$out"
             self.env.update(HOME=str(self.home), PATH=f"{tools}:/usr/bin:/bin:/usr/sbin:/sbin")
         self.publish(OLD)
 
-    def publish(self, tag):
+    def publish(self, tag, lyot=None):
+        """Serve this release as the newest. With `lyot`, those bytes take the place of the first program."""
         shutil.rmtree(self.site, ignore_errors=True)
         folder = self.site / tag
         folder.mkdir(parents=True)
         packed = folder / ARCHIVE
-        shutil.copy(self.archive, packed)
+        if lyot is None:
+            shutil.copy(self.archive, packed)
+        else:
+            swapped(self.archive, packed, lyot)
         artifact = dict(name=ARCHIVE, path=f"{tag}/{ARCHIVE}", sha256=digest(packed), bytes=packed.stat().st_size)
         self.sign(folder / "SHA256SUMS", f"{digest(packed)}  {ARCHIVE}\n")
         self.sign(self.site / "releases.json", json.dumps(dict(
@@ -294,16 +336,20 @@ def journey(pc, shell, path, live):
     shared.rmdir()
     target.rmdir()
 
-    print("an old list", flush=True)
+    print("an old list, and a release that does not start", flush=True)
     pc.publish(OLD)
     refused(f"names Lyot {OLD} as the newest, but Lyot {NEW} is installed", "an old list does not take the newer Lyot away")
     say(json.loads((pc.bin / RECEIPT).read_bytes())["version"] == NEW, "receipt")
     text = pc.install(shell, "-Version" if WINDOWS else "--version", OLD[1:])
     say(f"Installed verified Lyot {OLD} in" in text and json.loads((pc.bin / RECEIPT).read_bytes())["version"] == OLD,
         "a version asked for by name still goes back", text)
+    for what, body in stand_ins(pc.root):
+        pc.publish(NEW, lyot=body)
+        refused(f"Lyot {NEW} does not start on this computer. Nothing changed.", what + " is not installed")
+        say(json.loads((pc.bin / RECEIPT).read_bytes())["version"] == OLD, "receipt")
     pc.publish(NEW)
     text = pc.install(shell)
-    say(f"Installed verified Lyot {NEW} in" in text and pc.leftovers() == [], "the newer one installs again", text)
+    say(f"Installed verified Lyot {NEW} in" in text and pc.leftovers() == [], "the same release installs once it starts", text)
 
     print("another folder, twice at once", flush=True)
     odd = pc.home / "Zo\u00eb's programs"

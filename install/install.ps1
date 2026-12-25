@@ -323,6 +323,19 @@ function Update-Lyot([string]$Tag, [string]$ArchivePath) {
     try {
       if ($Tag) {
         Expand-Bins $ArchivePath $stage
+        # Its signature was checked. Whether it runs here is known only now, and the
+        # programs that work are still in place. Windows may also refuse to start it at all.
+        $options = @{
+          FilePath = Join-Path $stage $Bins[0]
+          ArgumentList = "--version"
+          RedirectStandardOutput = Join-Path $work "starts.out"
+          RedirectStandardError = Join-Path $work "starts.err"
+        }
+        $started = $null
+        try { $started = Start-Process @options -NoNewWindow -Wait -PassThru } catch { }
+        if (-not $started -or $started.ExitCode -ne 0) {
+          Stop-Install "Lyot $Tag does not start on this computer. Nothing changed."
+        }
         $hashes = @{}
         foreach ($name in $Bins) { $hashes[$name] = Get-Digest (Join-Path $stage $name) }
         # A new copy goes on the PATH. An update respects what the person did with it since.
