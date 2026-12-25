@@ -1,9 +1,11 @@
 //! What each selected name means for the records at hand. An exact field name
 //! always wins, so odd names keep working. Otherwise a trailing ? allows
 //! records without the field, and dots reach into objects and lists.
-use super::{Profile, document::Node};
+use super::{
+    Profile,
+    document::{Fields, Node},
+};
 use serde::Serialize;
-use std::collections::BTreeMap;
 
 /// The name without the mark that lets some records lack it.
 pub fn bare(name: &str) -> &str {
@@ -72,7 +74,7 @@ impl<'a> Column<'a> {
     }
 
     /// Where this column starts in one record, and the rest of its path.
-    pub fn enter(&self, fields: &BTreeMap<String, Node<'_>>) -> Option<(&'a str, Option<&'a str>)> {
+    pub fn enter(&self, fields: &Fields<'_>) -> Option<(&'a str, Option<&'a str>)> {
         if self.exact {
             return fields.contains_key(self.path).then_some((self.path, None));
         }
@@ -102,10 +104,7 @@ impl<'a> Selection<'a> {
 
 /// Split a path at the first field that exists. A name may itself have dots,
 /// as in metadata.labels.app.kubernetes.io/name.
-pub(super) fn split<'p>(
-    fields: &BTreeMap<String, Node<'_>>,
-    path: &'p str,
-) -> Option<(&'p str, Option<&'p str>)> {
+pub(super) fn split<'p>(fields: &Fields<'_>, path: &'p str) -> Option<(&'p str, Option<&'p str>)> {
     if fields.contains_key(path) {
         return Some((path, None));
     }

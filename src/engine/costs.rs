@@ -2,7 +2,7 @@
 //! filter to start from. Only key names leave this module, never values.
 use super::{
     Profile, Request, check_size,
-    document::Node,
+    document::{Fields, Node},
     guide::{pointer, printable, record_lists, shell},
     private::{holds_secret, looks_secret},
     tokens::Tokenizer,
@@ -267,8 +267,6 @@ fn subject(doc: &Node<'_>) -> Result<Subject, String> {
         }
     }
 }
-
-type Fields<'a> = BTreeMap<String, Node<'a>>;
 
 /// Follow the largest value down to entries that share most of their fields.
 fn keyed<'a>(

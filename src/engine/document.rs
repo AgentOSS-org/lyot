@@ -8,10 +8,13 @@ use std::collections::BTreeMap;
 /// Bounds memory, since one byte of input can become a value.
 const VALUES: usize = 2_000_000;
 
+/// The fields of one object, by name.
+pub(super) type Fields<'a> = BTreeMap<String, Node<'a>>;
+
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(super) enum Node<'a> {
-    Object(BTreeMap<String, Self>),
+    Object(Fields<'a>),
     Array(Vec<Self>),
     Text(String),
     Literal(&'a RawValue),
