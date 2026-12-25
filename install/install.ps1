@@ -100,6 +100,23 @@ function Assert-Tag([string]$Tag) {
   if ($Tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\z') { Stop-Install "invalid release tag" }
 }
 
+# Whether release $One comes before release $Two. A trial such as v1.2.0-rc.1 comes before v1.2.0.
+function Test-Older([string]$One, [string]$Two) {
+  $form = '^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?\z'
+  $a = [regex]::Match($One, $form)
+  $b = [regex]::Match($Two, $form)
+  if (-not ($a.Success -and $b.Success)) { return $false }
+  foreach ($part in 1, 2, 3) {
+    # Compared as text, so that a number of any length is read right.
+    $x = $a.Groups[$part].Value.TrimStart("0")
+    $y = $b.Groups[$part].Value.TrimStart("0")
+    if ($x.Length -ne $y.Length) { return $x.Length -lt $y.Length }
+    $order = [string]::CompareOrdinal($x, $y)
+    if ($order -ne 0) { return $order -lt 0 }
+  }
+  return $a.Groups[4].Success -and -not $b.Groups[4].Success
+}
+
 function Get-Index {
   $index = Get-Verified "releases.json" | ConvertFrom-Json
   if ($index.schema -ne 1 -or $index.slug -cne "lyot" -or $index.domain -cne "lyot.dev" -or
@@ -277,6 +294,12 @@ function Update-Lyot([string]$Tag, [string]$ArchivePath) {
     $owned = $null
     if (Test-Path -LiteralPath $receiptPath) {
       try { $owned = [System.IO.File]::ReadAllText($receiptPath) | ConvertFrom-Json } catch { $owned = $null }
+    }
+    # An old release list can be served again long after it was signed. Only a version that
+    # was asked for by name may replace a newer one.
+    if ($Tag -and $Version -eq "latest" -and $owned -and (Test-Older $Tag "$($owned.version)")) {
+      Stop-Install ("the release list names Lyot $Tag as the newest, but Lyot $($owned.version) is installed in $dir. " +
+        "Nothing changed. Try again later, or add -Version $($Tag.Substring(1)) to go back to that one.")
     }
     $present = @{}
     foreach ($name in $Bins) {

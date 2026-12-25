@@ -294,6 +294,17 @@ def journey(pc, shell, path, live):
     shared.rmdir()
     target.rmdir()
 
+    print("an old list", flush=True)
+    pc.publish(OLD)
+    refused(f"names Lyot {OLD} as the newest, but Lyot {NEW} is installed", "an old list does not take the newer Lyot away")
+    say(json.loads((pc.bin / RECEIPT).read_bytes())["version"] == NEW, "receipt")
+    text = pc.install(shell, "-Version" if WINDOWS else "--version", OLD[1:])
+    say(f"Installed verified Lyot {OLD} in" in text and json.loads((pc.bin / RECEIPT).read_bytes())["version"] == OLD,
+        "a version asked for by name still goes back", text)
+    pc.publish(NEW)
+    text = pc.install(shell)
+    say(f"Installed verified Lyot {NEW} in" in text and pc.leftovers() == [], "the newer one installs again", text)
+
     print("another folder, twice at once", flush=True)
     odd = pc.home / "Zo\u00eb's programs"
     typed = "'" + str(odd).replace("'", "''" if WINDOWS else "'\"'\"'") + "'"
