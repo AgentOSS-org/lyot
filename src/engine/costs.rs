@@ -1,7 +1,7 @@
 //! Show what each field of an unfamiliar document costs, then measure one
 //! filter to start from. Only key names leave this module, never values.
 use super::{
-    Profile, Request, check_size,
+    Profile, Request, bare, check_size,
     document::Node,
     guide::{pointer, printable, record_lists, shell},
     private::{holds_secret, looks_secret},
@@ -673,6 +673,12 @@ fn pick(
         let name = s.field.name.to_lowercase();
         COMMON.iter().position(|c| *c == name)
     };
+    // A field that some records lack is written with a mark, as in note?.
+    let written = |s: &Seen<'_>| match &s.field {
+        f if f.records == records => f.name.clone(),
+        f => format!("{}?", f.name),
+    };
+    let names: HashSet<_> = seen.iter().map(|s| s.field.name.as_str()).collect();
     let mut usable: Vec<_> = seen
         .iter()
         .enumerate()
@@ -683,6 +689,8 @@ fn pick(
                 && printable(&s.field.name)
                 && !s.field.name.contains(',')
                 && !withheld.contains(s.field.name.as_str())
+                // With the mark it would name another field, and that one wins.
+                && (s.field.records == records || !names.contains(written(s).as_str()))
         })
         .collect();
     usable.sort_by_key(|(i, s)| {
@@ -705,6 +713,7 @@ fn pick(
     let most = if records > 1 { usize::MAX } else { 5000 };
     let mut room = (input_tokens / 4).clamp(SMALL, most);
     let mut chosen = Vec::new();
+    let mut taken = HashSet::new();
     for (i, s) in &usable {
         // A value every record repeats, under an unusual name, says little.
         let dull = records > 1 && s.constant && !chosen.is_empty();
@@ -713,7 +722,11 @@ fn pick(
             None if dull => 0,
             None => 3,
         };
-        if chosen.len() < wanted && s.field.tokens <= room {
+        // One list cannot hold both id and id?: they are one name to --keep.
+        if chosen.len() < wanted
+            && s.field.tokens <= room
+            && taken.insert(bare(&written(s)).to_owned())
+        {
             room -= s.field.tokens;
             chosen.push(*i);
         }
@@ -727,13 +740,7 @@ fn pick(
         );
     }
     chosen.sort_unstable();
-    chosen
-        .into_iter()
-        .map(|i| match &seen[i].field {
-            f if f.records == records => f.name.clone(),
-            f => format!("{}?", f.name),
-        })
-        .collect()
+    chosen.into_iter().map(|i| written(&seen[i])).collect()
 }
 
 const WITHHELD: &str = "Lyot will not pick a field whose name, or a name inside it, looks secret. No other choice saves enough here, so there is no filter to suggest. This checks names only. It cannot tell what a value holds.";

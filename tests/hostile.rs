@@ -64,3 +64,30 @@ fn try_reads_a_wide_object_in_one_pass() {
     assert!(start.elapsed() < PROMPT, "{:?}", start.elapsed());
     assert_eq!((costs.records, costs.field_count), (1, 30_000));
 }
+
+#[test]
+fn try_never_suggests_a_marked_name_that_means_another_field() {
+    let body = "lorem ipsum dolor sit amet ".repeat(30);
+    let suggested = |record: &dyn Fn(usize) -> String| {
+        let records: Vec<_> = (0..20).map(record).collect();
+        let costs = engine::costs(&format!("[{}]", records.join(","))).unwrap();
+        costs.suggestion.unwrap().keep
+    };
+    // id and id? are one name to --keep, because the mark is how a field
+    // that some records lack is written. 0.1.4 picked both, and then try
+    // stopped with "Choose up to 128 distinct keys per field list."
+    let both = |i: usize| format!(r#"{{"id":{i},"id?":{i},"body":"{body}"}}"#);
+    assert_eq!(suggested(&both), ["id"]);
+    // name is missing from every other record, so it is written name?. Here
+    // that is the exact name of a much larger field, and an exact name wins.
+    // 0.1.4 suggested id,name? and so kept the field it had not picked.
+    let other = |i: usize| {
+        let name = if i.is_multiple_of(2) {
+            String::new()
+        } else {
+            format!(r#""name":"n{i}","#)
+        };
+        format!(r#"{{"id":{i},{name}"name?":"{body}","body":"{body}"}}"#)
+    };
+    assert_eq!(suggested(&other), ["id"]);
+}
