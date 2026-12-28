@@ -8,7 +8,7 @@
 
 **A saved filter can hold conditions.** `lyot profile update builds --where 'state!=success'` keeps only matching records each time you use the filter. `--clear-where` removes the conditions. Reviewers see them in proposals, previews and the team console.
 
-> **Using a team service? Update `lyot-server` and every member before you approve a shared filter with `--where`.** Lyot 0.1.4 and older refuse such a filter, and their `lyot team sync` stops until they update.
+**Using a team service? Update `lyot-server` and every member before you approve a shared filter with `--where`.** Lyot 0.1.4 and older refuse such a filter, and their `lyot team sync` stops until they update.
 
 Easier to use:
 
