@@ -222,10 +222,7 @@ fn an_older_release_updates_without_force() {
             "those that have one. An empty list counts as having one.",
             "those that have one, even an empty list.",
         )
-        .replace(
-            " `lyot profile update NAME --where ...` saves conditions in a filter.",
-            "",
-        );
+        .replace(" `profile update` saves these.", "");
     put(&lab.home.join(CLAUDE), &old);
     put(&lab.home.join(AGENTS), &GUIDE.replace('\n', "\r\n"));
     assert_eq!(lab.states(&["status"]), ["outdated", "installed"]);

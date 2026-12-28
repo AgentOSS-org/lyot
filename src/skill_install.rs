@@ -21,7 +21,7 @@ const PUBLISHED: &[&str] = &[
     "3a20369f27f535916b08e4c6ccb7ae6974912a8b5de5734daa2a17af75e5b21c",
     "d68125b0ad3eaeb90375b5c26417f92a7b5eda947571264631809499f822d3e7", // 0.1.2 to 0.1.4
     "37f568a9563f65d3c981cba82ff507a3a0261593c2549802d2a74ae2945d49ac",
-    "7496d8a803ddb46e25deeed31900ce99213a74064c6b42717d4566b5c8388ee9", // 0.1.5
+    "12429d282fd16ccc75136a877a9e03a91a7d9d5463b104d6506f0ac9b4faf99c", // 0.1.5
 ];
 /// Far above any guide. A larger file is somebody's own.
 const LIMIT: u64 = 1024 * 1024;
