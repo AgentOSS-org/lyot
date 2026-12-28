@@ -405,6 +405,93 @@ fn the_jobs_of_a_shell_that_became_lyot_are_left_alone() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Whether this system lets a program make process numbers of its own.
+/// Says so where it does not, so that nobody takes a test for run.
+#[cfg(target_os = "linux")]
+fn own_numbers_allowed(test: &str) -> bool {
+    let tried = Command::new("unshare")
+        .args(["-Urpf", "--mount-proc", "true"])
+        .stdin(Stdio::null())
+        .output();
+    let allowed = tried.is_ok_and(|done| done.status.success());
+    if !allowed {
+        // Written past the test harness, which hides what a passing test prints.
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED {test}: this system does not allow `unshare -Urpf --mount-proc`"
+        );
+    }
+    allowed
+}
+
+/// The outer sandbox has process numbers and a `/proc` of its own. It uses
+/// up some numbers, so that the inner sandbox counts differently.
+#[cfg(target_os = "linux")]
+const OUTSIDE_PROC: &str = r#"
+i=0; while [ $i -lt 100 ]; do (:) & i=$((i + 1)); done; wait
+exec unshare -pf sh -c "$2" "$0" "$1"
+"#;
+
+/// The inner sandbox has numbers of its own again, but `/proc` is still the
+/// one from outside. $0 is Lyot, $1 a folder. The command starts a helper
+/// that leaves its group and writes down the number `/proc` has for it. Then
+/// this shell starts a job of its own that has the same number in here.
+#[cfg(target_os = "linux")]
+const STALE_PROC: &str = r#"
+"$0" --stateless run --timeout 3 -- sh -c '
+    setsid sleep 611 > /dev/null 2>&1 &
+    for list in /proc/self/task/*/children; do read -r helper < "$list"; done
+    echo "$helper" > "$0/helper"
+    exec sleep 612' "$1" > /dev/null 2> "$1/said" &
+lyot=$!
+tries=0
+until [ -s "$1/helper" ] || [ $tries -gt 40 ]; do sleep 0.05; tries=$((tries + 1)); done
+read -r helper < "$1/helper"
+last=0
+while [ "$last" -lt "$((helper - 1))" ]; do (:) & last=$!; wait $last; done
+sleep 613 &
+job=$!
+echo "helper $helper job $job"
+wait $lyot
+echo "lyot $?"
+sleep 0.3
+if kill -0 $job 2> /dev/null; then echo "the job runs"; else echo "the job was stopped"; fi
+"#;
+
+/// A sandbox can give Lyot process numbers of its own and still show the
+/// `/proc` from outside: `unshare -pf` without `--mount-proc` does, and so
+/// does `bwrap --dev-bind / / --unshare-pid`. The numbers in that `/proc`
+/// name other processes in the sandbox. Lyot must not stop those.
+#[cfg(target_os = "linux")]
+#[test]
+fn numbers_from_the_proc_of_another_sandbox_stop_nothing() {
+    if !own_numbers_allowed("numbers_from_the_proc_of_another_sandbox_stop_nothing") {
+        return;
+    }
+    let home = Home::new();
+    let done = finish(
+        home.command("unshare")
+            .args(["-Urpf", "--mount-proc", "sh", "-c", OUTSIDE_PROC, LYOT])
+            .arg(&home.path)
+            .arg(STALE_PROC),
+        "",
+    );
+    let said = String::from_utf8_lossy(&done.stdout);
+    let errors = String::from_utf8_lossy(&done.stderr);
+    let lines: Vec<&str> = said.lines().collect();
+    let [numbers, lyot, job] = lines[..] else {
+        panic!("the sandbox said: {said}{errors}");
+    };
+    // Without this the test shows nothing: the two numbers have to meet.
+    let met: Vec<&str> = numbers.split(' ').collect();
+    assert!(
+        matches!(met[..], ["helper", a, "job", b] if a == b),
+        "{numbers}"
+    );
+    assert_eq!(lyot, "lyot 1", "{said}{errors}");
+    assert_eq!(job, "the job runs", "{said}{errors}");
+}
+
 /// A command that ends in time may leave a helper running, as before.
 #[test]
 fn a_helper_of_a_command_that_ended_keeps_running() {

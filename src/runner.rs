@@ -330,15 +330,34 @@ mod platform {
     #[cfg(target_os = "linux")]
     mod orphans {
         use rustix::process::{
-            Pid, Signal, WaitOptions, getpid, kill_process, set_child_subreaper, waitpid,
+            Pid, Signal, WaitId, WaitIdOptions, WaitOptions, getpid, kill_process,
+            set_child_subreaper, waitid, waitpid,
         };
         use std::{fs, thread::sleep, time::Duration};
 
         /// Ask for the orphans, before the command starts. Says no, and asks
         /// for nothing, when Lyot has children already or cannot tell.
         pub(super) fn adopt() -> bool {
-            children().is_some_and(|mine| mine.is_empty())
+            counts_as_lyot_does()
+                && children().is_some_and(|mine| mine.is_empty())
                 && set_child_subreaper(Some(getpid())).is_ok()
+        }
+
+        /// Whether `/proc` numbers the processes as the system does for
+        /// Lyot. A sandbox can give Lyot process numbers of its own and
+        /// still show the `/proc` from outside. The numbers in there then
+        /// name other processes in the sandbox, or none.
+        fn counts_as_lyot_does() -> bool {
+            let me = getpid().as_raw_nonzero().to_string();
+            let named =
+                fs::read_link("/proc/self").is_ok_and(|link| link.as_os_str() == me.as_str());
+            // `NSpid` has one number for each way of counting, from the one
+            // of `/proc` down to the one of Lyot. Old systems leave it out.
+            let ways = fs::read_to_string("/proc/self/status").ok().map(|status| {
+                let numbers = status.lines().find_map(|line| line.strip_prefix("NSpid:"));
+                numbers.map_or(1, |numbers| numbers.split_ascii_whitespace().count())
+            });
+            named && ways == Some(1)
         }
 
         /// The children of this process, or nothing if the list cannot be
@@ -358,7 +377,14 @@ mod platform {
         /// a `Tree` that adopted: then every child comes from the command.
         /// A second is enough for thousands of processes, and bounds the
         /// wait for one that keeps starting more.
+        ///
+        /// A number from the list is only used once the system agrees that
+        /// it is a child of Lyot. A child keeps its number until Lyot takes
+        /// it off the list below, so the signal cannot reach another
+        /// process. A number that is no child says that the list is not to
+        /// be trusted: then nothing more is stopped.
         pub(super) fn stop() {
+            let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
             for _ in 0..1000 {
                 // A list that cannot be read now may be readable next time.
                 let left = children();
@@ -366,6 +392,9 @@ mod platform {
                     return;
                 }
                 for pid in left.into_iter().flatten() {
+                    if waitid(WaitId::Pid(pid), look).is_err() {
+                        return;
+                    }
                     let _ = kill_process(pid, Signal::KILL);
                 }
                 // Take the ones that ended off the list.
