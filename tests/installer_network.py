@@ -53,15 +53,17 @@ class Host(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         Host.asked.append(self.path)
-        fault = Host.faults.get(self.path.lstrip("/"))
-        file = Host.site / self.path.lstrip("/")
+        name = self.path.lstrip("/")
+        fault = Host.faults.get(name)
+        # Look the name up among the files that are there, so that a request never becomes a path.
+        file = {p.relative_to(Host.site).as_posix(): p for p in Host.site.rglob("*") if p.is_file()}.get(name)
         if fault == "elsewhere":
             self.send_response(302)
             self.send_header("Location", f"https://localhost:{self.server.server_address[1]}/moved")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if not file.is_file():
+        if file is None:
             self.send_error(404)
             return
         data = file.read_bytes()
@@ -110,6 +112,7 @@ def main(root):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Host)
     server.daemon_threads = True
     secure = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    secure.minimum_version = ssl.TLSVersion.TLSv1_2
     secure.load_cert_chain(root / "tls.pem", root / "tls.key")
     server.socket = secure.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
