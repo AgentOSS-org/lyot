@@ -216,18 +216,22 @@ fn an_edited_skill_stays_unless_forced() {
 #[test]
 fn an_older_release_updates_without_force() {
     let lab = Lab::new();
+    let newer = include_str!("skill-0.1.5.md");
     // The guide that 0.1.2 to 0.1.4 shipped.
-    let old = GUIDE
+    let older = newer
         .replace(
             "those that have one. An empty list counts as having one.",
             "those that have one, even an empty list.",
         )
         .replace(" `profile update` saves these.", "");
-    put(&lab.home.join(CLAUDE), &old);
+    assert_ne!(older, newer);
     put(&lab.home.join(AGENTS), &GUIDE.replace('\n', "\r\n"));
-    assert_eq!(lab.states(&["status"]), ["outdated", "installed"]);
-    assert_eq!(lab.actions(&["install"]), ["updated", "unchanged"]);
-    put(&lab.home.join(CLAUDE), &old);
+    for old in [newer, &older] {
+        put(&lab.home.join(CLAUDE), old);
+        assert_eq!(lab.states(&["status"]), ["outdated", "installed"]);
+        assert_eq!(lab.actions(&["install"]), ["updated", "unchanged"]);
+    }
+    put(&lab.home.join(CLAUDE), newer);
     assert_eq!(lab.actions(&["uninstall"]), ["removed", "removed"]);
 }
 
