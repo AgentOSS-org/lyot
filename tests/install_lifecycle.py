@@ -31,6 +31,11 @@ TAG = "v1.2.3"
 BINS = ("lyot", "lyot-server")
 
 
+def program(payload, name):
+    """A stand-in that starts, as the installer checks before it puts a program in place."""
+    return b"#!/bin/sh\n# " + payload + name.encode() + b"\n"
+
+
 def function(name, before, call):
     """The exit status of one of the installer's functions, with its helpers replaced."""
     body = re.search(r"(?ms)^" + name + r"\(\) \{$.*?^\}$", INSTALLER.read_text()).group()
@@ -109,9 +114,17 @@ if [ "$2" = --config ]; then
     set -- -q "$@"
 fi
 test "$1 $2 $3 $4 $5 $6" = "-q -fsS --proto =https --tlsv1.2 -o"
-test "$8 $9" = "--connect-timeout 20"
-case "${10}" in
-    "$origin"/*) cp "$HOME/site/${10#"$origin"/}" "$7" ;;
+test "$8 $9 ${10}" = "--connect-timeout 20 --max-time"
+test "${12} ${13} ${14} ${15} ${16}" = "--speed-time 30 --speed-limit 100 --max-filesize"
+# Seconds and bytes: generous for the archive, small for the lists and signatures.
+case "${18}" in
+    *.tar.gz) test "${11} ${17}" = "1800 268435456" ;;
+    *) test "${11} ${17}" = "120 4194304" ;;
+esac
+# The shell's own limit on the size of the file, in blocks of 512 bytes or of 1024.
+case "$(ulimit -f)" in "$((${17} / 512))" | "$((${17} / 1024))") ;; *) exit 1 ;; esac
+case "${18}" in
+    "$origin"/*) cp "$HOME/site/${18#"$origin"/}" "$7" ;;
     *) exit 1 ;;
 esac
 """)
@@ -126,14 +139,18 @@ esac
         subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", key, "-n", namespace, path],
                        env=env, check=True)
 
-    def publish(names=BINS, slug="lyot", link=False, payload=b"fixture"):
+    def publish(names=BINS, slug="lyot", link=False, payload=b"fixture", tag=TAG, starts=True):
+        """One release, which is also the newest in the list."""
+        folder = site / tag
+        folder.mkdir(exist_ok=True)
+        archive, sums = folder / ARCHIVE, folder / "SHA256SUMS"
         with tarfile.open(archive, "w:gz") as tar:
             top = tarfile.TarInfo(".")
             top.type = tarfile.DIRTYPE
             tar.addfile(top)
             for name in (*names, "LICENSE", "NOTICE", "THIRD_PARTY_LICENSES"):
                 member = tarfile.TarInfo("./" + name)
-                body = payload + name.encode()
+                body = program(payload, name) if starts else b"#!/bin/sh\nexit 1\n"
                 member.mode = 0o6755
                 member.size = len(body)
                 if link and name == "lyot-server":
@@ -144,12 +161,12 @@ esac
         sha = hashlib.sha256(archive.read_bytes()).hexdigest()
         sums.write_text(f"{sha}  {ARCHIVE}\n")
         sign(sums)
-        artifact = dict(name=ARCHIVE, path=f"{TAG}/{ARCHIVE}", sha256=sha,
+        artifact = dict(name=ARCHIVE, path=f"{tag}/{ARCHIVE}", sha256=sha,
                         bytes=archive.stat().st_size)
-        entry = dict(version=TAG, published_ts=123, artifacts=[artifact],
-                     checksums_path=f"{TAG}/SHA256SUMS", signature_path=f"{TAG}/SHA256SUMS.sig")
+        entry = dict(version=tag, published_ts=123, artifacts=[artifact],
+                     checksums_path=f"{tag}/SHA256SUMS", signature_path=f"{tag}/SHA256SUMS.sig")
         index.write_text(json.dumps(dict(schema=1, slug=slug, domain="lyot.dev",
-                                         download_host="get.lyot.dev", latest=TAG,
+                                         download_host="get.lyot.dev", latest=tag,
                                          published_ts=123, releases=[entry])))
         sign(index)
 
@@ -211,12 +228,12 @@ esac
     run("no Python on the machine")
     env["PATH"] = path
     for name in BINS:
-        assert (dest / name).read_bytes() == b"fixture" + name.encode()
+        assert (dest / name).read_bytes() == program(b"fixture", name)
         assert stat.S_IMODE((dest / name).stat().st_mode) == 0o755
     assert stat.S_IMODE((dest / ".lyot-install.json").stat().st_mode) == 0o600
     publish(payload=b"new")
     run("pinned replacement", "--version", TAG[1:])
-    assert (dest / "lyot-server").read_bytes() == b"newlyot-server"
+    assert (dest / "lyot-server").read_bytes() == program(b"new", "lyot-server")
     before = snapshot()
     assert run("print latest", "--print-latest") == TAG + "\n" and snapshot() == before
     run("unknown version", "--version", "9.9.9", fail=True)
@@ -248,12 +265,35 @@ esac
     publish(names=(*BINS, "../outside"))
     run("traversal", fail=True)
     assert not (dest / "outside").exists()
+    # Signed and whole, but it does not run here. What works stays in place.
+    publish(starts=False)
+    assert "Lyot v1.2.3 does not start on this computer. Nothing changed." in run("a program that does not start", fail=True)
+
+    # A release list that was signed long ago can be served again. It must not take a newer Lyot away.
+    assert json.loads((dest / RECEIPT).read_text())["version"] == TAG
+    for old in ("v1.2.2", "v1.2.3-rc.1", "v1.1.9", "v0.9.9"):
+        publish(payload=b"old", tag=old)
+        text = run(f"an old list that names {old}", fail=True)
+        assert f"names Lyot {old} as the newest, but Lyot {TAG} is installed" in text and "--version " + old[1:] in text, text
+        assert run("an old list still answers", "--print-latest") == old + "\n"
+    # Going back is a decision, so it takes the version by name. The way forward stays open.
+    publish(payload=b"old", tag="v1.2.2")
+    run("an older release by name", "--version", "1.2.2")
+    assert json.loads((dest / RECEIPT).read_text())["version"] == "v1.2.2"
+    assert (dest / "lyot").read_bytes() == program(b"old", "lyot")
+    for new in ("v1.2.3-rc.1", TAG, "v1.2.10", "v1.10.0-rc.2", "v1.10.0"):
+        publish(payload=b"new", tag=new)
+        run(f"forward to {new}")
+        assert json.loads((dest / RECEIPT).read_text())["version"] == new
+    publish(payload=b"new")
+    run("back to the release of this test", "--version", TAG)
+    print("PASS an older release list never replaces a newer Lyot")
     publish()
     server = dest / "lyot-server"
     server.write_bytes(b"altered")
     run("preserve edited binary", "--uninstall", fail=True)
     run("refuse edited binary on update", fail=True)
-    server.write_bytes(b"newlyot-server")
+    server.write_bytes(program(b"new", "lyot-server"))
     data = dest / "user-data"
     data.write_text("keep")
     curl.rename(root / "no-curl")
@@ -269,7 +309,7 @@ esac
     os.replace(root / "sleep", server)
     with subprocess.Popen([server, "60"]) as busy:
         server.unlink()
-        server.write_bytes(b"newlyot-server")
+        server.write_bytes(program(b"new", "lyot-server"))
         server.chmod(0o755)
         text = run("offline uninstall", "--uninstall")
         busy.kill()
@@ -293,7 +333,7 @@ esac
         now = json.loads((dest / RECEIPT).read_text())
         assert now == dict(version=TAG, hashes={
             name: hashlib.sha256((dest / name).read_bytes()).hexdigest() for name in BINS}), now
-        assert (dest / "lyot").read_bytes() == b"fixturelyot"
+        assert (dest / "lyot").read_bytes() == program(b"fixture", "lyot")
 
     # Stop the replacement at each of its five renames, before and after it. Either nothing changed,
     # or the next run finishes it.
@@ -327,13 +367,13 @@ echo >> {count}
             result = stop(step, how)
             assert result.returncode == -9, (how, step, result)
             for name in BINS:
-                assert (dest / name).read_bytes() in (b"fixture" + name.encode(), b"later" + name.encode()), step
+                assert (dest / name).read_bytes() in (program(b"fixture", name), program(b"later", name)), step
             shutil.rmtree(temporary)
             temporary.mkdir()
             run(f"finish after a kill at step {step}")
             assert sorted(p.name for p in dest.iterdir()) == sorted((*BINS, RECEIPT, data.name)), list(dest.iterdir())
             assert "replacing" not in (dest / RECEIPT).read_text()
-            assert all((dest / name).read_bytes() == b"later" + name.encode() for name in BINS)
+            assert all((dest / name).read_bytes() == program(b"later", name) for name in BINS)
             publish()
             run("back to the first release")
             publish(payload=b"later")
@@ -351,10 +391,25 @@ echo >> {count}
         fcntl.flock(held, fcntl.LOCK_EX)
         waiting = subprocess.Popen([*SHELL, script, "--bin-dir", dest], env=env, stdout=subprocess.PIPE, text=True)
         time.sleep(2)
-        assert waiting.poll() is None and (dest / "lyot").read_bytes() == b"fixturelyot", "did not wait"
+        assert waiting.poll() is None and (dest / "lyot").read_bytes() == program(b"fixture", "lyot"), "did not wait"
         fcntl.flock(held, fcntl.LOCK_UN)
         assert "Installed" in waiting.communicate(timeout=30)[0] and waiting.returncode == 0
-        assert (dest / "lyot").read_bytes() == b"laterlyot"
+        assert (dest / "lyot").read_bytes() == program(b"later", "lyot")
+        # Whoever can read the folder can hold its lock, and a run can get stuck. The wait has an
+        # end. Only the copy for this test has a shorter one.
+        hurried = root / "hurried.sh"
+        text, count = re.subn(r"(?m)^LOCK_WAIT=120$", "LOCK_WAIT=2", script.read_text())
+        assert count == 1
+        hurried.write_text(text)
+        publish()
+        fcntl.flock(held, fcntl.LOCK_EX)
+        start = time.monotonic()
+        text = run(f"a lock that is never let go, with {tool}", fail=True, installer=hurried)
+        assert "is still running, or something else holds its lock. Nothing changed." in text, text
+        assert 1.5 < time.monotonic() - start < 20, time.monotonic() - start
+        fcntl.flock(held, fcntl.LOCK_UN)
+        publish(payload=b"later")
+        run("forward again")
         env["PATH"] = path
         publish()
         run("back to the first release")

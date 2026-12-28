@@ -11,6 +11,9 @@ ALLOWED_SIGNERS_CONTENT='release@agentoss.org namespaces="agentoss-release" ecds
 release@agentoss.org namespaces="agentoss-release" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPgbvJxlLB1rXyDaTJ2s2CBWQrOzMBv7tqCkdUP9Eo9whoEuFv6HIR+iTS2xruaj7oGCwD0fZz81Mxs/HSFnjiM='
 HOST="https://get.lyot.dev"
 RECEIPT=".lyot-install.json"
+# Seconds without progress before a download counts as stuck, and seconds to wait for another run.
+STALL=30
+LOCK_WAIT=120
 work="" stage="" changed=""
 
 usage() {
@@ -114,10 +117,13 @@ has_glibc() {
     [ -e /lib64/ld-linux-x86-64.so.2 ]
 }
 
+# Downloads $1 into $work. Gives up after $2 seconds, after $STALL seconds without progress,
+# and when the file would grow past $3 bytes.
 fetch() {
-    path=$1
+    path=$1 blocks=$(($3 / 512))
     file="$work/${path##*/}"
-    set -- -fsS --proto =https --tlsv1.2 -o "$file" --connect-timeout 20 "$HOST/$path"
+    set -- -fsS --proto =https --tlsv1.2 -o "$file" --connect-timeout 20 --max-time "$2" \
+        --speed-time "$STALL" --speed-limit 100 --max-filesize "$3" "$HOST/$path"
     # The staging verifier rewrites HOST only in its disposable copy.
     if [ "$HOST" = "https://staging-get.lyot.dev" ]; then
         facts "$HOME/.curlrc"
@@ -127,12 +133,19 @@ fetch() {
         esac
         set -- --config "$HOME/.curlrc" "$@"
     fi
-    curl -q "$@" || die "cannot download $path from ${HOST#https://}. Nothing changed. Check your connection, then try again."
+    # An older curl only counts the bytes when the server states the length. The limit of the
+    # shell holds for every curl. Without the trap, the system would end curl with a core dump.
+    (
+        command trap '' XFSZ 2>/dev/null || :
+        ulimit -f "$blocks" 2>/dev/null || :
+        exec curl -q "$@"
+    ) || die "cannot download $path from ${HOST#https://}. Nothing changed. Check your connection, then try again."
 }
 
+# The lists and their signatures are small. Four megabytes is room for thousands of releases.
 verified() {
-    fetch "$1"
-    fetch "$1.sig"
+    fetch "$1" 120 4194304
+    fetch "$1.sig" 120 4194304
     ssh-keygen -Y verify -f "$work/signers" -I release@agentoss.org -n agentoss-release \
         -s "$file" < "${file%.sig}" >/dev/null ||
         die "the signature on $1 is not valid. Nothing changed. Try again later. If it keeps happening, report it to security@lyot.dev."
@@ -141,6 +154,24 @@ verified() {
 is_tag() {
     case "$1" in *[!0-9A-Za-z.-]*) return 1 ;; esac
     printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+}
+
+# Whether tag $1 is an older release than tag $2. A trial such as v1.2.0-rc.1 comes before v1.2.0.
+older() {
+    one=${1#v} two=${2#v}
+    IFS=. read -r a1 b1 c1 <<EOF
+${one%%-*}
+EOF
+    IFS=. read -r a2 b2 c2 <<EOF
+${two%%-*}
+EOF
+    for pair in "$a1 $a2" "$b1 $b2" "$c1 $c2"; do
+        [ "${pair% *}" -eq "${pair#* }" ] 2>/dev/null || {
+            [ "${pair% *}" -lt "${pair#* }" ] 2>/dev/null
+            return
+        }
+    done
+    case "$one $two" in *-*" "*-*) return 1 ;; *-*" "*) return 0 ;; *) return 1 ;; esac
 }
 
 # Sets latest, and leaves the signed list in $work/index with each JSON object on a line of its own.
@@ -178,7 +209,7 @@ download() {
     [ "${#expected}" = 64 ] &&
         [ "$(printf '%s\n' "$entry" | sed -n 's/.*"sha256":"\([^"]*\)".*/\1/p')" = "$expected" ] ||
         die "signed digests disagree"
-    fetch "$version/$archive"
+    fetch "$version/$archive" 1800 268435456
     [ "$(digest "$file")" = "$expected" ] &&
         [ "$(($(wc -c < "$file")))" = "$(printf '%s\n' "$entry" | sed -n 's/.*"bytes":\([0-9]*\).*/\1/p')" ] ||
         die "archive SHA-256 or size mismatch"
@@ -263,16 +294,17 @@ safe_directory() {
     [ -w "$bin_dir" ] || die "cannot write to $bin_dir"
 }
 
-# Waits for another run in the same folder. The lock ends with this process.
+# Waits for another run in the same folder, but not for ever: whoever can read the folder can
+# hold this lock. The lock ends with this process.
 lock() {
     exec 9< "$bin_dir"
     if command -v flock >/dev/null 2>&1; then
-        flock 9
+        flock -w "$LOCK_WAIT" 9
     elif command -v perl >/dev/null 2>&1; then
-        perl -e 'open(D, "<&=9") && flock(D, 2) or exit 1'
+        perl -e 'open(D, "<&=9") or exit 1; for (0 .. $ARGV[0] * 10) { exit 0 if flock(D, 6); select(undef, undef, undef, 0.1) } exit 1' "$LOCK_WAIT"
     else
         die "needs flock or perl. Install one, then run this again."
-    fi || die "cannot lock $bin_dir"
+    fi || die "another installation in $bin_dir is still running, or something else holds its lock. Nothing changed. Try again later."
 }
 
 # Puts $stage/NAME in place, or only takes the old one away. Cleanup undoes every swap until the last is done.
@@ -312,6 +344,12 @@ update() {
     done
     owned=""
     [ ! -e "$bin_dir/$RECEIPT" ] || owned=$(tr -d ' \t\r\n' < "$bin_dir/$RECEIPT") || die "cannot read $bin_dir/$RECEIPT"
+    # An old release list can be served again long after it was signed. Only a version that
+    # was asked for by name may replace a newer one.
+    have=$(printf '%s\n' "$owned" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
+    if [ "$1" = install ] && [ "$requested" = latest ] && is_tag "$have" && older "$version" "$have"; then
+        die "the release list names Lyot $version as the newest, but Lyot $have is installed in $bin_dir. Nothing changed. Try again later, or add --version ${version#v} to go back to that one."
+    fi
     present=""
     for name in lyot lyot-server; do
         dest="$bin_dir/$name"
@@ -330,6 +368,10 @@ update() {
     stage=$(mktemp -d "$bin_dir/.lyot-stage.XXXXXX") || die "cannot write to $bin_dir"
     if [ "$1" = install ]; then
         unpack
+        # Its signature was checked. Whether it runs here is known only now, and the
+        # programs that work are still in place.
+        "$stage/lyot" --version >/dev/null 2>&1 </dev/null ||
+            die "Lyot $version does not start on this computer. Nothing changed."
         # This receipt goes first and lists the old files too, so whatever a power
         # cut leaves behind still counts as ours and can be installed over.
         receipt "$RECEIPT" ", \"replacing\": {$present}"
