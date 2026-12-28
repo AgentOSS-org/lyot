@@ -2,6 +2,7 @@
 //! reference reader in tests/model, which shares no code with the engine.
 //!
 //! Run more cases with PROPTEST_CASES=20000 cargo test --release --test properties.
+//! That takes about a quarter of an hour.
 //! A failure prints the smallest input that shows it. Keep that input as a
 //! test in tests/hostile.rs once it is fixed.
 mod model;
@@ -24,12 +25,11 @@ use std::{
 const CANARY: &str = "Zq9";
 const CANARY_NUMBER: &str = "9182736455";
 
-fn config(share: u32) -> ProptestConfig {
-    let all = ProptestConfig::default();
+/// A failing input is kept as a named test, not in a file beside the source.
+fn config() -> ProptestConfig {
     ProptestConfig {
-        cases: (all.cases / share).max(8),
         failure_persistence: Some(Box::new(FileFailurePersistence::Off)),
-        ..all
+        ..ProptestConfig::default()
     }
 }
 
@@ -539,7 +539,7 @@ fn run(args: &[&str], input: &[u8]) -> Result<(Option<i32>, String, String), Str
 }
 
 proptest! {
-    #![proptest_config(config(1))]
+    #![proptest_config(config())]
 
     /// The reference reader agrees with itself, or nothing below means much.
     #[test]
@@ -905,8 +905,7 @@ proptest! {
 }
 
 proptest! {
-    // Each case starts the program, so run fewer of them.
-    #![proptest_config(config(8))]
+    #![proptest_config(config())]
 
     /// From the command line: a kept field that a record lacks gives exit
     /// code 2 and nothing on stdout. Otherwise the result is the reference's.
@@ -914,8 +913,13 @@ proptest! {
     fn the_program_stops_with_2_and_no_result(
         records in records(), place: usize, keep in keeps(),
         asks in vec(any::<u64>(), 0..2), random in vec(condition(), 0..2),
-        seed: u64,
+        seed: u64, turn in 0_u8..8,
     ) {
+        // Starting the program is slow, so one case in eight does. A smaller
+        // count in the settings would not do: PROPTEST_CASES replaces it.
+        if turn != 0 {
+            return Ok(());
+        }
         let wheres = conditions(&records, &asks, random);
         let (rows, doc) = placed(records, place);
         let input = spell(&doc, seed);
