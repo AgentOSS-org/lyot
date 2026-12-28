@@ -150,6 +150,64 @@ Fields: job, state
 
 `jq` is still the better choice for calculations, or for one quick question about JSON you already know.
 
+## Benchmarks
+
+### Live: ten API responses, one incident
+
+Claude Opus 5.6 at medium effort triaged ten made-up JSON responses of 37 to 48 KB, including one feed that renames `status` to `state`. Each setup ran three times in an offline container. Figures are the median, with the lowest and highest in brackets.
+
+| | Raw JSON | `jq` | Lyot CLI | Lyot hook |
+| --- | ---: | ---: | ---: | ---: |
+| Correct answers | 30/30 | 30/30 | 30/30 | 30/30 |
+| Shell output, `o200k_base` tokens | 137,383 (137,382–138,514) | 12,093 (11,420–14,653) | **5,000** (3,956–6,261) | 21,192 (5,345–31,442) |
+| Peak context, tokens | 254,435 (253,904–255,406) | 51,284 (49,245–53,802) | **39,804** (38,143–41,413) | 41,849 (40,751–49,509) |
+| API cost, 5-minute cache | $1.447 ($1.435–$1.455) | $0.297 ($0.278–$0.302) | **$0.213** ($0.211–$0.236) | $0.283 ($0.267–$0.344) |
+| API cost, 1-hour cache | $2.174 ($2.160–$2.185) | $0.414 ($0.389–$0.427) | **$0.295** ($0.289–$0.324) | $0.372 ($0.352–$0.456) |
+| Wall time | 32 s (31–35) | 17 s (17–23) | 17 s (13–17) | 32 s (31–39) |
+
+**Every Lyot CLI trial put fewer shell tokens in context, peaked lower and cost less than every `jq` trial.** Against raw JSON, the median cost was 6.8x lower and the peak context 6.4x smaller. The Lyot CLI agents looked at the data with `lyot try`, which prints field names and no values. They then did most of the extraction in Python.
+
+### Calculated: the same kinds of call, up to 50 times
+
+Tokens the model reads in total, with the average per call in brackets. The Lyot CLI row includes the 380-token skill. No model ran here. The commands are fixed.
+
+| Calls | Unfiltered | Lyot CLI | Lyot hook | `jq` |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 13,570 (13,570) | 929 (929) | 106 (106) | 597 (597) |
+| 5 | 67,597 (13,519) | 1,256 (251) | 393 (79) | 867 (173) |
+| 10 | 137,371 (13,737) | 2,733 (273) | 26,938 (2,694) | 1,915 (192) |
+| 25 | 344,635 (13,785) | 4,032 (161) | 28,087 (1,124) | 3,013 (120) |
+| 50 | 693,076 (13,862) | 6,203 (124) | 30,008 (600) | 4,855 (97) |
+| **API cost of 50** | $6.86 | **$0.10** | $0.40 | $0.12 |
+
+At 50 calls the Lyot CLI delivers 112x fewer tokens than unfiltered JSON. `jq` delivers fewer still, but from 25 calls on it costs slightly more, because a saved filter's name is shorter to write than a `jq` filter.
+
+<details>
+<summary>Methodology and caveats</summary>
+
+**Both**
+
+- This is one synthetic workload: seven CI feeds, two pod lists and one refunds feed. Your data will give other numbers.
+- Costs use Claude API list prices for Opus 5.6 from December 2026, per million tokens: $4 input, $20 output, $0.20 cache read, and $5 (5-minute) or $8 (1-hour) cache write.
+- Unfiltered is an upper bound. Some hosts, such as Claude Code, shorten shell output over about 30 KB to a preview and a file. All ten responses are larger than that.
+
+**Live**
+
+- Three trials per setup is a small sample. The Lyot CLI and `jq` ranges do not overlap for tokens, context or cost. Wall time is about the same.
+- The raw agents were told not to filter. The Lyot CLI agents had the skill in their prompt. The `jq` agents got no extra guidance.
+- The `jq`, Lyot CLI and hook agents also had `python3`. All Lyot CLI agents used `lyot try`, but only one used a Lyot filter and none saved one. All agents found the renamed field, so these runs do not show that Lyot is more accurate.
+- The hook had no filter for the refunds feed. Two of its three agents read that feed in full and one saved it to a file, so its range is wide.
+- Wall time runs from the first command to the last.
+
+**Calculated**
+
+- Costs assume a 5-minute cache and one request per command. They include the commands the agent writes, but no system prompt or thinking.
+- The `jq` filters are assumed right the first time. On call 7, where `status` becomes `state`, `jq` prints nothing and exits 0, so its totals include a missed answer. Repairing it would add 582 tokens. Lyot stops with an error, and its totals include the repair.
+- The hook had filters for the CI and pod feeds only. Its totals include the refunds feed in full (12,728 tokens) and a full reread after the error on call 7. Writing its two filters beforehand took 148 tokens, not included.
+- Calls 11 to 50 repeat the CI and pod calls without another rename or the refunds feed.
+
+</details>
+
 ## Find the three failures
 
 ```sh
