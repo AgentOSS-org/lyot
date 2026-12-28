@@ -301,6 +301,54 @@ fn once_the_command_is_over_a_signal_ends_lyot_as_usual() {
     }
 }
 
+/// The first process of a sandbox, as the program a container starts, cannot
+/// be ended by a signal the way other programs are: the system only lets it
+/// leave by itself. Lyot then leaves with the status a shell reports for
+/// that signal, and does not crash.
+#[cfg(target_os = "linux")]
+#[test]
+fn as_the_first_process_of_a_sandbox_lyot_leaves_by_itself() {
+    let test = "as_the_first_process_of_a_sandbox_lyot_leaves_by_itself";
+    if !own_numbers_allowed(test) {
+        return;
+    }
+    // The helper waits until Lyot has taken the command's exit status, and
+    // then sends the signal from inside the sandbox, where Lyot is 1.
+    let script = r#"setsid sh -c 'while kill -0 "$0" 2> /dev/null; do sleep 0.05; done
+        sleep 0.3; kill -s "$1" 1' $$ "$1" > /dev/null 2>&1 &
+        exec cat "$0""#;
+    for signal in [Signal::TERM, Signal::INT, Signal::HUP] {
+        let home = Home::new();
+        let data = home.path.join("data.json");
+        // More than a pipe holds, so Lyot has to wait for a reader.
+        let rows: Vec<String> = (0..8000)
+            .map(|n| format!(r#"{{"id":{n},"name":"row {n}","state":"waiting"}}"#))
+            .collect();
+        assert!(fs::write(&data, format!("[{}]", rows.join(","))).is_ok());
+        let number = signal.as_raw();
+        let started = home
+            .command("unshare")
+            .args(["-Urpf", "--mount-proc", LYOT, "--stateless", "run", "--"])
+            .args(["sh", "-c", script])
+            .arg(&data)
+            .arg(number.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut sandbox) = started else {
+            panic!("cannot start unshare");
+        };
+        let status = ended(&mut sandbox);
+        assert!(status.is_some(), "{signal:?} did not end Lyot");
+        assert_eq!(
+            status.and_then(|s| s.code()),
+            Some(128 + number),
+            "{signal:?}: {status:?}"
+        );
+    }
+}
+
 /// What left the command's process group is stopped with it. Only Linux can
 /// find those processes again.
 #[cfg(target_os = "linux")]

@@ -226,11 +226,11 @@ fn read(mut pipe: ChildStdout) -> Result<Receiver<io::Result<Vec<u8>>>, String> 
 /// The command and every process it starts.
 #[cfg(unix)]
 mod platform {
-    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getpid, kill_process_group, waitid};
     use signal_hook::{
         consts::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTTIN, SIGTTOU},
         flag,
-        low_level::emulate_default_handler,
+        low_level::{self, emulate_default_handler},
     };
     use std::{
         ffi::{OsStr, OsString},
@@ -257,14 +257,23 @@ mod platform {
         // can stop the command before it ends itself. Afterwards a signal
         // ends Lyot as it ends any program. Ctrl+\ is on the list because it
         // would otherwise end Lyot alone and leave the command running.
+        //
+        // The first process of a sandbox, as the program a container
+        // starts, cannot end that way: the system lets no signal of its own
+        // end it, and the attempt ends in a crash. There Lyot leaves by
+        // itself, with the status a shell reports for the signal.
         pub(super) fn new() -> Result<Self, String> {
             let failed = "Could not register cancellation handlers.";
             let asked = Arc::new(AtomicUsize::new(0));
             let over = Arc::new(AtomicBool::new(false));
             for signal in [SIGTERM, SIGINT, SIGHUP, SIGQUIT] {
                 let number = usize::try_from(signal).map_err(|_| failed)?;
-                flag::register_conditional_default(signal, Arc::clone(&over))
-                    .and_then(|_| flag::register_usize(signal, Arc::clone(&asked), number))
+                let ends = if getpid().is_init() {
+                    flag::register_conditional_shutdown(signal, 128 + signal, Arc::clone(&over))
+                } else {
+                    flag::register_conditional_default(signal, Arc::clone(&over))
+                };
+                ends.and_then(|_| flag::register_usize(signal, Arc::clone(&asked), number))
                     .map_err(|_| failed)?;
             }
             // A caller can start Lyot with SIGCHLD ignored. The system then
@@ -302,6 +311,9 @@ mod platform {
         pub(super) fn release(self) {
             self.over.store(true, Ordering::SeqCst);
             if let Ok(signal @ 1..) = i32::try_from(self.asked.load(Ordering::SeqCst)) {
+                if getpid().is_init() {
+                    low_level::exit(128 + signal);
+                }
                 let _ = emulate_default_handler(signal);
             }
         }
