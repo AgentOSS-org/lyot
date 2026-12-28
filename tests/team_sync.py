@@ -114,6 +114,38 @@ class TeamSync(unittest.TestCase):
         self.assertEqual(self.sync()["status"],"personal")
         self.assertIn("job",t.run("bob","ci.checks",data=CHECKS)["output"]["text"])
 
+    def test_undone_edit_follows_the_team_again(self):
+        t = self.lab
+        t.grant("bob", "writer")
+
+        def personal():
+            return t.run("bob", "team", "status")["profiles"][0]["personal"]
+
+        t.run("bob", "add", "ci.checks", "run")
+        mine = t.run("bob", "team", "propose", "ci.checks", "--reason", "Add runs")["id"]
+        t.run("riley", "team", "reject", str(mine))
+        self.assertTrue(personal())
+        # While the edit stays, sync says how to give it up.
+        self.assertEqual(self.sync(), {"source": "ci.checks", "status": "personal", "local": 2, "team": 1,
+                                       "replace_with": "lyot team sync ci.checks --expected 2"})
+        t.run("bob", "undo", "ci.checks")
+        self.assertFalse(personal())
+        self.assertEqual(self.sync()["status"], "unchanged")
+        # It follows the next approval without --expected.
+        t.run("riley", "team", "approve", self.pending)
+        self.assertEqual((self.sync()["status"], self.sync()["status"]), ("installed", "unchanged"))
+        self.assertIn("7843", t.run("bob", "ci.checks", data=CHECKS)["output"]["text"])
+        # Undoing the team's own change is a personal choice.
+        t.run("bob", "undo", "ci.checks")
+        self.assertTrue(personal())
+        self.assertEqual(self.sync()["status"], "personal")
+        # A pin survives an edit that was undone.
+        t.run("bob", "team", "sync", "ci.checks", "--version", "1", "--expected", "5")
+        t.run("bob", "remove", "ci.checks", "result")
+        self.assertEqual(self.sync()["status"], "personal")
+        t.run("bob", "undo", "ci.checks")
+        self.assertEqual(self.sync()["status"], "pinned")
+
     def test_token_file_permissions_and_child_environment(self):
         t=self.lab
         path=t.root/"private.token"
