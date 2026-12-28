@@ -274,7 +274,7 @@ fn filter(
     };
     let out =
         render(&input, profile, resolution.guard.as_ref().map(|g| &g.shape)).map_err(|e| {
-            let mut text = explain(&input, profile, e);
+            let mut text = engine::drifted(explain(&input, profile, e), source);
             if text.contains('\n') && resolution.version.is_some() {
                 let _ = write!(
                     text,
@@ -420,14 +420,6 @@ fn execute(opts: &Cli) -> Result<String, String> {
         || opts.retain.is_some()
         || opts.wheres.is_some()
         || opts.max_tokens.is_some();
-    if opts.wheres.is_some()
-        && matches!(
-            &opts.command,
-            Some(Action::Profile { .. } | Action::Resolve { .. })
-        )
-    {
-        return Err("Saved filters cannot hold --where. Add it when you use one, as in lyot NAME --where state=open.".into());
-    }
     if overriding
         && !matches!(
             &opts.command,
@@ -613,13 +605,7 @@ fn execute(opts: &Cli) -> Result<String, String> {
             Ok(value)
         }
         Action::Suggest => {
-            let rows = db
-                .recommendations()?
-                .into_iter()
-                .filter(|item| {
-                    item.reads >= 2 && opts.source.as_ref().is_none_or(|s| s == &item.source)
-                })
-                .collect::<Vec<_>>();
+            let rows = profiles::suggestions(db, opts.source.as_deref())?;
             if machine {
                 return encoded(&rows, true);
             }
@@ -631,7 +617,7 @@ fn execute(opts: &Cli) -> Result<String, String> {
                 .map(|r| {
                     format!(
                         "{} · {} reads · consider keeping {} in future results",
-                        r.source, r.reads, r.path
+                        r.source, r.reads, r.field
                     )
                 })
                 .collect::<Vec<_>>()
@@ -717,7 +703,8 @@ fn execute(opts: &Cli) -> Result<String, String> {
             }
             let snap=db.snapshot(&s.entry.source)?;
             let p=profiles::apply(opts,snap.profile.map(|n|n.profile).unwrap_or_default())?;
-            let out=engine::guarded(&s.input,&p,snap.guard.as_ref().map(|g|&g.shape))?;
+            let out=engine::guarded(&s.input,&p,snap.guard.as_ref().map(|g|&g.shape))
+                .map_err(|e|engine::drifted(explain(&s.input,&p,e),&s.entry.source))?;
             view(opts, &s.entry.source,out, None)
         }
         Action::Diff { id, other } => {
@@ -824,14 +811,14 @@ fn main() -> ExitCode {
     if (argv.len() == 1 && io::stdin().is_terminal()) || (argv.len() == 2 && argv[1] == "team") {
         argv.push("--help".into());
     }
-    let opts = match args::parse(argv) {
+    let opts = match args::parse(argv.clone()) {
         Ok(o) => o,
         Err(e) if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
             let _ = e.print();
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            let (message, hint) = args::usage_error(&e);
+            let (message, hint) = args::usage_error(&e, &argv);
             let machine = env::args_os()
                 .skip(1)
                 .take_while(|v| v != "--")
@@ -857,7 +844,7 @@ fn main() -> ExitCode {
         Err(e) => {
             let hint = match &opts.command {
                 _ if e.starts_with("Schema drift detected") => Some(
-                    "Do not rerun a consuming command. Inspect a saved response with lyot schema diff SOURCE. Verify field meaning before repair.",
+                    "Do not rerun a consuming command. Inspect a saved response. Verify field meaning before repair.",
                 ),
                 Some(Action::Team { action }) => team::recovery(action, &e),
                 Some(Action::Try) if e.starts_with("Invalid JSON") => Some(

@@ -56,7 +56,15 @@ An exact field name always wins over a path or a `?`, so a field that is really 
 
 `--where` compares numbers by value, so `23` matches `23.0`, and never rounds long IDs. Text must match exactly, and `code=7` finds both the number and the text. Put double quotes inside the single quotes for text only, as in `'code="7"'`. A list matches if any of its entries does. Lyot prints how many records matched on stderr. `note!=null` finds the records that have a `note`, and `note=null` the others. An empty list counts as having one. Any other comparison stops if a record lacks the field, unless you add `?`. If no record has it, Lyot always stops, so a renamed field never looks like zero matches. For larger, smaller, sorting or arithmetic use `jq`.
 
-`--where` applies to one command. Saved filters cannot hold it, because a reviewer or an older Lyot would not see it. Add it when you use one, as in `lyot pods --where status.phase=Failed`.
+A saved filter can hold conditions too. Conditions you add when you use it come on top of the saved ones, up to 16 in total, and are not saved.
+
+```sh
+lyot profile update pods --where 'status.phase!=Running'
+kubectl get pods -o json | lyot pods --where metadata.namespace=web
+lyot profile update pods --clear-where
+```
+
+A new `--where` on `profile update` replaces the saved conditions, as `--keep` replaces the saved fields. Lyot 0.1.4 and older refuse a filter that has conditions, so they never show you records it should leave out. That stops every command that reads the filter in a shared workspace, including `profile list`. Filters without conditions work in all versions.
 
 ### Save a filter
 
@@ -97,7 +105,7 @@ For a simple stdin filter use `lyot [SOURCE] [OPTIONS]`. Place Lyot options befo
 | Save the view options | `profile update SOURCE` with the same flags. Use `--expected 0` for a new source. |
 | See token counts on stderr | `--stats` on stdin, `run`, `demo` or `replay` |
 
-The view options are `--format`, `--tokenizer`, `--max-tokens`, `--rules`, `--rows`, `--keep` (alias `--include`), `--where`, `--exclude` and `--retain`. A profile update starts from the current profile unless you provide `--rules`. Inspect existing rules before editing.
+The view options are `--format`, `--tokenizer`, `--max-tokens`, `--rules`, `--rows`, `--keep` (alias `--include`), `--where`, `--exclude` and `--retain`. A profile update starts from the current profile unless you provide `--rules`. `--clear-where` removes saved conditions. Inspect existing rules before editing.
 
 ## Team commands
 
@@ -201,7 +209,7 @@ lyot stats
 lyot suggest
 ```
 
-Search uses cached input or source labels. The time filter supports positive intervals ending in s, m, h or d. Source summaries use the latest 500 runs. Stats cover every retained metadata record. Totals can mix tokenizers. Repeating a successful `show ID --field PATH` twice makes the path eligible for a suggestion. Exact paths are grouped by source while cached. Suggestions never modify a profile.
+Search uses cached input or source labels. The time filter supports positive intervals ending in s, m, h or d. Source summaries use the latest 500 runs. Stats cover every retained metadata record. Totals can mix tokenizers. Repeating a successful `show ID --field PATH` twice makes the field eligible for a suggestion. Lookups in different records count together, by source, while cached. `lyot suggest` prints the field name, as `--keep` takes it. Suggestions never modify a profile.
 
 `inspect ID` (alias explain) shows the recorded profile, fields and omissions. `raw ID` prints the exact saved input. `replay ID` uses current rules and accepts temporary overrides. `diff ID` (alias compare) shows the saved and current texts. `diff ID OTHER_ID` compares two saved outputs. None of these operations execute the original command. Uncached or expired records cannot be reconstructed. `delete ID` removes one run. `clear --yes` removes all runs in the current workspace, keeping profiles.
 

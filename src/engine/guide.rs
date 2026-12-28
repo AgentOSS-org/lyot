@@ -366,7 +366,7 @@ pub(super) fn printable(key: &str) -> bool {
     !key.is_empty() && key.len() <= 64 && !key.chars().any(unsafe_char)
 }
 
-fn quote(text: &str) -> String {
+pub(super) fn quote(text: &str) -> String {
     let short: String = text.chars().take(80).collect();
     format!("\"{}\"", super::escape_controls(&short))
 }

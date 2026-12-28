@@ -116,15 +116,16 @@ impl Store {
     pub fn team_profiles(&self) -> Result<Vec<Value>> {
         self.write(|tx|{
             schema(tx)?;
-            let mut stmt=tx.prepare("SELECT source,version,project,project_id,remote,local,pinned,synced
-                FROM (SELECT source,max(version) AS version FROM revisions GROUP BY source)
+            let mut stmt=tx.prepare("SELECT source,version,project,project_id,remote,local,pinned,synced,
+                (SELECT profile FROM revisions WHERE source=latest.source AND version=local)
+                IS NOT (SELECT profile FROM revisions WHERE source=latest.source AND version=latest.version)
+                FROM (SELECT source,max(version) AS version FROM revisions GROUP BY source) AS latest
                 LEFT JOIN team_links USING(source) ORDER BY source").checked()?;
             let rows=stmt.query_map([],|r|{
                 let version:i64=r.get(1)?;
-                let installed:Option<i64>=r.get(5)?;
                 Ok(json!({"source":r.get::<_,String>(0)?,"local":version,
                     "project":r.get::<_,Option<String>>(2)?,"project_id":r.get::<_,Option<String>>(3)?,
-                    "team":r.get::<_,Option<i64>>(4)?,"personal":installed!=Some(version),
+                    "team":r.get::<_,Option<i64>>(4)?,"personal":r.get::<_,bool>(8)?,
                     "pinned":r.get::<_,Option<bool>>(6)?.unwrap_or(false),
                     "installed_at":r.get::<_,Option<i64>>(7)?}))
             }).checked()?;

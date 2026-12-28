@@ -102,7 +102,12 @@ Members receive the new revision through lyot team sync or watch."
     )]
     Approve { id: i64 },
     /// Reject someone else's pending proposal.
-    Reject { id: i64 },
+    Reject {
+        id: i64,
+        /// A short explanation shared with all project members.
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Restore an earlier published version as a new revision.
     #[command(
         after_help = "As a reviewer, check lyot team state and preview the older revision first.
@@ -185,6 +190,9 @@ pub fn recovery(cmd: &Command, error: &str) -> Option<&'static str> {
         }
         _ if error.starts_with("Team (403)") => Some(
             "Check LYOT_PROJECT and your role in lyot team state. A different reviewer must decide proposals.",
+        ),
+        _ if error.starts_with("Team (400) Invalid request") => Some(
+            "The service may be older than this client. Saved --where conditions and reject --reason need lyot-server 0.1.5 or newer.",
         ),
         _ if error.contains("conflict") => Some(match cmd {
             Command::Report { .. } => {
@@ -396,6 +404,29 @@ impl ProfilePage {
     }
 }
 
+/// A reviewer must see that a rule drops records, not only fields.
+fn conditions(data: &mut Value, p: &Profile) {
+    if !p.wheres.is_empty() {
+        data["where"] = json!(p.wheres);
+    }
+}
+fn shown(output: engine::Output, p: &Profile) -> String {
+    use std::io::Write;
+    let mut err = std::io::stderr().lock();
+    if !p.wheres.is_empty() {
+        let list: Vec<_> = p.wheres.iter().map(|w| engine::shell(w)).collect();
+        let _ = writeln!(
+            err,
+            "Note: Keeps only records where {}.",
+            list.join(" and ")
+        );
+    }
+    for warning in &output.warnings {
+        let _ = writeln!(err, "Note: {warning}");
+    }
+    output.text
+}
+
 fn status_page(cmd: &Command, mut profiles: Vec<Value>, data: Value) -> Value {
     profiles.sort_unstable_by(|a, b| a["source"].as_str().cmp(&b["source"].as_str()));
     let mut page = ProfilePage::new(cmd);
@@ -487,6 +518,7 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
                 "created",
                 "changes",
                 "reviewer",
+                "decision_reason",
                 "base_tokens",
                 "input_tokens",
                 "output_tokens",
@@ -531,7 +563,8 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
                         "Profile conflict. Inspect the latest version before submitting.".into(),
                     );
                 }
-                let o = engine::guarded(&input, &p, current.guard.as_ref().map(|g| &g.shape))?;
+                let o = engine::guarded(&input, &p, current.guard.as_ref().map(|g| &g.shape))
+                    .map_err(|e| engine::drifted(crate::explain(&input, &p, e), source))?;
                 body["input_tokens"] = json!(o.input_tokens);
                 body["output_tokens"] = json!(o.output_tokens);
                 if let Some(prev) = published
@@ -542,12 +575,21 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
                     body["base_tokens"] = json!(old.output_tokens);
                 }
             }
-            session.request("propose", Some(body))?
+            let mut sent = session.request("propose", Some(body))?;
+            conditions(&mut sent, &p);
+            sent
         }
-        Command::Approve { id } | Command::Reject { id } => session.request(
-            "review",
-            Some(json!({"id":id,"approve":matches!(cmd,Command::Approve{..})})),
-        )?,
+        Command::Approve { id } => {
+            session.request("review", Some(json!({"id":id,"approve":true})))?
+        }
+        Command::Reject { id, reason } => {
+            let mut body = json!({"id":id,"approve":false});
+            // Servers before 0.1.5 refuse the extra field, so send it only when used.
+            if let Some(text) = reason {
+                body["reason"] = json!(text);
+            }
+            session.request("review", Some(body))?
+        }
         Command::Rollback {
             source,
             version,
@@ -573,22 +615,30 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
             let profile: Profile = serde_json::from_value(item["profile"].clone())
                 .map_err(|_| "Invalid proposed profile.")?;
             engine::validate(&profile)?;
-            let output = engine::render(&crate::read_input()?, &profile)?;
+            let input = crate::read_input()?;
+            let output = engine::render(&input, &profile)
+                .map_err(|e| crate::explain(&input, &profile, e))?;
             if !machine {
-                return Ok(output.text);
+                return Ok(shown(output, &profile));
             }
-            json!({"source":source,"proposal":id,"output":output})
+            let mut data = json!({"source":source,"proposal":id,"output":output});
+            conditions(&mut data, &profile);
+            data
         }
         Command::Preview {
             source, version, ..
         } => {
             let rev =
                 revision(&session, source, *version)?.ok_or("Published revision not found.")?;
-            let output = engine::render(&crate::read_input()?, &rev.profile)?;
+            let input = crate::read_input()?;
+            let output = engine::render(&input, &rev.profile)
+                .map_err(|e| crate::explain(&input, &rev.profile, e))?;
             if !machine {
-                return Ok(output.text);
+                return Ok(shown(output, &rev.profile));
             }
-            json!({"source":source,"version":rev.version,"output":output})
+            let mut data = json!({"source":source,"version":rev.version,"output":output});
+            conditions(&mut data, &rev.profile);
+            data
         }
         Command::Sync {
             source,

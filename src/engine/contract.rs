@@ -1,6 +1,11 @@
 //! A closed, local, observed input shape. Array entries share an item path.
 //! Requiredness is relative to the parent object, never to the entire document.
-use super::{Profile, check_size, document::Node, unsafe_char};
+use super::{
+    Profile, check_size,
+    document::Node,
+    guide::{printable, quote},
+    unsafe_char,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -123,6 +128,66 @@ pub struct Drift<'a> {
     pub count: usize,
     pub changes: Vec<Change<'a>>,
     pub truncated: bool,
+}
+
+impl Drift<'_> {
+    /// A few names from the accepted schema that no longer fit. New fields are
+    /// only counted, because nobody has reviewed those names yet.
+    pub(super) fn names(&self) -> String {
+        const SHOWN: usize = 5;
+        let mut parts = Vec::new();
+        let mut shown = 0;
+        for (kind, text) in [
+            ("missing", "missing"),
+            ("missing_in_some", "missing in some records"),
+            ("type", "different type"),
+        ] {
+            let found = self.changes.iter().filter(|c| c.kind == kind);
+            let names: Vec<_> = found
+                .filter_map(|c| dotted(c.path))
+                .take(SHOWN - shown)
+                .collect();
+            shown += names.len();
+            if !names.is_empty() {
+                parts.push(format!("{text} {}", names.join(", ")));
+            }
+        }
+        let added = self.changes.iter().filter(|c| c.kind == "added").count();
+        let added = if self.truncated { 0 } else { added };
+        if added > 0 {
+            parts.push(format!("{added} new"));
+        }
+        match self.count - shown - added {
+            0 => (),
+            rest => parts.push(format!("{rest} more")),
+        }
+        format!(": {}", parts.join("; "))
+    }
+}
+
+/// What follows this field in a condition on it, such as !=ok or ?=null.
+fn tested<'a>(condition: &'a str, field: &str) -> Option<&'a str> {
+    let rest = condition.strip_prefix(field)?;
+    let sign = rest.strip_prefix('?').unwrap_or(rest);
+    let sign = sign.strip_prefix('!').unwrap_or(sign);
+    sign.starts_with('=').then_some(rest)
+}
+
+/// A schema path the way --keep writes it, if it is short and printable.
+fn dotted(path: &str) -> Option<String> {
+    let steps = path.split('/').skip(1).filter(|step| *step != "*");
+    let steps: Vec<_> = steps
+        .map(|step| {
+            step.replace("~2", "*")
+                .replace("~1", "/")
+                .replace("~0", "~")
+        })
+        .collect();
+    if steps.is_empty() {
+        return Some("the whole input".into());
+    }
+    let name = steps.join(".");
+    printable(&name).then(|| quote(&name))
 }
 
 impl Shape {
@@ -302,6 +367,15 @@ impl Shape {
         }
         if let Some(op) = fixed.transform.remove(from) {
             fixed.transform.insert(to.to_owned(), op);
+        }
+        for condition in &mut fixed.wheres {
+            if let Some(rest) = tested(condition, from) {
+                // These would change how the condition reads.
+                if to.contains('=') || to.ends_with(['!', '?']) {
+                    return Err(reject.into());
+                }
+                *condition = format!("{to}{rest}");
+            }
         }
         super::validate(&fixed)?;
         Ok((expected, fixed))

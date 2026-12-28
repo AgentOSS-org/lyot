@@ -545,9 +545,26 @@ fn conditions_pick_records_and_never_guess() {
         ..Profile::default()
     };
     assert!(render(r#"{"id":1}"#, &one).is_err());
-    // A saved rule must never hide records that a reviewer cannot see.
-    assert!(!serde_json::to_string(&one).unwrap().contains("where"));
-    assert!(serde_json::from_str::<Profile>(r#"{"wheres":["id=1"]}"#).is_err());
+}
+
+#[test]
+fn saved_conditions_only_change_the_profiles_that_have_them() {
+    // Every byte as 0.1.4 wrote it, so older clients still read these.
+    let old = r#"{"format":"auto","rows":"/runs","keep":["id"],"remove":[],"retain":[],"rename":{},"transform":{},"tokenizer":"o200k_base","max_tokens":null}"#;
+    let mut p: Profile = serde_json::from_str(old).unwrap();
+    assert_eq!(serde_json::to_string(&p).unwrap(), old);
+    p.wheres = vec!["state!=ok".into()];
+    let text = serde_json::to_string(&p).unwrap();
+    assert_eq!(text, old.replace("null}", r#"null,"where":["state!=ok"]}"#));
+    assert_eq!(serde_json::from_str::<Profile>(&text).unwrap(), p);
+    for bad in [
+        r#"{"wheres":["id=1"]}"#,
+        r#"{"where":"id=1"}"#,
+        r#"{"where":null}"#,
+        r#"{"where":["a=1"],"where":["b=1"]}"#,
+    ] {
+        assert!(serde_json::from_str::<Profile>(bad).is_err(), "{bad}");
+    }
 }
 
 #[test]

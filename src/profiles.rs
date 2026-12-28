@@ -1,9 +1,10 @@
 use crate::{
     args::{Action, Cli, Edit},
     engine::{self, Profile},
-    store::{Named, Store},
+    store::{Named, Recommendation, Store},
 };
-use std::{io::Read, path::Path};
+use serde::Serialize;
+use std::{collections::BTreeMap, io::Read, path::Path};
 
 fn read_profile(path: &Path) -> Result<Profile, String> {
     let invalid = "Use a regular, readable profile file without symlinks.";
@@ -62,7 +63,7 @@ pub fn apply(opts: &Cli, mut p: Profile) -> Result<Profile, String> {
         p.rows.clone_from(rows);
     }
     if let Some(wheres) = &opts.wheres {
-        p.wheres.clone_from(wheres);
+        p.wheres.extend_from_slice(wheres);
     }
     engine::validate(&p)?;
     Ok(p)
@@ -152,7 +153,16 @@ pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
             if let Some(v) = u.expected {
                 expected = v;
             }
+            // Saving replaces a list, as --keep does. Using a filter adds to it.
+            if u.clear_where || opts.wheres.is_some() {
+                p.wheres.clear();
+            }
             p = apply(opts, p)?;
+            if u.clear_where {
+                p.wheres.clear();
+            } else if let Some(wheres) = &opts.wheres {
+                p.wheres.clone_from(wheres);
+            }
         }
         Action::Format { view, .. } => set_format(&mut p, view),
         Action::Add { field, .. } => {
@@ -218,6 +228,88 @@ pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
     db.save_with(name, &p, Some(expected), note(attribution)?)
 }
 
+/// A field to keep, as --keep and lyot add take it.
+#[derive(Serialize)]
+pub struct Suggestion {
+    pub source: String,
+    pub field: String,
+    /// The lookup that was repeated most, for reference.
+    pub path: String,
+    pub reads: usize,
+}
+
+/// Turn a pointer into one record into the field's name in every record.
+fn field(path: &str, rows: &str, chat: bool) -> String {
+    let inside = path.strip_prefix(rows).filter(|p| p.starts_with('/'));
+    let known = !rows.is_empty() && inside.is_some();
+    let steps = inside.unwrap_or(path).split('/').skip(1);
+    let steps: Vec<_> = steps
+        .map(|s| s.replace("~1", "/").replace("~0", "~"))
+        .collect();
+    let index = |s: &String| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    // Without a saved --rows, the first index shows where the records are.
+    // Messages sit in a list inside another.
+    let start = if chat {
+        steps.iter().rposition(index)
+    } else if known {
+        None
+    } else {
+        steps.iter().position(index)
+    };
+    let names = |from: usize| -> Vec<_> {
+        let steps = steps.iter().skip(from);
+        steps.filter(|s| !index(s)).map(String::as_str).collect()
+    };
+    let mut found = names(start.map_or(0, |i| i + 1));
+    if found.is_empty() {
+        found = names(0);
+    }
+    if found.is_empty() {
+        path.into()
+    } else {
+        found.join(".")
+    }
+}
+
+/// Fields read at least twice, whichever records they were read from.
+pub fn suggestions(db: &Store, source: Option<&str>) -> Result<Vec<Suggestion>, String> {
+    let mut views: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    let mut out: Vec<Suggestion> = Vec::new();
+    for item in db.recommendations()? {
+        let Recommendation {
+            source: name,
+            path,
+            reads,
+        } = item;
+        if source.is_some_and(|s| s != name) {
+            continue;
+        }
+        if !views.contains_key(&name) {
+            let rows = current(Some(db), &name)?.rows;
+            let last = db.list(None, Some(&name), 1)?;
+            let chat = last.first().is_some_and(|e| e.format == "chat");
+            views.insert(name.clone(), (rows, chat));
+        }
+        let (rows, chat) = views.get(&name).ok_or("Source not found.")?;
+        let field = field(&path, rows, *chat);
+        match out
+            .iter_mut()
+            .find(|s| s.source == name && s.field == field)
+        {
+            Some(same) => same.reads += reads,
+            None => out.push(Suggestion {
+                source: name,
+                field,
+                path,
+                reads,
+            }),
+        }
+    }
+    out.retain(|s| s.reads >= 2);
+    out.sort_by_key(|s| std::cmp::Reverse(s.reads));
+    Ok(out)
+}
+
 /// The rules as options, so one line shows a filter and can recreate most of it.
 fn options(p: &Profile) -> String {
     let mut out = Vec::new();
@@ -230,6 +322,9 @@ fn options(p: &Profile) -> String {
     add("--keep", p.keep.join(","));
     add("--exclude", p.remove.join(","));
     add("--retain", p.retain.join(","));
+    for condition in &p.wheres {
+        add("--where", condition.clone());
+    }
     if p.format != "auto" {
         add("--format", p.format.clone());
     }
@@ -283,4 +378,28 @@ pub fn versions(list: &[Named]) -> String {
         format!("{}  {}{why}", n.version, options(&n.profile))
     };
     list.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::field;
+
+    #[test]
+    fn a_pointer_into_one_record_names_the_field() {
+        for (path, rows, chat, name) in [
+            ("/orders/1/courier_note", "", false, "courier_note"),
+            ("/orders/1/courier_note", "/orders", false, "courier_note"),
+            ("/orders/1/items/0/sku", "", false, "items.sku"),
+            ("/a/0/b/1/c", "/a/0/b", false, "c"),
+            ("/1/user/login", "", false, "user.login"),
+            ("/orders/1", "", false, "orders"),
+            ("/ordersx/total", "/orders", false, "ordersx.total"),
+            ("/total", "/orders", false, "total"),
+            ("/meta/a~1b~0c", "", false, "meta.a/b~c"),
+            ("/conversations/0/messages/0/id", "", true, "id"),
+            ("/0", "", false, "/0"),
+        ] {
+            assert_eq!(field(path, rows, chat), name, "{path} in {rows:?}");
+        }
+    }
 }

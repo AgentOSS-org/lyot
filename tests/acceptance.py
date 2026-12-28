@@ -68,7 +68,7 @@ class TestLyot(unittest.TestCase):
         path='/conversations/0/messages/0/id'
         for _ in range(2):
             self.assertEqual(self.read('show',ident,'--field',path),1)
-        self.assertEqual(self.read('suggest'),[dict(path=path,source='inbox',reads=2)])
+        self.assertEqual(self.read('suggest'),[dict(field='id',path=path,source='inbox',reads=2)])
         self.assertEqual(self.read('add','inbox','id')['version'],1)
         diff=self.read('diff',ident)
         self.assertEqual(diff['before'],run['output'])

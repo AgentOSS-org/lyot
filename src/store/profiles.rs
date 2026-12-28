@@ -12,11 +12,15 @@ pub(super) fn changes(before: &Profile, after: &Profile) -> Value {
     let new = json!(after);
     let mut diff = json!({});
     if let Some(fields) = new.as_object() {
-        for (key, value) in fields {
+        for (key, value) in fields.iter().filter(|(key, _)| *key != "where") {
             if old[key] != *value {
                 diff[key] = json!({"before":old[key],"after":value});
             }
         }
+    }
+    // Profiles without conditions leave the key out, so show both sides here.
+    if before.wheres != after.wheres {
+        diff["where"] = json!({"before":before.wheres,"after":after.wheres});
     }
     diff
 }
