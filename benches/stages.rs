@@ -13,13 +13,8 @@
 //! one. The table gives the least time of several samples, which a busy
 //! machine disturbs least, and the spread up to the median.
 //!
-//! `cargo bench` uses the release profile. The program that ships for Linux is
-//! built with other settings, so use those to see what a user gets:
-//!
-//! ```sh
-//! CARGO_PROFILE_BENCH_OPT_LEVEL=z CARGO_PROFILE_BENCH_LTO=fat \
-//! CARGO_PROFILE_BENCH_CODEGEN_UNITS=1 cargo bench --bench stages
-//! ```
+//! `cargo bench` uses the settings of the release profile in `Cargo.toml`, as the
+//! programs that ship do.
 //!
 //! This uses no benchmark library, so that the program's lock file and its
 //! notices stay as they are. For whole runs of the program, with start-up and

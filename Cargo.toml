@@ -40,6 +40,11 @@ regex-syntax = "0.8.12"
 tempfile = "3.27"
 tiktoken-rs = "0.12.1"
 [profile.release]
+# The same on every system. Level 2 is as fast as 3 and smaller. Level z saves
+# a tenth of the size and costs up to a third more time on large input.
+opt-level = 2
+lto = "fat"
+codegen-units = 1
 strip = true
 [profile.dev]
 debug = 0
