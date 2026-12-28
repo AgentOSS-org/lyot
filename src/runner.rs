@@ -378,7 +378,7 @@ mod platform {
     mod orphans {
         use rustix::process::{
             Pid, Signal, WaitId, WaitIdOptions, WaitOptions, getpid, kill_process,
-            set_child_subreaper, waitid, waitpid,
+            set_child_subreaper, wait, waitid,
         };
         use std::{fs, thread::sleep, time::Duration};
 
@@ -450,8 +450,9 @@ mod platform {
                         let _ = kill_process(pid, Signal::KILL);
                     }
                 }
-                // Take the ones that ended off the list.
-                while matches!(waitpid(None, WaitOptions::NOHANG), Ok(Some(_))) {}
+                // Take the ones that ended off the list. `wait` reaps any child,
+                // not only those in Lyot's own process group.
+                while matches!(wait(WaitOptions::NOHANG), Ok(Some(_))) {}
                 if !left {
                     return;
                 }
