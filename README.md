@@ -91,7 +91,7 @@ Add `--purge`, or `-Purge` on Windows, to also remove your saved filters and his
 
 ## See what your own JSON costs
 
-Pipe in any command that prints JSON, up to 64 MiB. Lyot shows where the tokens go and gives you a filter to start from.
+Pipe in any command that prints JSON, or name a file as in `lyot try report.json`, up to 64 MiB. Lyot shows where the tokens go and gives you a filter to start from.
 
 ```text
 $ gh api 'repos/cli/cli/actions/runs?per_page=10' | lyot try
@@ -126,6 +126,7 @@ Then adjust the filter:
 | Keep a nested field | `--keep user.login` |
 | Allow a field that some records lack | `--keep 'id,note?'` |
 | Keep only some records | `--where 'state!=success'` |
+| Always get plain JSON | `--format json`, the same as `compact` |
 
 ## Why not just use `jq`?
 

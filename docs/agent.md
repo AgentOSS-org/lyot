@@ -93,7 +93,7 @@ Lyot is not a replacement for `jq`. On the sample report, `jq -c '[.failures[]|{
 
 - Use `gh --json number,title` or a similar option when the source can send fewer fields.
 - Use `jq` to calculate, sort or compare sizes, and for a one-off question about JSON you already know.
-- Use `lyot try` when you don't know the JSON yet. It shows where the tokens are before you read any of it.
+- Use `lyot try report.json`, or pipe into `lyot try`, when you don't know the JSON yet. It shows where the tokens are before you read any of it.
 - Use a Lyot filter when a wrong answer would be easy to miss. If `error` is renamed to `message`, that `jq` command prints nulls and exits 0. Lyot names the fields that exist and exits 2. It also saves filters by name, tracks who changed them and why, and counts tokens.
 
 The skill uses `--stateless`, so those calls do not appear in `lyot usage`.
@@ -217,7 +217,7 @@ If the command takes from a queue or changes something, do not repeat it. Use it
 
 With the hook, the first filtered result mentions `lyot more`. That lists the last five workspace entries with public source names, run IDs, token counts and cache availability. Verify the right source and run, especially when multiple agents share a workspace.
 
-- **`metadata only`** is the default. Lyot kept no values, so `lyot more ID` and `lyot show ID` cannot bring the field back. Pipe the same read-only command into `lyot --stateless --format compact` to see every field. The hook matches exact commands, so it leaves the piped version alone.
+- **`metadata only`** is the default. Lyot kept no values, so `lyot more ID` and `lyot show ID` cannot bring the field back. Pipe the same read-only command into `lyot --stateless --format compact` to see every field. `--format json` means the same. The hook matches exact commands, so it leaves the piped version alone.
 - **`cached`** means the run was saved with `--cache-hours` or `LYOT_CACHE_HOURS`. `lyot more ID` samples up to eight omitted paths of at most 120 bytes each. The full inventory is in `lyot inspect ID`. Read one value with a concrete array index, as in `lyot show ID --field /failures/2/run`.
 
 To keep the field in future calls, inspect `lyot profile show ci.release`. An authorized agent can then run `lyot add ci.release run --agent triage --reason "Locate the failed build logs"`. Other workspaces receive the rule only through a reviewed team proposal and sync. See `lyot skill --full` for tuning, schema repairs and sharing.

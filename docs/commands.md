@@ -12,9 +12,10 @@ If you don't know the fields yet, start with `lyot try`.
 
 ```sh
 kubectl get pods -o json | lyot try
+lyot try pods.json
 ```
 
-It finds the main list, shows what each field costs in tokens and ends with a filter you can paste. The counts for that filter are measured, not estimated. Lyot picks its fields by size and common names, so check them against what you need. `try` prints field names but never values, and saves nothing. An indented name such as `head.repo` is part of the field above it, and `--keep` accepts it as written. A `*` marks a field that some records lack. On a terminal the list of smaller fields stops at two lines. Captured output names up to 60 of them, and `lyot --json try` gives up to 200 with their token counts. Filter an existing stdin source called try with `--source try`.
+It finds the main list, shows what each field costs in tokens and ends with a filter you can paste. The counts for that filter are measured, not estimated. Lyot picks its fields by size and common names, so check them against what you need. `try` prints field names but never values, and saves nothing. An indented name such as `head.repo` is part of the field above it, and `--keep` accepts it as written. A `*` marks a field that some records lack. On a terminal the list of smaller fields stops at two lines. Captured output names up to 60 of them, and `lyot --json try` gives up to 200 with their token counts. With a file name, the suggested filter reads the same file. The 64 MiB limit and the accepted encodings are the same as on stdin. Filter an existing stdin source called try with `--source try`.
 
 `try` never picks a field whose name looks secret, such as `password`, `apiKey` or `session`, or a field with such a name inside it. That checks names only. It cannot tell what a value holds, so check the fields yourself before you share a result.
 
@@ -94,7 +95,7 @@ For a simple stdin filter use `lyot [SOURCE] [OPTIONS]`. Place Lyot options befo
 
 | Goal | Use |
 | --- | --- |
-| See what each field costs before choosing any | `lyot try` on stdin |
+| See what each field costs before choosing any | `lyot try` on stdin, or `lyot try FILE` |
 | Update Lyot itself | `lyot update`, or `lyot update --check` to only look |
 | Filter without reading profiles or writing history | `--stateless` on stdin, `run` or a stdin benchmark |
 | Retain input and output for recovery | `--cache-hours 1` on stdin or `run` in a workspace |
@@ -139,8 +140,8 @@ Input is one UTF-8 JSON value of at most 64 MiB, 2,000,000 values and 64 levels.
 | Format | Behavior |
 | --- | --- |
 | auto | Recognize the exact inbox shape, otherwise compare compact JSON with compatible tables and choose a table if smaller. Unknown inbox metadata stays available. |
-| compact | Emit JSON with sorted object keys and the selected fields. Combine with --stateless and no rules for the entire input. |
-| table | Put column names above ordered value arrays. For an inferred list envelope, list names the array and retained holds the other top-level fields. |
+| compact, json | Two names for one format. Saved filters always say compact. Emit JSON with sorted object keys and the selected fields. Combine with --stateless and no rules for the entire input. |
+| table | Put column names above ordered value arrays, all in one line of JSON. For an inferred list envelope, list names the array and retained holds the other top-level fields. |
 | lines | Emit one JSON record per line. When retaining siblings, distinguish wrapped records from the retained footer. |
 | chat | Require the supported inbox shape. Keep boundaries, senders, bodies and remaining count. Optionally show id, age_s and tokens. |
 
