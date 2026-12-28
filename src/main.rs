@@ -541,6 +541,8 @@ fn execute(opts: &Cli) -> Result<String, String> {
             );
         }
         Some(Action::Try { file }) => {
+            // A bare - means stdin, as in other tools. A file with that name is ./-
+            let file = file.as_deref().filter(|path| path.as_os_str() != "-");
             let input = match file {
                 Some(path) => read_file(path)?,
                 None if io::stdin().is_terminal() => {

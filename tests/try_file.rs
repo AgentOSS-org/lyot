@@ -107,6 +107,25 @@ fn a_file_reads_like_stdin_in_every_encoding() {
     assert!(!lab.root.join("state").exists());
 }
 
+#[test]
+fn a_single_dash_means_stdin() {
+    let lab = Lab::new();
+    lab.put("plain.json", data().as_bytes());
+    // A file with that name is only read when a folder comes before it.
+    lab.put("-", br#"[{"other":1}]"#);
+    for flags in [&["try"][..], &["--json", "try"]] {
+        let dash = [flags, &["-"]].concat();
+        let text = lab.ok(&dash, lab.open("plain.json"));
+        assert_eq!(text, lab.ok(flags, lab.open("plain.json")));
+        assert!(!text.contains("< -"), "{text}");
+    }
+    let named = facts(&lab.ok(&["--json", "try", "./-"], lab.open("plain.json")));
+    assert_eq!(named["fields"][0]["name"], "other");
+    let errors = lab.refused(&["try", "-"]);
+    assert!(errors.contains("No JSON on stdin."), "{errors}");
+    assert_eq!(errors, lab.refused(&["try"]));
+}
+
 #[cfg(unix)]
 #[test]
 fn the_suggested_command_runs_as_printed() {

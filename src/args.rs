@@ -320,7 +320,7 @@ or lyot try report.json for a file.
 It prints field names, never values, and saves nothing. The filter it suggests
 is picked by size and common names. You decide which fields matter.")]
     Try {
-        /// A JSON file to read instead of stdin.
+        /// A JSON file to read instead of stdin. A single - also means stdin.
         file: Option<PathBuf>,
     },
     /// Explain which local rule would apply without executing a command or reading stdin.
