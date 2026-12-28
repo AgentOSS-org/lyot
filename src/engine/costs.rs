@@ -414,7 +414,7 @@ fn one_of_many(doc: &Node<'_>, path: &[String]) -> bool {
                 let Node::Object(other) = other else {
                     return false;
                 };
-                let shared = entry.keys().filter(|k| other.contains_key(*k)).count();
+                let shared = entry.keys().filter(|k| other.contains_key(k)).count();
                 shared >= 2 && shared * 2 >= entry.len().min(other.len())
             };
             if fields.iter().any(|(k, v)| k != key && alike(v)) {

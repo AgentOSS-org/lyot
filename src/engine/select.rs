@@ -110,7 +110,7 @@ pub(super) fn split<'p>(fields: &Fields<'_>, path: &'p str) -> Option<(&'p str, 
     }
     path.match_indices('.')
         .map(|(i, _)| (&path[..i], Some(&path[i + 1..])))
-        .find(|(head, _)| fields.contains_key(*head))
+        .find(|(head, _)| fields.contains_key(head))
 }
 
 fn find<'a>(node: &'a Node<'a>, path: &str, optional: bool) -> Option<Value<'a>> {

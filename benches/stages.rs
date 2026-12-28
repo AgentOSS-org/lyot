@@ -263,8 +263,8 @@ fn main() -> ExitCode {
         Box::new(move |input| engine::guarded_unmeasured(input, &chat, None).is_ok()),
     ));
     println!(
-        "{:28} {:>12} {:>8} {:>9}  {}",
-        "stage", "least", "spread", "MB/s", "against"
+        "{:28} {:>12} {:>8} {:>9}  against",
+        "stage", "least", "spread", "MB/s"
     );
     let mut lines = String::new();
     for (size, records, inbox) in &inputs {
