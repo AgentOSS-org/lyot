@@ -3,23 +3,36 @@
 
     python3 fuzz/scale.py target/release/lyot [SHAPE...]
 
-Each shape of document is built at two sizes, the second four times the
-first, and every command reads both. A command that needs much more than
-four times as long is measured again on larger input, and reported if the
-growth is still there. The fuzz targets cannot see this, because they keep
-their inputs small. Made-up data only, and a home of its own.
+Each shape of document is built at two sizes, about 3 and 12 MiB, and every
+command reads both. A command that needs much more than four times as long
+for four times the input is measured again, three times. It is reported if
+it still needs over ten times as long: a quadratic pass needs sixteen. The
+fuzz targets cannot see this, because they keep their inputs small, and a
+pass with quick steps only shows once there are very many of them. Made-up
+data only, and a home of its own. Four commands run at a time, or as many as
+SCALE_JOBS says.
 """
+import concurrent.futures
 import functools
 import json
 import os
-import resource
 import subprocess
 import sys
 import tempfile
+import time
 
-BASE = 3000
-# Linear work gives 4. Leave room for caches and a busy machine.
+# Records in the smaller document. Four times as many would pass the limit
+# of 2,000,000 values for some shapes if this were larger.
+BASE = 36000
+# Linear work gives 4. More than this earns a second look.
 TOO_STEEP = 7
+# The second look must pass this. On a busy machine, large input costs up to
+# twice as much for each byte, and that alone can reach 8.
+SURE = 10
+# A command that reads the larger document this fast is not slow.
+QUICK = 0.15
+# Seconds to wait for one run.
+PATIENCE = 60
 
 
 def record(i):
@@ -100,44 +113,79 @@ def main():
         env = {k: v for k, v in os.environ.items() if not k.startswith("LYOT_")}
         env.update(HOME=home, LYOT_HOME=os.path.join(home, ".lyot"))
 
-        def seconds(data, args):
-            """Processor time for one run, or None when it does not end."""
-            before = resource.getrusage(resource.RUSAGE_CHILDREN)
-            try:
-                subprocess.run([program, "--stateless", *args], input=data, env=env, timeout=120,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            except subprocess.TimeoutExpired:
+        def save(name, data):
+            path = os.path.join(home, name)
+            with open(path, "wb") as out:
+                out.write(data)
+            return path
+
+        def seconds(path, args, runs=1):
+            """Processor time for one run, the best of several, because a busy
+            machine only ever adds time. None when a run does not end."""
+            best = None
+            for _ in range(runs):
+                with open(path, "rb") as data:
+                    child = subprocess.Popen([program, "--stateless", *args], stdin=data, env=env,
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                # Waited for here and not by subprocess, which does not say
+                # how much processor time this one run took.
+                late = time.monotonic() + PATIENCE
+                done, _, used = os.wait4(child.pid, os.WNOHANG)
+                while not done and time.monotonic() < late:
+                    time.sleep(0.01)
+                    done, _, used = os.wait4(child.pid, os.WNOHANG)
+                if not done:
+                    child.kill()
+                    os.wait4(child.pid, 0)
+                child.returncode = 0
+                if not done:
+                    return None
+                best = used.ru_utime if best is None else min(best, used.ru_utime)
+            return best
+
+        startup = seconds(save("empty.json", b"[]"), [], 5)
+
+        def growth(small, large, args, runs):
+            """How many times longer four times the input takes."""
+            quick = seconds(small, args, runs)
+            slow = None if quick is None else seconds(large, args, runs)
+            if slow is None:
+                return None, quick, slow
+            return (slow - startup) / max(quick - startup, 0.004), quick, slow
+
+        def look(small, large, args):
+            """None, or what makes this command slow."""
+            ratio, quick, slow = growth(small, large, args, 1)
+            if ratio is not None and (ratio <= TOO_STEEP or slow - startup < QUICK):
                 return None
-            after = resource.getrusage(resource.RUSAGE_CHILDREN)
-            return after.ru_utime - before.ru_utime
-
-        startup = min(seconds(b"[]", []) for _ in range(5))
-
-        def growth(make, args, base):
-            small, large = seconds(make(base), args), seconds(make(4 * base), args)
-            if small is None or large is None:
-                return None, small, large
-            return (large - startup) / max(small - startup, 0.004), small, large
+            if ratio is not None:
+                # One run can be unlucky on a busy machine.
+                ratio, quick, slow = growth(small, large, args, 3)
+                if ratio is not None and ratio <= SURE:
+                    return None
+            if ratio is None:
+                return f"no end in {PATIENCE} s"
+            return f"{quick:.2f} s, then {slow:.2f} s for 4 times the input"
 
         steep = 0
-        builders = {name: (lambda n, make=make: json.dumps(make(n)).encode()) for name, make in SHAPES.items()}
-        builders.update({name: (lambda n, make=make: make(n) + b"[1]") for name, make in PREFIXES.items()})
-        for name, make in builders.items():
+        jobs = int(os.environ.get("SCALE_JOBS", "4"))
+        pool = concurrent.futures.ThreadPoolExecutor(jobs)
+        shapes = {name: (lambda n, make=make: json.dumps(make(n)).encode(), COMMANDS)
+                  for name, make in SHAPES.items()}
+        # Marks and spacing are skipped before any command looks at the document.
+        shapes.update({name: (lambda n, make=make: make(n) + b"[1]", [[], ["try"]])
+                       for name, make in PREFIXES.items()})
+        for name, (make, commands) in shapes.items():
             if only and name not in only:
                 continue
-            for args in COMMANDS:
-                ratio, small, large = growth(make, args, BASE)
-                if ratio is not None and (ratio <= TOO_STEEP or large - startup < 0.15):
-                    continue
-                # Short runs are noisy. Believe it only when larger input agrees.
-                ratio, small, large = growth(make, args, 4 * BASE)
-                if ratio is not None and ratio <= TOO_STEEP:
-                    continue
-                steep += 1
-                size = len(make(16 * BASE)) // 1024
-                took = "no end in 120 s" if ratio is None else f"{small:.2f} s, then {large:.2f} s for 4 times the input"
-                print(f"SLOW {name}: lyot --stateless {' '.join(args)}: {took} ({size} KiB)", flush=True)
+            small, large = save("small.json", make(BASE)), save("large.json", make(4 * BASE))
+            found = pool.map(functools.partial(look, small, large), commands)
+            for args, took in zip(commands, found):
+                if took:
+                    steep += 1
+                    print(f"SLOW {name}: lyot --stateless {' '.join(args)}: {took}", flush=True)
             print(f"done {name}", flush=True)
+        pool.shutdown()
     print(f"{steep} slow" if steep else "Nothing grows faster than its input.")
     sys.exit(1 if steep else 0)
 

@@ -42,6 +42,10 @@ small, and a quadratic loop needs a large one to show. For that there is
 python3 fuzz/scale.py target/release/lyot
 ```
 
-It builds some twenty shapes of document at two sizes and reports every
-command whose time grows much faster than its input. It takes about a quarter
-of an hour. `tests/hostile.rs` keeps the inputs that were slow once.
+It builds some twenty shapes of document at about 3 and 12 MiB and reports
+every command whose time grows much faster than its input. It takes about a
+quarter of an hour, with four commands running at a time. Its mesh is wide:
+Lyot counts the tokens of all input, which takes much longer than reading it,
+so a pass that is a few times slower at the largest input shows in only some
+of the commands that reach it. `tests/hostile.rs` keeps the inputs that were
+slow once.
