@@ -30,4 +30,4 @@ keys=$(mktemp -d)
 ./lyot-server team serve
 ```
 
-Give each person only their own token file via a private channel. Reissuing a grant rotates the credential. Keep the listener on loopback. Use SSH forwarding for remote developers. See docs/connection.md for project identity, connection and recovery. The combined archive includes the client and a disposable multi-user demo. For the synthetic website preview use `./lyot-server site`. No hosted service is provisioned.
+Give each person only their own token file via a private channel. Reissuing a grant rotates the credential. Keep the listener on loopback. Use SSH forwarding for remote developers. The service closes a connection that it has had nothing to send for 30 seconds, keeps at most 256 connections, reads at most 64 KiB before it answers, and gives running requests five seconds when it is asked to stop. See docs/connection.md for project identity, connection and recovery. The combined archive includes the client and a disposable multi-user demo. For the synthetic website preview use `./lyot-server site`. No hosted service is provisioned.
