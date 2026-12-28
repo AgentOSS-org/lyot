@@ -464,7 +464,8 @@ fn the_jobs_of_a_shell_that_became_lyot_are_left_alone() {
 }
 
 /// Whether this system lets a program make process numbers of its own.
-/// Says so where it does not, so that nobody takes a test for run.
+/// Where it does not, this writes a line that starts with SKIPPED, so that
+/// nobody takes a test that was left out for one that ran.
 #[cfg(target_os = "linux")]
 fn own_numbers_allowed(test: &str) -> bool {
     let tried = Command::new("unshare")
