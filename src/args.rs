@@ -121,6 +121,9 @@ fn scoped_help(cmd: Command) -> Command {
                         | "site"
                         | "doctor"
                         | "skill"
+                        | "install"
+                        | "uninstall"
+                        | "status"
                         | "self-update"
                         | "team-diff"
                         | "team"
@@ -444,8 +447,11 @@ To see what is new without installing it, use lyot update --check"
         #[arg(long)]
         check: bool,
     },
-    /// Print the agent skill as Markdown.
+    /// Print the agent skill as Markdown, or install it for your agents.
+    #[command(after_help = "Set up your agents with lyot skill install")]
     Skill {
+        #[command(subcommand)]
+        action: Option<crate::skill_install::Command>,
         /// Show the full on-demand reference for tuning and sharing rules.
         #[arg(long)]
         full: bool,
