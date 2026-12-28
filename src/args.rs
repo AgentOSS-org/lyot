@@ -160,9 +160,25 @@ pub fn commands() -> Vec<String> {
     shown.map(|c| c.get_name().to_owned()).collect()
 }
 
+/// Whether the help of the command being typed lists this option. View options
+/// parse everywhere, so the parser would suggest them for any command.
+fn listed(option: &str, unknown: &str, argv: &[OsString]) -> bool {
+    let mut root = Cli::command().mut_subcommands(|sub| sub.defer(scoped_help));
+    root.build();
+    let mut cmd = &root;
+    for word in argv.iter().skip(1).filter_map(|w| w.to_str()) {
+        if word == "--" || word.split('=').next() == Some(unknown) {
+            break;
+        }
+        cmd = cmd.find_subcommand(word).unwrap_or(cmd);
+    }
+    cmd.get_arguments()
+        .any(|a| !a.is_hide_set() && a.get_long() == option.strip_prefix("--"))
+}
+
 // Never print the raw parser diagnostic. Unknown arguments and rejected
 // values can include credentials, private paths or the wrapped command.
-pub fn usage_error(error: &clap::Error) -> (String, String) {
+pub fn usage_error(error: &clap::Error, argv: &[OsString]) -> (String, String) {
     let context = |kind| error.get(kind).map(ToString::to_string).unwrap_or_default();
     let message = match error.kind() {
         ErrorKind::MissingRequiredArgument => {
@@ -205,6 +221,9 @@ pub fn usage_error(error: &clap::Error) -> (String, String) {
         // Only ever repeats an option that Lyot has, never what was typed.
         _ => match context(ContextKind::SuggestedArg) {
             near if near.is_empty() => "Unexpected argument or option.".into(),
+            near if !listed(&near, &context(ContextKind::InvalidArg), argv) => {
+                "Unexpected option.".into()
+            }
             near => format!("Unexpected option. Did you mean {near}?"),
         },
     };

@@ -178,6 +178,16 @@ class FirstRun(unittest.TestCase):
         self.assertIn("Did you mean --keep?", err)
         self.assertNotIn("--kep ", err)
 
+    def test_unknown_options_suggest_only_what_the_command_takes(self):
+        for cmd in ("team approve 4 --reason x", "team state --retian x", "profile show ci --formt table",
+                    "--workspace team team approve 4 --reason=x", "team approve --reason state"):
+            err = self.cli(*cmd.split(), status=2)
+            self.assertIn("Unexpected option.\nUsage: lyot ", err, cmd)
+            self.assertNotIn("Did you mean", err)
+        for cmd, near in (("team state --qurey x", "--query"), ("profile update ci --kep id", "--keep"),
+                          ("run --timout 5 -- cat", "--timeout"), ("--kep id team state", "--keep")):
+            self.assertIn(f"Did you mean {near}?", self.cli(*cmd.split(), status=2), cmd)
+
     def test_large_input(self):
         row = {"id": 1, "note": "word " * 40, "tags": [1, 2, 3]}
         data = json.dumps({"items": [row] * 12000}).encode()

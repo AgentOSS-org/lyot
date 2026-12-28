@@ -809,14 +809,14 @@ fn main() -> ExitCode {
     if (argv.len() == 1 && io::stdin().is_terminal()) || (argv.len() == 2 && argv[1] == "team") {
         argv.push("--help".into());
     }
-    let opts = match args::parse(argv) {
+    let opts = match args::parse(argv.clone()) {
         Ok(o) => o,
         Err(e) if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
             let _ = e.print();
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            let (message, hint) = args::usage_error(&e);
+            let (message, hint) = args::usage_error(&e, &argv);
             let machine = env::args_os()
                 .skip(1)
                 .take_while(|v| v != "--")
