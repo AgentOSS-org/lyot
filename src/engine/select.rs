@@ -215,7 +215,8 @@ impl Number {
         if !digits(whole) || !digits(part) || part.is_empty() {
             return None;
         }
-        if whole.len() > 1 && whole.starts_with('0') || whole == part && whole.is_empty() {
+        // Without a digit it is no number: an empty value is not zero.
+        if whole.len() > 1 && whole.starts_with('0') || mantissa.is_empty() {
             return None;
         }
         let all = format!("{whole}{part}");

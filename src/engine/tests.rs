@@ -366,6 +366,10 @@ fn contract_bounded_diagnostics_do_not_accept_wide_inputs() {
     assert!(delta.truncated);
     assert!(!format!("{delta:?} {b:?}").contains("sensitive"));
     assert!(!json!(delta).to_string().contains("untrusted"));
+    // A log line still says how much there is and what kind of change.
+    assert_eq!(format!("{b:?}"), "Shape { paths: 101 }");
+    let start = r#"Drift { count: 100, changes: [Change { kind: "added", .. }, "#;
+    assert!(format!("{delta:?}").starts_with(start));
 }
 
 #[test]
@@ -547,6 +551,99 @@ fn conditions_pick_records_and_never_guess() {
 }
 
 #[test]
+fn rules_without_a_list_of_kept_fields_name_the_row_and_the_rule() {
+    let input = r#"[{"a":"x","b":2,"c":[1,2]},{"a":"y","b":4,"c":[]}]"#;
+    let view = |rules: &str, input: &str| render(input, &profile(rules));
+    // Every record has the field, so each rule applies and nothing stops.
+    for (rules, expected) in [
+        (
+            r#"{"remove":["b"]}"#,
+            r#"[{"a":"x","c":[1,2]},{"a":"y","c":[]}]"#,
+        ),
+        (
+            r#"{"rename":{"b":"n"},"remove":["c"]}"#,
+            r#"[{"a":"x","n":2},{"a":"y","n":4}]"#,
+        ),
+        (
+            r#"{"transform":{"a":"upper","c":"length"}}"#,
+            r#"[{"a":"X","b":2,"c":2},{"a":"Y","b":4,"c":0}]"#,
+        ),
+    ] {
+        assert_eq!(view(rules, input).unwrap().text, expected, "{rules}");
+    }
+    // The second record lacks b. The error names that row and the rule.
+    let short = r#"[{"a":"x","b":"z"},{"a":"y"}]"#;
+    for (rules, rule) in [
+        (r#"{"remove":["b"]}"#, 1),
+        (r#"{"remove":["a"],"rename":{"b":"n"}}"#, 2),
+        (r#"{"rename":{"a":"n"},"transform":{"b":"length"}}"#, 2),
+    ] {
+        let error = view(rules, short).unwrap_err();
+        let wanted = format!("Missing field at row 2, rule {rule}.");
+        assert!(error.starts_with(&wanted), "{rules}: {error}");
+    }
+    // A new name must not land on a field that is still there.
+    let error = view(r#"{"rename":{"b":"a"}}"#, input).unwrap_err();
+    assert!(error.starts_with("Name collision at row 1."), "{error}");
+    assert!(view(r#"{"rename":{"b":"a"},"remove":["a"]}"#, input).is_ok());
+    // Removing every field is an error. A record that never had one is not.
+    let error = view(r#"{"remove":["a","b","c"]}"#, input).unwrap_err();
+    assert!(
+        error.starts_with("The selection removes every field at row 1."),
+        "{error}"
+    );
+    assert_eq!(
+        view(r#"{"remove":["a?"]}"#, "[{},{}]").unwrap().text,
+        "[{},{}]"
+    );
+}
+
+#[test]
+fn a_path_through_a_list_can_be_counted_and_a_condition_names_its_row() {
+    let input = r#"[{"id":1,"tags":[{"k":"a"},{"k":"b"}]},{"id":2,"tags":[]},{"id":3}]"#;
+    let p =
+        profile(r#"{"keep":["id","tags.k?"],"transform":{"tags.k":"length"},"format":"compact"}"#);
+    assert_eq!(
+        render(input, &p).unwrap().text,
+        r#"[{"id":1,"tags.k":2},{"id":2,"tags.k":0},{"id":3,"tags.k":null}]"#
+    );
+    // The third record has no tags at all, and the error says so.
+    let p = Profile {
+        wheres: vec!["id!=0".into(), "tags.k=a".into()],
+        ..Profile::default()
+    };
+    let error = render(input, &p).unwrap_err();
+    assert_eq!(error, "Missing field at row 3, condition 2.");
+}
+
+#[test]
+fn a_value_without_digits_is_never_the_number_zero() {
+    let input = r#"[{"id":1,"n":0},{"id":2,"n":""},{"id":3,"n":"-"},{"id":4,"n":"e5"},{"id":5,"n":0.0},{"id":6,"n":1}]"#;
+    for (wanted, expected) in [
+        ("n=", "2"),
+        ("n=-", "3"),
+        ("n=e5", "4"),
+        ("n=-e5", ""),
+        ("n!=", "1,3,4,5,6"),
+        // Zero still matches every way of writing it.
+        ("n=0", "1,5"),
+        ("n=-0.0", "1,5"),
+        ("n=.0", "1,5"),
+        ("n=0e5", "1,5"),
+    ] {
+        let p = Profile {
+            wheres: vec![wanted.into()],
+            keep: vec!["id".into()],
+            format: "compact".into(),
+            ..Profile::default()
+        };
+        let rows: Vec<Value> = serde_json::from_str(&render(input, &p).unwrap().text).unwrap();
+        let found: Vec<_> = rows.iter().map(|r| r["id"].to_string()).collect();
+        assert_eq!(found.join(","), expected, "{wanted}");
+    }
+}
+
+#[test]
 fn marked_text_from_windows_tools_is_read() {
     let json = r#"{"name":"Zoë 🦀"}"#;
     let wide = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
@@ -565,5 +662,427 @@ fn marked_text_from_windows_tools_is_read() {
         b"\xff".to_vec(),
     ] {
         assert_eq!(text(bad), None);
+    }
+}
+
+#[test]
+fn a_schema_tells_every_kind_of_value_apart() {
+    use super::contract::Shape;
+    let shape = |s: &str| Shape::inspect(s).expect("valid shape");
+    let seen = shape(
+        r#"{"a":null,"b":true,"c":false,"d":7,"e":7.5,"f":"x","g":[],"h":{},"i":1e3,"j":1E3}"#,
+    );
+    let text = seen.canonical().expect("serialized");
+    for (path, kind) in [
+        ("/a", "null"),
+        ("/b", "boolean"),
+        ("/c", "boolean"),
+        ("/d", "integer"),
+        ("/e", "number"),
+        ("/f", "string"),
+        ("/g", "array"),
+        ("/h", "object"),
+        ("/i", "number"),
+        ("/j", "number"),
+    ] {
+        let field = format!(r#""{path}":{{"types":["{kind}"],"required":true}}"#);
+        assert!(text.contains(&field), "{path} is not {kind} in {text}");
+    }
+    // A number that turns into null, or a flag into a number, is a change.
+    let before = shape(r#"[{"n":1,"ok":true}]"#);
+    for (sample, changes) in [
+        (r#"[{"n":2,"ok":false}]"#, 0),
+        (r#"[{"n":null,"ok":true}]"#, 1),
+        (r#"[{"n":1,"ok":1.5}]"#, 1),
+        (r#"[{"n":1,"ok":null}]"#, 1),
+    ] {
+        assert_eq!(before.diff(&shape(sample)).count, changes, "{sample}");
+    }
+}
+
+#[test]
+fn schema_limits_sit_exactly_where_they_say() {
+    use super::contract::Shape;
+    const LIMIT: &str = "Schema exceeds inspection limits. Use a smaller, representative input. No partial schema was accepted.";
+    let refused = |input: &str| Shape::inspect(input).err().unwrap_or_default();
+    let fields = |count: usize, width: usize| {
+        let all: Vec<String> = (0..count).map(|n| format!(r#""{n:0width$}":0"#)).collect();
+        format!("{{{}}}", all.join(","))
+    };
+
+    // Work: the path lengths of all values add up to 8 MiB at most. A list
+    // under a key of 2110 bytes costs 2111 and each item 2113, so 3969 items
+    // come to exactly 8 MiB.
+    let list = |items: usize| {
+        format!(
+            r#"{{"{}":[{}]}}"#,
+            "k".repeat(2110),
+            vec!["0"; items].join(",")
+        )
+    };
+    assert_eq!(refused(&list(3969)), "");
+    assert_eq!(refused(&list(3970)), LIMIT);
+
+    // One path: 4096 bytes at most.
+    let nested = |inner: usize| {
+        format!(
+            r#"{{"{}":{{"{}":0}}}}"#,
+            "a".repeat(4000),
+            "b".repeat(inner)
+        )
+    };
+    assert_eq!(refused(&nested(94)), "");
+    assert_eq!(refused(&nested(95)), LIMIT);
+
+    // One key: 4096 bytes at most. At that length its path is a byte too long.
+    assert_eq!(refused(&fields(1, 4096)), LIMIT);
+    assert!(refused(&fields(1, 4097)).starts_with("Unsupported field name"));
+
+    // A long list has one path, however many values it holds.
+    assert_eq!(refused(&format!("[{}]", vec!["0"; 70_000].join(","))), "");
+
+    // The distinct paths: 128 KiB at most, counted as each one is first seen.
+    // 32 paths of 4096 bytes are exactly that, so reading goes on to the
+    // field that no schema may hold. One more path stops it before that.
+    let wide = |count: usize| {
+        format!(
+            "{}{}",
+            fields(count, 4095).trim_end_matches('}'),
+            r#","z\u0001":0}"#
+        )
+    };
+    assert!(refused(&wide(32)).starts_with("Unsupported field name"));
+    assert_eq!(refused(&wide(33)), LIMIT);
+
+    // 2048 paths at most: the document and 2047 fields.
+    assert_eq!(refused(&fields(2047, 4)), "");
+    assert_eq!(refused(&fields(2048, 4)), LIMIT);
+
+    // The written schema: 128 KiB at most, even when its paths are short.
+    assert_eq!(refused(&fields(1000, 30)), "");
+    assert_eq!(refused(&fields(2000, 30)), LIMIT);
+    // 621 fields of 169 bytes are written as exactly 128 KiB. A byte more in
+    // one name is too much.
+    let exact = Shape::inspect(&fields(621, 169)).expect("a schema at the limit");
+    assert_eq!(exact.canonical().map(|text| text.len()), Ok(128 * 1024));
+    let over = format!(
+        r#"{},"{}":0}}"#,
+        fields(620, 169).trim_end_matches('}'),
+        "z".repeat(170)
+    );
+    assert_eq!(refused(&over), LIMIT);
+}
+
+#[test]
+fn a_stored_schema_is_refused_without_its_root_or_with_too_many_paths() {
+    use super::contract::Shape;
+    let field = r#"{"types":["string"],"required":true}"#;
+    let stored = |paths: usize, root: bool| {
+        let mut all: Vec<String> = (0..paths).map(|n| format!(r#""/{n}":{field}"#)).collect();
+        if root {
+            all.push(format!(r#""":{field}"#));
+        }
+        let shape: Shape = serde_json::from_str(&format!("{{{}}}", all.join(","))).expect("shape");
+        shape.canonical().is_ok()
+    };
+    assert!(stored(1, true));
+    // The entry for the document itself is what every other path hangs on.
+    assert!(!stored(1, false));
+    assert!(!stored(0, false));
+    // 2048 paths at most, the document among them.
+    assert!(stored(2047, true));
+    assert!(!stored(2048, true));
+}
+
+#[test]
+fn a_schema_report_with_long_paths_is_cut_short() {
+    use super::contract::Shape;
+    let shape = |s: &str| Shape::inspect(s).expect("valid shape");
+    let before = shape(&format!(
+        r#"{{"{}":1,"{}":1,"{}":1}}"#,
+        "a".repeat(2000),
+        "b".repeat(2000),
+        "c".repeat(2000)
+    ));
+    let after = shape("{}");
+    let delta = before.diff(&after);
+    // Three fields are gone. Two paths fit in the 4096 bytes of a report.
+    assert_eq!(
+        (delta.count, delta.changes.len(), delta.truncated),
+        (3, 2, true)
+    );
+}
+
+const REJECT: &str = "Unsafe repair. Require one missing selected scalar and one new field of the same type in every row. Inspect schema diff and the saved profile.";
+
+#[test]
+fn a_rename_repair_is_refused_unless_every_guard_passes() {
+    use super::contract::Shape;
+    let rows =
+        |field: &str| Shape::inspect(&json!([{"id": 1, field: "a"}]).to_string()).expect("shape");
+    let (old, new) = (rows("name"), rows("title"));
+    let saved = profile(r#"{"keep":["id","name"],"format":"table"}"#);
+    let (_, fixed) = old
+        .rename(&new, &saved, "name", "title")
+        .expect("a safe rename");
+    assert_eq!(fixed.keep, ["id", "title"]);
+
+    // Each profile breaks one rule and is fine otherwise.
+    for (why, saved) in [
+        ("no kept fields", r#"{"format":"table"}"#),
+        (
+            "a format without columns",
+            r#"{"keep":["id","name"],"format":"chat"}"#,
+        ),
+        (
+            "the old field is not kept",
+            r#"{"keep":["id"],"format":"table"}"#,
+        ),
+        (
+            "the new field is kept already",
+            r#"{"keep":["id","name","title"],"format":"table"}"#,
+        ),
+        (
+            "the new field is removed",
+            r#"{"keep":["id","name"],"remove":["title"],"format":"table"}"#,
+        ),
+        (
+            "the new field has a new name",
+            r#"{"keep":["id","name"],"rename":{"title":"t"},"format":"table"}"#,
+        ),
+        (
+            "the new field is shortened",
+            r#"{"keep":["id","name"],"transform":{"title":"length"},"format":"table"}"#,
+        ),
+    ] {
+        let result = old.rename(&new, &profile(saved), "name", "title");
+        assert_eq!(result.err().as_deref(), Some(REJECT), "{why}");
+    }
+
+    // So does each name that no profile may hold.
+    let long = "n".repeat(257);
+    let kept = profile(&json!({"keep": ["id", long], "format": "table"}).to_string());
+    for (why, old, new, saved, from, to) in [
+        ("an empty new name", &old, &rows(""), &saved, "name", ""),
+        (
+            "a long new name",
+            &old,
+            &rows(&long),
+            &saved,
+            "name",
+            long.as_str(),
+        ),
+        (
+            "a long old name",
+            &rows(&long),
+            &new,
+            &kept,
+            long.as_str(),
+            "title",
+        ),
+    ] {
+        let result = old.rename(new, saved, from, to);
+        assert_eq!(result.err().as_deref(), Some(REJECT), "{why}");
+    }
+}
+
+#[test]
+fn a_rename_repair_needs_one_required_plain_value_before_and_after() {
+    use super::contract::Shape;
+    let shape = |doc: &Value| Shape::inspect(&doc.to_string()).expect("shape");
+    let saved = profile(r#"{"keep":["id","name"],"format":"table"}"#);
+    let repair = |old: &Value, new: &Value| {
+        let fixed = shape(old).rename(&shape(new), &saved, "name", "title");
+        fixed.map(|(_, profile)| profile.keep.join(","))
+    };
+
+    // The record can be the whole document or each item of a list.
+    for (old, new) in [
+        (json!({"id":1,"name":"a"}), json!({"id":1,"title":"a"})),
+        (json!([{"id":1,"name":"a"}]), json!([{"id":1,"title":"a"}])),
+        (json!([{"id":1,"name":7}]), json!([{"id":1,"title":8}])),
+    ] {
+        assert_eq!(repair(&old, &new).as_deref(), Ok("id,title"), "{old}");
+    }
+
+    for (why, old, new) in [
+        (
+            "the old field was optional",
+            json!([{"id":1,"name":"a"},{"id":2}]),
+            json!([{"id":1,"title":"a"},{"id":2,"title":"b"}]),
+        ),
+        (
+            "the new field is optional",
+            json!([{"id":1,"name":"a"},{"id":2,"name":"b"}]),
+            json!([{"id":1,"title":"a"},{"id":2}]),
+        ),
+        (
+            "two kinds of value",
+            json!([{"id":1,"name":"a"},{"id":2,"name":1}]),
+            json!([{"id":1,"title":"a"},{"id":2,"title":1}]),
+        ),
+        (
+            "another kind of value",
+            json!([{"id":1,"name":"a"}]),
+            json!([{"id":1,"title":1}]),
+        ),
+        (
+            "an empty value",
+            json!([{"id":1,"name":null}]),
+            json!([{"id":1,"title":null}]),
+        ),
+        (
+            "a list",
+            json!([{"id":1,"name":[]}]),
+            json!([{"id":1,"title":[]}]),
+        ),
+        (
+            "a record",
+            json!([{"id":1,"name":{}}]),
+            json!([{"id":1,"title":{}}]),
+        ),
+        (
+            "the new field was there before, so one was only dropped",
+            json!([{"id":1,"name":"a","title":"b"}]),
+            json!([{"id":1,"title":"b"}]),
+        ),
+        (
+            "the old field is still there",
+            json!([{"id":1,"name":"a"}]),
+            json!([{"id":1,"name":"a","title":"a"}]),
+        ),
+        (
+            "rows that are not all records",
+            json!([{"id":1,"name":"a"},5]),
+            json!([{"id":1,"title":"a"},5]),
+        ),
+    ] {
+        assert_eq!(repair(&old, &new).err().as_deref(), Some(REJECT), "{why}");
+    }
+
+    // A name of 256 bytes is the longest that a profile may hold.
+    let long = "n".repeat(256);
+    let rows = |field: &str| shape(&json!([{"id": 1, field: "a"}]));
+    let kept = profile(&json!({"keep": ["id", long], "format": "table"}).to_string());
+    assert!(
+        rows("name")
+            .rename(&rows(&long), &saved, "name", &long)
+            .is_ok()
+    );
+    assert!(
+        rows(&long)
+            .rename(&rows("title"), &kept, &long, "title")
+            .is_ok()
+    );
+}
+
+#[test]
+fn the_list_of_fields_stops_exactly_at_its_limits() {
+    const NOTE: &str = "Field inventory reached its safety limit and is incomplete. The view itself was not truncated.";
+    let compact = profile(r#"{"format":"compact"}"#);
+    let cut = |input: &str| {
+        let view = render(input, &compact).expect("a view");
+        view.notes.iter().any(|note| note == NOTE)
+    };
+    let fields = |count: usize, width: usize| {
+        let all: Vec<String> = (0..count).map(|n| format!(r#""{n:0width$}":0"#)).collect();
+        format!("{{{}}}", all.join(","))
+    };
+
+    // Work: the path lengths of all values add up to 8 MiB at most. A list
+    // under a key of 2110 bytes costs 2111 and each item 2113, so 3969 items
+    // come to exactly 8 MiB.
+    let list = |items: usize| {
+        format!(
+            r#"{{"{}":[{}]}}"#,
+            "k".repeat(2110),
+            vec!["0"; items].join(",")
+        )
+    };
+    assert!(!cut(&list(3969)));
+    assert!(cut(&list(3970)));
+
+    // One path: 4096 bytes at most.
+    assert!(!cut(&fields(1, 4095)));
+    assert!(cut(&fields(1, 4096)));
+
+    // 2048 fields are listed. The next one is not looked at.
+    assert!(!cut(&fields(2048, 4)));
+    assert!(cut(&fields(2049, 4)));
+
+    // 128 KiB of paths are listed: 32 of 4096 bytes. The next is not.
+    assert!(!cut(&fields(32, 4095)));
+    assert!(cut(&fields(33, 4095)));
+
+    // A guarded view refuses to print what it could not list.
+    assert!(super::preview_guarded(&fields(2048, 4), &compact).is_ok());
+    assert!(super::preview_guarded(&fields(2049, 4), &compact).is_err());
+}
+
+#[test]
+fn a_guarded_view_notices_signals_in_what_a_rule_leaves_out() {
+    // A removed field is left out, and so is everything that a length
+    // counted. A field of the same name further in is still printed.
+    let input = r#"[{"id":1,"error":"disk","tags":[{"warning":"hot"}],"job":{"error":"none"}}]"#;
+    let quiet = input.replace(r#""disk""#, "null").replace(r#""hot""#, "[]");
+    for (rules, omitted) in [
+        (r#"{"remove":["error"]}"#, "/*/error"),
+        (r#"{"transform":{"tags":"length"}}"#, "/*/tags/*/warning"),
+        (
+            r#"{"keep":["id","error","tags","job"],"transform":{"tags":"length"}}"#,
+            "/*/tags/*/warning",
+        ),
+    ] {
+        let p = profile(rules);
+        assert_eq!(render(input, &p).unwrap().omitted, [omitted], "{rules}");
+        assert!(super::preview_guarded(input, &p).is_err(), "{rules}");
+        assert!(super::preview_guarded(&quiet, &p).is_ok(), "{rules}");
+    }
+}
+
+#[test]
+fn every_signal_name_is_noticed_when_its_field_is_hidden() {
+    let p = profile(r#"{"keep":["id"]}"#);
+    let noticed = |name: &str, value: &str| {
+        let input = format!(r#"[{{"id":1,"{name}":{value}}}]"#);
+        super::preview_guarded(&input, &p).is_err()
+    };
+    for name in ["warning", "warnings", "error", "errors", "Errors"] {
+        assert!(noticed(name, r#""x""#) && noticed(name, "[1]"), "{name}");
+        assert!(!noticed(name, "[]") && !noticed(name, "null"), "{name}");
+    }
+    for name in [
+        "has_more",
+        "hasmore",
+        "has_next_page",
+        "hasnextpage",
+        "hasMore",
+    ] {
+        assert!(noticed(name, "true"), "{name}");
+        assert!(!noticed(name, "false") && !noticed(name, "null"), "{name}");
+    }
+    for name in [
+        "next_cursor",
+        "nextcursor",
+        "next_page",
+        "nextpage",
+        "nextpagetoken",
+        "next_page_token",
+        "nextPageToken",
+    ] {
+        assert!(noticed(name, r#""abc""#) && noticed(name, "2"), "{name}");
+        assert!(!noticed(name, "null"), "{name}");
+    }
+    // Any other hidden field is only left out.
+    assert!(!noticed("status", r#""x""#));
+}
+
+#[test]
+fn empty_values_are_listed_and_the_document_itself_is_not() {
+    let compact = profile(r#"{"format":"compact"}"#);
+    let fields = |input: &str| render(input, &compact).expect("a view").fields;
+    assert_eq!(fields(r#"{"a":{},"b":[],"c":null}"#), ["/a", "/b", "/c"]);
+    for whole in ["{}", "[]"] {
+        assert!(fields(whole).is_empty(), "{whole}");
     }
 }

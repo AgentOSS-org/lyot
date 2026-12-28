@@ -121,6 +121,56 @@ class TeamPolicy(unittest.TestCase):
         self.check(401, "alice", "state")
         self.assertEqual(self.state()["proposals"], [])
 
+    def test_each_guard_answers_on_its_own(self):
+        url = self.lab.url.rstrip("/")
+        identity = self.check(200, None, "identity")["project_id"]
+        self.assertRegex(identity, r"\A[0-9a-f]{32}\Z")
+        # The right value of each optional header is accepted, in both generations.
+        for prefix in ("X-Lyot-", "X-Fieldkeep-"):
+            for expected, headers in [
+                (200, {prefix + "Project-Id": identity}),
+                (403, {prefix + "Project-Id": "0" * 32}),
+                (200, {prefix + "User": "bob"}),
+                (401, {prefix + "User": "riley"}),
+                (403, {prefix + "Project": "elsewhere"}),
+            ]:
+                with self.subTest(headers=headers):
+                    self.check(expected, "bob", "state", headers=headers)
+        self.check(200, "bob", "state", headers={"Origin": url})
+        # A parameter after the media type is fine. Another media type is not.
+        self.check(200, "bob", "catalog", {}, {"Content-Type": "application/json; charset=utf-8"})
+        self.check(415, "bob", "catalog", {}, {"Content-Type": "application/jsonp"})
+        self.check(405, "bob", "published", {})
+        self.check(405, "bob", "catalog", {}, method="PUT")
+        # Outside the API there is nothing to write to.
+        for method, path, expected in [("GET", "/healthz", 200), ("HEAD", "/", 200), ("POST", "/", 405),
+                                       ("GET", "/missing", 404), ("GET", "/healthz?x=1", 400)]:
+            with self.subTest(method=method, path=path), \
+                    closing(HTTPConnection("127.0.0.1", int(self.lab.port), timeout=8)) as conn:
+                conn.request(method, path)
+                self.assertEqual(conn.getresponse().status, expected)
+
+    def test_no_role_reviews_its_own_work_or_goes_beyond_its_rights(self):
+        # An administrator may write and review, but not both for one change.
+        self.lab.grant("ada", "admin")
+        number = self.check(200, "ada", "propose", proposal())["id"]
+        refused = self.check(403, "ada", "review", {"id": number, "approve": True})
+        self.assertEqual(refused["error"], "Separate reviewer required.")
+        self.check(200, "riley", "review", {"id": number, "approve": True})
+        for user, route, data in [
+            ("bob", "propose", proposal(base=1)),
+            ("riley", "propose", proposal(base=1)),
+            ("bob", "review", {"id": number, "approve": True}),
+            ("alice", "review", {"id": number, "approve": True}),
+            ("bob", "rollback", {"source": "ci.checks", "version": 0, "expected": 1}),
+            ("alice", "rollback", {"source": "ci.checks", "version": 0, "expected": 1}),
+        ]:
+            with self.subTest(user=user, route=route):
+                self.assertEqual(self.check(403, user, route, data)["error"], "Permission denied.")
+        for body in (b"[]", b"null", b'"text"', b"", b" [1]"):
+            with self.subTest(body=body):
+                self.assertEqual(self.check(400, "alice", "propose", body)["error"], "Expected a JSON object.")
+
     def test_invalid_submissions_are_atomic(self):
         for profile in [
             {"keep": ["name", "name"]},

@@ -562,6 +562,38 @@ fn count_only_change_preserves_per_run_deadlines() {
 }
 
 #[test]
+fn a_team_identity_is_32_hexadecimal_digits_and_never_changes() {
+    let dir = tempdir().unwrap();
+    let store = Store::open_at(&dir.path().join("state"), "demo").unwrap();
+    let id = "0123456789abcdef0123456789ABCDEF";
+    let long = format!("{id}0");
+    for wrong in ["", &id[1..], &long, &id.replace('f', "g")] {
+        let error = store.check_team("builds", wrong).unwrap_err();
+        assert_eq!(error, "Invalid team project identity.", "{wrong}");
+    }
+    let mut team = Enrollment {
+        project: "builds".into(),
+        project_id: id.into(),
+        port: 1,
+        token_file: "token".into(),
+        user: "bob".into(),
+        role: "reader".into(),
+    };
+    store.join(&team).unwrap();
+    assert!(store.check_team("builds", id).is_ok());
+    // Another project with the same name, or the same identity by another
+    // name, is not the one this workspace joined.
+    let other = "0".repeat(32);
+    for (project, id) in [("builds", other.as_str()), ("elsewhere", id)] {
+        let error = store.check_team(project, id).unwrap_err();
+        assert!(error.contains("identity mismatch"), "{error}");
+    }
+    team.project_id = other;
+    assert!(store.join(&team).is_err());
+    assert_eq!(store.enrollment().unwrap().unwrap().project_id, id);
+}
+
+#[test]
 fn guards_detect_stale_writers_and_never_reuse_ids() {
     use crate::engine::contract::Shape;
     let home = tempdir().unwrap();

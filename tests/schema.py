@@ -169,6 +169,20 @@ class Guarded(unittest.TestCase):
         self.assertEqual(self.cli("profile","show",SOURCE)["profile"]["format"],"compact")
         self.assertEqual(self.cli("history"),[])
 
+    def test_cost_advice_needs_chosen_columns_and_a_real_saving(self):
+        rows={"failures":[dict(ROW,job=str(i)) for i in range(20)]}
+        # Table is the smallest view of these rows, so no other view saves a
+        # token. Without chosen columns, another format could change what the
+        # reader gets, so none is advised however much it would save.
+        for n,view in enumerate([("--keep","job,error","--format","table"),("--format","compact")]):
+            source=f"ci.view{n}"
+            self.cli("profile","update",source,"--rows","/failures",*view)
+            self.cli("schema","learn",source,data=rows)
+            report=self.cli("schema","diff",source,data=rows)
+            self.assertTrue(report["compatible"],view)
+            self.assertIn("smaller_view",report,view)
+            self.assertIsNone(report["smaller_view"],view)
+
     def test_team_never_uploads_the_guard_or_learns_from_sync(self):
         old=dict(TRUSTED,private_metadata="private-sample-987")
         new=dict(MOVED,private_metadata="private-sample-987")
