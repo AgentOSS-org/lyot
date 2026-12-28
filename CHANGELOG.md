@@ -1,6 +1,6 @@
 # Changes
 
-## [0.1.5] - 2026-12-29
+## [0.1.5] - 2026-12-28
 
 **Lyot starts at once.** A small input takes about 2 ms of processor time instead of 100 ms or more, and 7 MB of memory instead of 53 MB. A 60 MiB input needs less than half the memory it did. JSON with a million or more spaces in a row is no longer refused.
 
