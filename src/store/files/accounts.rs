@@ -71,7 +71,8 @@ fn rows<const N: usize>(text: &str) -> impl Iterator<Item = Option<[&str; N]>> {
 
 #[cfg(test)]
 mod tests {
-    use super::only_member;
+    use super::{only_member, shared};
+    use rustix::fs::{self, Mode, OFlags};
 
     const USERS: &str = "root:x:0:0:root:/root:/bin/bash\n# note\n\nana:x:1000:1000:Ana:/home/ana:/bin/sh\nben:x:1001:1001::/home/ben:/bin/sh\n";
     const GROUPS: &str = "root:x:0:\nana:x:1000:\nben:x:1001:\ndev:x:2000:ana\n";
@@ -110,5 +111,60 @@ mod tests {
         ] {
             assert_eq!(only_member(1000, 1000, &users, &groups), None);
         }
+    }
+
+    #[test]
+    fn a_directory_is_shared_when_others_may_write_to_it() {
+        let dir = tempfile::tempdir().expect("folder");
+        let open = fs::open(dir.path(), OFlags::RDONLY, Mode::empty()).expect("open");
+        let mut meta = fs::fstat(&open).expect("stat");
+        // No group has this number, so nobody can say who its members are.
+        meta.st_gid = u32::MAX;
+        for (mode, expected) in [
+            (0o700, false),
+            (0o755, false),
+            (0o720, true),
+            (0o770, true),
+            (0o702, true),
+            (0o777, true),
+            // Others may add files here, but not replace those of the user.
+            (0o1777, false),
+            (0o1770, false),
+        ] {
+            meta.st_mode = 0o040_000 | mode;
+            assert_eq!(shared(&open, &meta), expected, "{mode:o}");
+        }
+    }
+
+    // The suite for this needs setfacl, which many computers do not have.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_access_list_makes_a_private_group_shared() {
+        use rustix::{fs::XattrFlags, io::Errno};
+        let dir = tempfile::tempdir().expect("folder");
+        let open = fs::open(dir.path(), OFlags::RDONLY, Mode::empty()).expect("open");
+        assert!(!super::has_acl(&open));
+        // Version 2, then tag, rights and account number of each entry: the
+        // owner, account 65533, the group, the mask and everybody else.
+        let mut list = 2_u32.to_le_bytes().to_vec();
+        for (tag, rights, id) in [
+            (0x01_u16, 7_u16, u32::MAX),
+            (0x02, 7, 65533),
+            (0x04, 0, u32::MAX),
+            (0x10, 7, u32::MAX),
+            (0x20, 0, u32::MAX),
+        ] {
+            list.extend(tag.to_le_bytes());
+            list.extend(rights.to_le_bytes());
+            list.extend(id.to_le_bytes());
+        }
+        let name = "system.posix_acl_access";
+        match fs::fsetxattr(&open, name, &list, XattrFlags::empty()) {
+            // This file system has no access lists.
+            Err(Errno::NOTSUP) => return,
+            result => result.expect("access list"),
+        }
+        assert!(super::has_acl(&open));
+        assert!(shared(&open, &fs::fstat(&open).expect("stat")));
     }
 }
