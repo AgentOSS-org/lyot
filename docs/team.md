@@ -185,7 +185,7 @@ lyot team preview ci.checks --proposal 1 < examples/checks.json
 lyot team approve 1
 ```
 
-Riley can also use the console or run `lyot team reject 1`. Approval checks the current published version in the same transaction as publication. Competing edits against the same base cannot both win. For an edit to a synced view, the proposal defaults to that view's linked team revision. An unlinked author defaults to the latest published base. After reviewing and reconciling a conflict, use `--base N` to specify the version you reviewed.
+Riley can also use the console or run `lyot team reject 1 --reason 'Too verbose'`. The reason is optional. Every member can read it in the console, in `team state` and in `team diff 1`. It needs a service from 0.1.5 on. Approval checks the current published version in the same transaction as publication. Competing edits against the same base cannot both win. For an edit to a synced view, the proposal defaults to that view's linked team revision. An unlinked author defaults to the latest published base. After reviewing and reconciling a conflict, use `--base N` to specify the version you reviewed.
 
 Bob can try a published view before adopting it. Sync creates a normal local revision. The CLI can use it offline.
 
@@ -196,6 +196,12 @@ lyot ci.checks < examples/checks.json
 ```
 
 Use `lyot team sync` for all approved sources or `lyot team watch` to keep following them in the foreground. Watch checks immediately, then every 300 seconds by default. Set `--seconds 30` to shorten the interval. Stop with Ctrl+C. An unreachable service leaves existing views intact. Watch retries connectivity failures and exits on authorization or invalid configuration errors. A named sync installs one source in a transaction. Bulk sync commits a page at a time. A failed page rolls back together and earlier pages stay installed. Resolve any reported conflict before repeating sync.
+
+## Share a filter with conditions
+
+A profile can hold `--where` conditions, which leave out whole records. Reviewers see them under `where` in the console, `team state` and `team diff`. `team propose` and `team preview` repeat them, and a preview says how many records match.
+
+Update `lyot-server` and every member to 0.1.5 first. An older service refuses the proposal. An older member's `team sync` stops at an approved profile with conditions and keeps the rules it had.
 
 ## Read the provenance
 
@@ -222,7 +228,7 @@ In a running project these numbers can differ. On sync, `local` is the resulting
 - If approval conflicts, inspect the proposal status, its base and the latest revision. A stale pending proposal can be rejected. Review the newer profile and reconcile changes locally before submitting a fresh proposal.
 - If preview cannot find a proposal, verify its source and pending status. Use `--version` for a published revision. An empty approval list means there is nothing to sync yet.
 - For a local filter, `--rules FILE` applies just to that invocation. One-off flags apply last. `--stateless` bypasses all saved profiles.
-- A personal change, including undo, prevents unattended replacement. Sync reports **personal**. Use `lyot profile show ci.checks` to inspect your local version. A reset creates a personal default view.
+- A personal change prevents unattended replacement. Sync reports **personal** and prints the command that replaces it with the team's rule. If you undo your own edit, so that the rule is again the one sync installed, the source follows the team again. Undoing an update from the team is a personal change. Use `lyot profile show ci.checks` to inspect your local version. A reset creates a personal default view.
 - To pin a published revision use `lyot team sync ci.checks --version 1`. Future sync reports **pinned**. To unpin or replace a personal edit explicitly, use `lyot team sync ci.checks --expected N` with the exact **local** profile version. Check the profile and project first. Previous local versions remain available through undo.
 - A reviewer can restore remote version 1 when the current **published** version is 2 with `lyot team rollback ci.checks 1 --expected 2`. This publishes version 3. Members receive it on their next sync, subject to overrides and pins.
 - A missing required field fails rendering. For diagnosis, use a saved sample with `--stateless --format compact`. A profile does not certify compatibility with every schema. Give distinct response shapes different source names. Never rerun a consuming command merely to recover data.

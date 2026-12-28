@@ -1,0 +1,13 @@
+rows=/checks
+keep=name,result
+rename=name:job
+transform=result:upper
+format=table
+max_tokens=128
+---
+{
+  "checks": [
+    {"name":"unit", "result":"passed", "run":7842, "duration":134},
+    {"name":"lint", "result":"failed", "run":7843, "duration":53}
+  ]
+}

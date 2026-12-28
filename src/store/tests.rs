@@ -562,6 +562,38 @@ fn count_only_change_preserves_per_run_deadlines() {
 }
 
 #[test]
+fn a_team_identity_is_32_hexadecimal_digits_and_never_changes() {
+    let dir = tempdir().unwrap();
+    let store = Store::open_at(&dir.path().join("state"), "demo").unwrap();
+    let id = "0123456789abcdef0123456789ABCDEF";
+    let long = format!("{id}0");
+    for wrong in ["", &id[1..], &long, &id.replace('f', "g")] {
+        let error = store.check_team("builds", wrong).unwrap_err();
+        assert_eq!(error, "Invalid team project identity.", "{wrong}");
+    }
+    let mut team = Enrollment {
+        project: "builds".into(),
+        project_id: id.into(),
+        port: 1,
+        token_file: "token".into(),
+        user: "bob".into(),
+        role: "reader".into(),
+    };
+    store.join(&team).unwrap();
+    assert!(store.check_team("builds", id).is_ok());
+    // Another project with the same name, or the same identity by another
+    // name, is not the one this workspace joined.
+    let other = "0".repeat(32);
+    for (project, id) in [("builds", other.as_str()), ("elsewhere", id)] {
+        let error = store.check_team(project, id).unwrap_err();
+        assert!(error.contains("identity mismatch"), "{error}");
+    }
+    team.project_id = other;
+    assert!(store.join(&team).is_err());
+    assert_eq!(store.enrollment().unwrap().unwrap().project_id, id);
+}
+
+#[test]
 fn guards_detect_stale_writers_and_never_reuse_ids() {
     use crate::engine::contract::Shape;
     let home = tempdir().unwrap();
@@ -615,4 +647,50 @@ fn failed_paired_profile_insert_rolls_back_schema() {
     );
     assert_eq!(db.snapshot("ci").unwrap().stamp(), seen);
     assert_eq!(db.guard_history("ci").unwrap().as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn opening_takes_the_write_lock_only_to_create_or_sweep() {
+    let dir = tempdir().unwrap();
+    let home = dir.path().join("state");
+    let store = Store::open_at(&home, "demo").unwrap();
+    store.save("checks", &Profile::default(), Some(0)).unwrap();
+    store
+        .record("checks", "{}", &fixture(), &Profile::default(), Some(1))
+        .unwrap();
+    let writer = Store::open_at(&home, "demo").unwrap();
+    let count = |table: &str| -> i64 {
+        writer
+            .db
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    writer.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let started = std::time::Instant::now();
+    let reader = Store::open_at(&home, "demo").unwrap();
+    assert_eq!(reader.profile("checks").unwrap().unwrap().version, 1);
+    assert_eq!(reader.snapshot("checks").unwrap().stamp().profile, 1);
+    assert!(reader.usage("demo", b"{}").is_ok());
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    drop(reader);
+    writer.db.execute_batch("ROLLBACK").unwrap();
+    // With a cached response past its time, or a day past the window, opening
+    // takes the write lock and removes them.
+    writer
+        .db
+        .execute_batch(
+            "UPDATE events SET expires=1;
+             INSERT INTO usage_days VALUES('old',0,1,1,1);
+             INSERT INTO pending_days VALUES('c','old',0,1,1,1,1);
+             INSERT INTO remote_days VALUES('dev','c','old',0,1,1,1);",
+        )
+        .unwrap();
+    assert_eq!(count("payload"), 1);
+    assert_eq!(count("usage_days"), 2);
+    drop(Store::open_at(&home, "demo").unwrap());
+    assert_eq!(count("payload"), 0);
+    for table in ["usage_days", "pending_days", "remote_days"] {
+        assert_eq!(count(&format!("{table} WHERE day=0")), 0);
+    }
+    assert_eq!(count("usage_days"), 1);
 }

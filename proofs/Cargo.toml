@@ -1,0 +1,23 @@
+# Proofs for a few small pure functions of Lyot. This crate stays outside the
+# main workspace, so no normal build, test or release ever compiles it.
+[package]
+name = "lyot-proofs"
+version = "0.0.0"
+edition = "2024"
+description = "Kani proofs and exhaustive small-range tests for pure functions of Lyot"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+
+[lints.clippy]
+todo = "deny"
+dbg_macro = "deny"
+
+# The percent proofs put a fixed text in place of number formatting.
+[package.metadata.kani.unstable]
+stubbing = true

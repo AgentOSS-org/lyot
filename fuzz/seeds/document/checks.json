@@ -1,0 +1,6 @@
+{
+  "checks": [
+    {"name":"unit", "result":"passed", "run":7842, "duration":134},
+    {"name":"lint", "result":"failed", "run":7843, "duration":53}
+  ]
+}

@@ -94,6 +94,40 @@ class Guarded(unittest.TestCase):
         self.assertEqual(len(self.cli("history")),1)
         self.assertEqual(self.cli('usage')["totals"]["calls"],1)
 
+    def test_errors_name_the_fields_and_the_source(self):
+        data={"orders":[{"id":1,"city":"private-value","status":"paid"}]}
+        self.cli("profile","update",SOURCE,"--rows","/orders","--keep","id,ctiy")
+        for command in (("schema","learn",SOURCE),(SOURCE,)):
+            error=self.cli(*command,data=data,exit=2)
+            self.assertIn("Missing field at row 1, column 2",error["message"])
+            self.assertIn('No field is called "ctiy". Did you mean "city"?',error["hint"])
+            self.assertIn("Fields: city, id, status",error["hint"])
+            self.assertNotIn("private-value",str(error))
+        self.cli("profile","update",SOURCE,"--keep","id,status")
+        self.cli("schema","learn",SOURCE,data=data)
+        for sample,said in (
+            ({"orders":[{"id":1,"city":"private-value","state":"paid"}]},'(2 changes): missing "orders.status"; 1 new.'),
+            ({"orders":[{"id":"private-value","city":"x","status":"x"}]},'(1 change): different type "orders.id".'),
+            ({"orders":[data["orders"][0],{"id":1,"city":"x"}]},'missing in some records "orders.status".'),
+            (["private-value"],'different type the whole input'),
+        ):
+            error=self.cli(SOURCE,data=sample,exit=2)
+            self.assertEqual(error["code"],"E_DRIFT")
+            self.assertIn(said,error["message"])
+            self.assertIn("lyot schema diff ci.release with",error["message"])
+            self.assertNotIn("SOURCE",str(error))
+            self.assertNotIn("private-value",str(error))
+        # The host hook keeps field names out of its errors.
+        hook=self.cli("present",SOURCE,data={"orders":[{"id":1,"city":"x"}]},exit=2)
+        self.assertIn("lyot schema diff ci.release with",hook["message"])
+        self.assertNotIn("status",str(hook))
+        # A wide change stays short.
+        wide={f"field_{i:02}":i for i in range(40)}
+        self.cli("schema","learn",SOURCE,"--guard","1","--expected","2",data={"orders":[dict(data["orders"][0],**wide)]})
+        error=self.cli(SOURCE,data=data,exit=2)["message"]
+        self.assertIn('"orders.field_04"; 35 more.',error)
+        self.assertNotIn("field_05",error)
+
     def test_no_learning_from_failure_or_raw_values(self):
         first={"failures":[dict(ROW,error="private-value-001")]}
         base=self.setup_guard(first)
@@ -110,6 +144,24 @@ class Guarded(unittest.TestCase):
             if f.is_file():
                 self.assertNotIn(b'private-value',f.read_bytes())
                 self.assertNotIn(b'private_key_002',f.read_bytes())
+
+    def test_saved_conditions_follow_a_repair(self):
+        def rows(key,*more):
+            return {"failures":[{"job":"a",key:"down"},{"job":"b",key:"up"},*more]}
+        self.cli("profile","update",SOURCE,"--rows","/failures","--keep","job,error","--format","table",
+                 "--where","error!=up","--where","job!=c")
+        learned=self.cli("schema","learn",SOURCE,data=rows("error"))
+        self.assertLess(learned["sample"]["output"],learned["sample"]["input"])
+        self.assertTrue(self.cli("schema","diff",SOURCE,data=rows("error"))["compatible"])
+        view=self.cli(SOURCE,data=rows("error"))["output"]["text"]
+        self.assertEqual(json.loads(view)["rows"],[["a","down"]])
+        self.assertEqual(self.cli(SOURCE,data=rows("message"),exit=2)["code"],"E_DRIFT")
+        self.assertEqual(self.cli("schema","diff",SOURCE,data=rows("message"))["rename_candidate"]["to"],"message")
+        fixed=self.cli(*REPAIR,*APPLY,data=rows("message"))
+        self.assertEqual(fixed["profile"]["where"],["message!=up","job!=c"])
+        self.assertEqual(self.cli(SOURCE,data=rows("message"))["output"]["text"],view)
+        self.cli("schema","rollback",SOURCE,"--to","1","--guard","2","--expected","2",*AGENT)
+        self.assertEqual(self.cli("profile","show",SOURCE)["profile"]["where"],["error!=up","job!=c"])
 
     def test_one_concurrent_apply_and_no_reuse_after_forget(self):
         self.setup_guard()
@@ -168,6 +220,20 @@ class Guarded(unittest.TestCase):
         self.assertGreater(report["smaller_view"]["saved_tokens"],0)
         self.assertEqual(self.cli("profile","show",SOURCE)["profile"]["format"],"compact")
         self.assertEqual(self.cli("history"),[])
+
+    def test_cost_advice_needs_chosen_columns_and_a_real_saving(self):
+        rows={"failures":[dict(ROW,job=str(i)) for i in range(20)]}
+        # Table is the smallest view of these rows, so no other view saves a
+        # token. Without chosen columns, another format could change what the
+        # reader gets, so none is advised however much it would save.
+        for n,view in enumerate([("--keep","job,error","--format","table"),("--format","compact")]):
+            source=f"ci.view{n}"
+            self.cli("profile","update",source,"--rows","/failures",*view)
+            self.cli("schema","learn",source,data=rows)
+            report=self.cli("schema","diff",source,data=rows)
+            self.assertTrue(report["compatible"],view)
+            self.assertIn("smaller_view",report,view)
+            self.assertIsNone(report["smaller_view"],view)
 
     def test_team_never_uploads_the_guard_or_learns_from_sync(self):
         old=dict(TRUSTED,private_metadata="private-sample-987")

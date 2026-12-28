@@ -7,7 +7,7 @@ use crate::{
         self, Profile,
         contract::{Drift, Shape},
     },
-    read_input,
+    explain, read_input,
     store::{self, Stamp, Store},
 };
 use clap::Subcommand;
@@ -105,7 +105,7 @@ fn check(stamp: Stamp, guard: Option<i64>, version: Option<i64>) -> Result<(), S
 }
 
 fn measure(input: &str, p: &Profile) -> Result<Value, String> {
-    let out = engine::preview_guarded(input, p)?;
+    let out = engine::preview_guarded(input, p).map_err(|e| explain(input, p, e))?;
     Ok(
         json!({"input":out.input_tokens,"output":out.output_tokens,"tokenizer":p.tokenizer,"format":out.format}),
     )

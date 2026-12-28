@@ -12,7 +12,8 @@ pub fn present(opts: &Cli, db: &Store, source: &str, introduce: bool) -> Result<
         &profile,
         snapshot.guard.as_ref().map(|g| &g.shape),
         introduce,
-    )?;
+    )
+    .map_err(|e| engine::drifted(e, source))?;
     // An unattended host must opt into payload retention independently.
     let entry = db.record_checked(
         source,

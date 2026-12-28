@@ -151,7 +151,9 @@ class Recovery(unittest.TestCase):
                 with closing(sqlite3.connect(self.remote)) as server:
                     server.execute("BEGIN IMMEDIATE")
                     with ThreadPoolExecutor(2) as pool:
-                        busy = pool.submit(self.run_as, "riley", "team", "usage", success=False)
+                        # Reading team usage needs no lock. A decision does, and is refused for now.
+                        self.assertEqual(self.run_as("riley", "team", "usage")["totals"]["calls"], 0)
+                        busy = pool.submit(self.run_as, "riley", "team", "approve", "1", success=False)
                         self.assertIn("busy", self.report("--reconcile-all", success=False)["error"]["message"])
                         self.assertIn("429", busy.result()["error"]["message"])
             self.assertEqual(self.total(), 0)

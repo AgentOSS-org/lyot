@@ -234,7 +234,7 @@ def exercise(package, home, env, version):
     require(doctor["ok"] and doctor["role"] == "client", "Wrong client executable")
     require(cli("--stateless", data=b'{"broken":', expected=2) == b"", "Partial invalid output")
     require(not list(home.iterdir()), "Stateless startup wrote to HOME")
-    run = json.loads(cli("--json", "inbox", data=inbox))["entry"]
+    run = json.loads(cli("--json", "--source", "inbox", data=inbox))["entry"]
     require(not run["cached"], "Unexpected raw retention")
     directory = home / ".local/share/lyot"
     db = directory / "default.sqlite3"

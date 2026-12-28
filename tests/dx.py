@@ -154,11 +154,57 @@ class FirstRun(unittest.TestCase):
         self.assertEqual((out.stdout, out.stderr), (b'[{"id":2}]\n', b"Note: 1 of 2 records match.\n"))
         err = self.cli("ci", "--where", "reslt=bad", data=data, status=2)
         self.assertIn('Did you mean "result"?', err)
-        self.assertIn("cannot hold --where", self.cli("profile", "update", "ci", "--where", "id=1", status=2))
         self.assertIn("default view, every field. Nothing is left out", self.cli("undo", "ci"))
         self.assertEqual(self.cli("profile", "versions", "ci"),
                          "2  default view, every field\n1  --rows /runs --keep id (ana: Scan)\n")
         self.assertEqual(json.loads(self.cli("--json", "reset", "ci"))["version"], 3)
+
+    def test_saved_conditions(self):
+        rows = [dict(id=1, result="ok", os="mac"), dict(id=2, result="bad", os="mac"), dict(id=3, result="bad", os="win")]
+        data = json.dumps(dict(runs=rows)).encode()
+
+        def ids(*args):
+            return [row["id"] for row in json.loads(self.cli(*args, "--format", "compact", data=data))]
+
+        saved = self.cli("profile", "update", "ci", "--rows", "/runs", "--keep", "id", "--where", "result!=ok")
+        self.assertEqual(saved, "Saved ci as version 1: --rows /runs --keep id --where 'result!=ok'\n")
+        for command in ("show", "export", "versions"):
+            self.assertIn("result!=ok", self.cli("profile", command, "ci"))
+        self.assertEqual(ids("ci"), [2, 3])
+        # Conditions on the command line narrow the saved ones and are not kept.
+        self.assertEqual(ids("ci", "--where", "os=win"), [3])
+        self.assertEqual(ids("ci", "--where", "result=ok"), [])
+        self.assertEqual(ids("ci"), [2, 3])
+        many = [part for n in range(16) for part in ("--where", f"id!={n + 10}")]
+        self.assertIn("up to 16", self.cli("ci", *many, data=data, status=2))
+        self.assertEqual(ids("ci", *many[2:]), [2, 3])
+        # Other edits leave them alone. A new list replaces them.
+        self.cli("add", "ci", "os")
+        self.assertEqual(ids("ci"), [2, 3])
+        self.cli("profile", "update", "ci", "--where", "os=mac", "--where", "id!=1")
+        self.assertEqual(ids("ci"), [2])
+        change = json.loads(self.cli("--json", "profile", "changes", "ci"))["changes"]
+        self.assertEqual(change, {"where": {"before": ["result!=ok"], "after": ["os=mac", "id!=1"]}})
+        (self.root / "rule.json").write_text(self.cli("profile", "export", "ci"))
+        err = self.cli("profile", "update", "ci", "--where", "id=1", "--clear-where", status=2)
+        self.assertIn("Cannot combine", err)
+        cleared = self.cli("profile", "update", "ci", "--clear-where")
+        self.assertNotIn("--where", cleared)
+        self.assertNotIn("where", self.cli("profile", "export", "ci"))
+        change = json.loads(self.cli("--json", "profile", "changes", "ci"))["changes"]
+        self.assertEqual(change, {"where": {"before": ["os=mac", "id!=1"], "after": []}})
+        self.assertEqual(ids("ci"), [1, 2, 3])
+        self.cli("undo", "ci")
+        self.assertEqual(ids("ci"), [2])
+        # A rules file carries them, and one-off conditions still add to it.
+        self.assertEqual(ids("--rules", "rule.json"), [2])
+        self.assertEqual(ids("--rules", "rule.json", "--where", "id=3"), [])
+        self.cli("profile", "import", "copy", "rule.json")
+        self.assertEqual(ids("copy"), [2])
+        # A renamed field stops the filter. It never looks like zero matches.
+        moved = data.replace(b'"os"', b'"system"')
+        self.assertIn('No field is called "os"', self.cli("ci", data=moved, status=2))
+        self.assertIn("not valid for this command", self.cli("profile", "show", "ci", "--where", "id=1", status=2))
 
     def test_unknown_filter_names_print_nothing(self):
         data = b'{"runs":[{"name":"private-1"}]}'
@@ -177,6 +223,30 @@ class FirstRun(unittest.TestCase):
         err = self.cli("--kep", "id", data=data, status=2)
         self.assertIn("Did you mean --keep?", err)
         self.assertNotIn("--kep ", err)
+
+    def test_suggestions_name_a_field_and_not_one_record(self):
+        data = b'{"orders":[{"id":1,"courier_note":"private-1"},{"id":2,"courier_note":"private-2"}]}'
+        for source, saved in (("plain", False), ("shop", True)):
+            if saved:
+                self.cli("profile", "update", source, "--rows", "/orders", "--keep", "id")
+            run = json.loads(self.cli("--json", "--source", source, "--cache-hours", "1", data=data))
+            # One lookup in each of two records is a repeated need for the field.
+            for index in (0, 1):
+                self.cli("show", run["entry"]["id"], "--field", f"/orders/{index}/courier_note")
+            text = self.cli("suggest", "--source", source)
+            self.assertEqual(text, f"{source} · 2 reads · consider keeping courier_note in future results\n")
+        self.cli("add", "shop", "courier_note")
+        self.assertIn("private-2", self.cli("shop", data=data))
+
+    def test_unknown_options_suggest_only_what_the_command_takes(self):
+        for cmd in ("team approve 4 --reason x", "team state --retian x", "profile show ci --formt table",
+                    "--workspace team team approve 4 --reason=x", "team approve --reason state"):
+            err = self.cli(*cmd.split(), status=2)
+            self.assertIn("Unexpected option.\nUsage: lyot ", err, cmd)
+            self.assertNotIn("Did you mean", err)
+        for cmd, near in (("team state --qurey x", "--query"), ("profile update ci --kep id", "--keep"),
+                          ("run --timout 5 -- cat", "--timeout"), ("--kep id team state", "--keep")):
+            self.assertIn(f"Did you mean {near}?", self.cli(*cmd.split(), status=2), cmd)
 
     def test_large_input(self):
         row = {"id": 1, "note": "word " * 40, "tags": [1, 2, 3]}

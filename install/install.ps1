@@ -8,6 +8,8 @@
 # -PrintLatest      print the newest signed version without installing it
 # -NoRunDemo        omit demo hint
 # -Uninstall        remove only unchanged managed programs
+# -Purge            with -Uninstall: also remove saved filters, history and
+#                   the agent guides that you did not edit
 #
 # Keep this file ASCII and under 32000 characters: `lyot update` passes it on in a variable.
 param(
@@ -15,7 +17,8 @@ param(
   [string]$Version = "latest",
   [switch]$PrintLatest,
   [switch]$NoRunDemo,
-  [switch]$Uninstall
+  [switch]$Uninstall,
+  [switch]$Purge
 )
 
 # A scope of its own, so that `irm ... | iex` leaves nothing behind in the window.
@@ -98,6 +101,23 @@ function Get-Verified([string]$Name) {
 
 function Assert-Tag([string]$Tag) {
   if ($Tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\z') { Stop-Install "invalid release tag" }
+}
+
+# Whether release $One comes before release $Two. A trial such as v1.2.0-rc.1 comes before v1.2.0.
+function Test-Older([string]$One, [string]$Two) {
+  $form = '^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?\z'
+  $a = [regex]::Match($One, $form)
+  $b = [regex]::Match($Two, $form)
+  if (-not ($a.Success -and $b.Success)) { return $false }
+  foreach ($part in 1, 2, 3) {
+    # Compared as text, so that a number of any length is read right.
+    $x = $a.Groups[$part].Value.TrimStart("0")
+    $y = $b.Groups[$part].Value.TrimStart("0")
+    if ($x.Length -ne $y.Length) { return $x.Length -lt $y.Length }
+    $order = [string]::CompareOrdinal($x, $y)
+    if ($order -ne 0) { return $order -lt 0 }
+  }
+  return $a.Groups[4].Success -and -not $b.Groups[4].Success
 }
 
 function Get-Index {
@@ -278,6 +298,12 @@ function Update-Lyot([string]$Tag, [string]$ArchivePath) {
     if (Test-Path -LiteralPath $receiptPath) {
       try { $owned = [System.IO.File]::ReadAllText($receiptPath) | ConvertFrom-Json } catch { $owned = $null }
     }
+    # An old release list can be served again long after it was signed. Only a version that
+    # was asked for by name may replace a newer one.
+    if ($Tag -and $Version -eq "latest" -and $owned -and (Test-Older $Tag "$($owned.version)")) {
+      Stop-Install ("the release list names Lyot $Tag as the newest, but Lyot $($owned.version) is installed in $dir. " +
+        "Nothing changed. Try again later, or add -Version $($Tag.Substring(1)) to go back to that one.")
+    }
     $present = @{}
     foreach ($name in $Bins) {
       $dest = Join-Path $dir $name
@@ -288,6 +314,8 @@ function Update-Lyot([string]$Tag, [string]$ArchivePath) {
       }
     }
     $pathAdded = [bool]($owned -and $owned.path_added)
+    # Only a program that is ours, as checked above.
+    if ($Purge -and $present[$Bins[0]]) { Remove-Guides (Join-Path $dir $Bins[0]) }
     $state.Running = Get-Running
     # Left by a run that was stopped, or by one that replaced a program while it ran.
     foreach ($old in @(Get-ChildItem -Force -Directory -LiteralPath $dir -Filter ".lyot-stage-*")) {
@@ -300,6 +328,19 @@ function Update-Lyot([string]$Tag, [string]$ArchivePath) {
     try {
       if ($Tag) {
         Expand-Bins $ArchivePath $stage
+        # Its signature was checked. Whether it runs here is known only now, and the
+        # programs that work are still in place. Windows may also refuse to start it at all.
+        $options = @{
+          FilePath = Join-Path $stage $Bins[0]
+          ArgumentList = "--version"
+          RedirectStandardOutput = Join-Path $work "starts.out"
+          RedirectStandardError = Join-Path $work "starts.err"
+        }
+        $started = $null
+        try { $started = Start-Process @options -NoNewWindow -Wait -PassThru } catch { }
+        if (-not $started -or $started.ExitCode -ne 0) {
+          Stop-Install "Lyot $Tag does not start on this computer. Nothing changed."
+        }
         $hashes = @{}
         foreach ($name in $Bins) { $hashes[$name] = Get-Digest (Join-Path $stage $name) }
         # A new copy goes on the PATH. An update respects what the person did with it since.
@@ -343,6 +384,74 @@ function Update-Lyot([string]$Tag, [string]$ArchivePath) {
   }
 }
 
+# It keeps every guide if one was edited.
+function Remove-Guides([string]$Program) {
+  # Windows PowerShell would take a line on stderr for an error of this script.
+  $ErrorActionPreference = "Continue"
+  try { & $Program skill uninstall *> $null } catch { }
+  $global:LASTEXITCODE = 0
+}
+
+# The folders with saved filters and history. Stops at one that is not safe to empty,
+# before anything has changed.
+function Find-Data {
+  $ends = [char[]]"\/"
+  $mark = [string][System.IO.Path]::DirectorySeparatorChar
+  foreach ($path in (Join-Path $lyotHome "data"), $env:LYOT_HOME) {
+    if (-not $path) { continue }
+    if ($path -match '(^|[\\/])\.\.?([\\/]|$)' -or $path -match '^[A-Za-z]:([^\\/]|$)' -or
+        -not [System.IO.Path]::IsPathRooted($path)) {
+      Stop-Install "the data folder $path must be a full path without . or .. in it. Nothing changed."
+    }
+    $full = [System.IO.Path]::GetFullPath($path).TrimEnd($ends)
+    # A drive, the home folder, or a folder that holds it, such as C:\Users.
+    if ($full -eq [System.IO.Path]::GetPathRoot($path).TrimEnd($ends) -or
+        ($env:USERPROFILE.TrimEnd($ends) + $mark).StartsWith($full + $mark, [System.StringComparison]::OrdinalIgnoreCase)) {
+      Stop-Install "refusing to purge $path. Nothing changed."
+    }
+    # Lyot itself never uses a path through a link.
+    for ($at = $full; $at; $at = [System.IO.Path]::GetDirectoryName($at)) {
+      $item = Get-Item -Force -LiteralPath $at -ErrorAction SilentlyContinue
+      if ($item -and (Test-Link $item)) {
+        Stop-Install "$at in the path to the data folder is a link, so -Purge leaves it alone. Nothing changed."
+      }
+    }
+    if ([System.IO.File]::Exists($full)) { Stop-Install "the data folder $full is a file. Nothing changed." }
+    if ([System.IO.Directory]::Exists($full)) { $full }
+  }
+}
+
+# Removes the files with these names, and the folder if it is empty then. Never goes through a link.
+function Remove-Files([string]$Folder, [string]$Names) {
+  $item = Get-Item -Force -LiteralPath $Folder -ErrorAction SilentlyContinue
+  if (-not $item -or -not $item.PSIsContainer -or (Test-Link $item)) { return }
+  foreach ($file in @(Get-ChildItem -Force -File -LiteralPath $Folder -ErrorAction SilentlyContinue)) {
+    if ($file.Name -notmatch $Names -or (Test-Link $file)) { continue }
+    try { [System.IO.File]::Delete($file.FullName) } catch { }
+  }
+  try { [System.IO.Directory]::Delete($Folder) } catch { }
+}
+
+function Remove-Data($Folders) {
+  # The person may keep other files there.
+  $ours = '^(.+\.sqlite3(-wal|-shm|-journal)?|setup\.lock)\z'
+  foreach ($folder in $Folders) {
+    Remove-Files (Join-Path $folder "teams") $ours
+    Remove-Files $folder $ours
+    if ([System.IO.Directory]::Exists($folder)) {
+      Write-Host "Files that Lyot did not make, or that a running Lyot still uses, are still in $folder"
+    } else {
+      Write-Host "Removed saved filters and history: $folder"
+    }
+  }
+  if (-not $Folders) { Write-Host "There were no saved filters or history to remove." }
+  $item = Get-Item -Force -LiteralPath $lyotHome -ErrorAction SilentlyContinue
+  if (-not $item -or (Test-Link $item)) { return }
+  # The Claude Code hook remembers there where it gave its hint.
+  Remove-Files (Join-Path $lyotHome "claude-code") '^[0-9a-f]{32}\z'
+  try { [System.IO.Directory]::Delete($lyotHome) } catch { }
+}
+
 function Write-NextSteps {
   if (-not (Test-OnPath $env:Path)) {
     $env:Path = $env:Path.TrimEnd(";") + ";$dir"
@@ -379,6 +488,7 @@ function Write-LeftBehind {
 
 try {
   if ($env:OS -ne "Windows_NT") { Stop-Install "on Linux and macOS, run: curl -fsSL $HostUrl/install.sh | sh" }
+  if ($Purge -and -not $Uninstall) { Stop-Install "-Purge works only together with -Uninstall" }
   if (-not [Environment]::Is64BitOperatingSystem) { Stop-Install "requires 64-bit Windows" }
   $lyotHome = Join-Path $env:LOCALAPPDATA "lyot"
   $dir = Join-Path $lyotHome "bin"
@@ -387,6 +497,7 @@ try {
   $state = @{ Stage = $null; Running = @() }
 
   if ($Uninstall) {
+    $folders = @(if ($Purge) { Find-Data })
     Update-Lyot "" ""
     if (-not $BinDir) {
       # Only when empty. The data folder beside it stays.
@@ -394,7 +505,12 @@ try {
         try { [System.IO.Directory]::Delete($folder) } catch { break }
       }
     }
-    Write-Host "Lyot uninstalled. Saved filters and history stay in $lyotHome\data, or in LYOT_HOME if you set it."
+    if ($Purge) {
+      Write-Host "Lyot uninstalled."
+      Remove-Data $folders
+    } else {
+      Write-Host "Lyot uninstalled. Saved filters and history stay in $lyotHome\data, or in LYOT_HOME if you set it."
+    }
     Write-LeftBehind
     return
   }
