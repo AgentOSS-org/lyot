@@ -103,7 +103,7 @@ try {
   await untouched(event(bash('{"failures":[]}')))
 
   // A routed result that Lyot cannot check is withheld, with nothing from it in the message.
-  const unsafe = large.replace('{', '{"warnings":["private-value"],')
+  const unsafe = JSON.stringify({ warnings: ['private-value'], ...JSON.parse(large) })
   for (const data of [unsafe, '{"private-value":', '{"a":1,"a":2}']) {
     const { stdout } = await replaced(event(bash(data)))
     assert.match(stdout, /^Lyot E_INVALID.+only reads.+lyot --stateless --format compact/)
