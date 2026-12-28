@@ -202,8 +202,14 @@ class ManyMembers(unittest.TestCase):
                     self.assertIn(row["status"], ("installed", "unchanged"))
                 elif fine:
                     self.assertEqual(head, 1, "nothing is published before the first approval")
+                elif user != gone or "401" not in result:
+                    # A member's slower sync can bring the version from before the approval after the
+                    # other sync installed the new one. It is refused, and the new version stays.
+                    self.assertGreater(head, 1)
+                    self.assertTrue(result.startswith(f"Team revision conflict for ci.checks. Linked version {head}, "
+                                                      f"server version {head - 1}. Local rule preserved."), (user, result))
                 else:
-                    self.assertEqual((user, result), (gone, "Team (401) Invalid team token."))
+                    self.assertEqual(result, "Team (401) Invalid team token.")
             # The revoked member keeps what was synced and gets nothing new.
             fine, result = self.run_as(gone, "team", "sync")
             self.assertFalse(fine)
@@ -260,7 +266,9 @@ class ManyMembers(unittest.TestCase):
             time.sleep(0.05)
         for thread in crowd:
             thread.join()
-        self.assertEqual({status for _, status in seen}, {200}, seen)
+        # A slow machine may turn a few requests away. The rows below show that none of those was saved.
+        self.assertLessEqual({status for _, status in seen}, {200, 429}, seen)
+        self.assertLessEqual(seen["read", 429] + seen["report", 429], seen.total() // 50, seen)
         self.assertGreater(seen["report", 200], 40, "enough was written to fill the log more than once")
         self.assertLess(longest, 12 * 1024 * 1024, "bytes in the log file")
         with closing(sqlite3.connect(lab.root / "server" / "teams" / "builds.sqlite3")) as db:

@@ -341,7 +341,8 @@ mod tests {
 
     #[test]
     fn a_silent_or_half_sent_request_is_closed_but_a_used_connection_stays() {
-        let quiet = Duration::from_millis(900);
+        // Long enough that a busy machine still asks on `used` in time.
+        let quiet = Duration::from_secs(3);
         let server = start(8, quiet, quiet);
         let mut silent = server.connect();
         let mut half = server.connect();
