@@ -217,10 +217,15 @@ fn an_edited_skill_stays_unless_forced() {
 fn an_older_release_updates_without_force() {
     let lab = Lab::new();
     // The guide that 0.1.2 to 0.1.4 shipped.
-    let old = GUIDE.replace(
-        "those that have one. An empty list counts as having one.",
-        "those that have one, even an empty list.",
-    );
+    let old = GUIDE
+        .replace(
+            "those that have one. An empty list counts as having one.",
+            "those that have one, even an empty list.",
+        )
+        .replace(
+            " `lyot profile update NAME --where ...` saves conditions in a filter.",
+            "",
+        );
     put(&lab.home.join(CLAUDE), &old);
     put(&lab.home.join(AGENTS), &GUIDE.replace('\n', "\r\n"));
     assert_eq!(lab.states(&["status"]), ["outdated", "installed"]);
