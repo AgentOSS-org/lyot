@@ -189,7 +189,12 @@ fn tables_are_current() {
     let mut stale = Vec::new();
     let mut check = |name: &str, wanted: Vec<u8>| {
         let path = folder.join(name);
-        if std::fs::read(&path).ok().as_deref() == Some(wanted.as_slice()) {
+        let mut found = std::fs::read(&path).unwrap_or_default();
+        if name.ends_with(".rs") {
+            // Git may check source out with other line endings on Windows.
+            found.retain(|byte| *byte != b'\r');
+        }
+        if found == wanted {
             return;
         }
         if write {
