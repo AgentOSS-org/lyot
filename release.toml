@@ -42,4 +42,9 @@ nix = false
 pypi = true
 winget = false
 deb_rpm = false
-mcp_registry = false
+mcp_registry = true
+[channels.mcp_config]
+server_name = "dev.lyot/lyot"
+transport = "streamable-http"
+remote_url = "https://mcp.lyot.dev/mcp"
+description = "Filter large JSON responses, measure token costs, and share reviewed agent rules."
