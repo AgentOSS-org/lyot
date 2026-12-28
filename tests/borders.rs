@@ -729,10 +729,14 @@ time.sleep(0.3)
 os.write(terminal, b"typed\n")
 while time.time() - start < 15:
     if select.select([terminal], [], [], 0.05)[0]:
+        # Once the program has ended, Linux reports an error and macOS an empty read.
         try:
-            said += os.read(terminal, 4096)
+            part = os.read(terminal, 4096)
         except OSError:
             break
+        if not part:
+            break
+        said += part
     elif os.waitpid(pid, os.WNOHANG)[0]:
         pid = 0
         break

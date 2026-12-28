@@ -302,7 +302,14 @@ mod tests {
 
     /// Whether the server has closed this connection, waiting up to `within`.
     fn closed(stream: &mut Client, within: Duration) -> bool {
-        stream.set_read_timeout(Some(within)).unwrap();
+        match stream.set_read_timeout(Some(within)) {
+            Ok(()) => {}
+            // macOS refuses the option once the other end has closed.
+            Err(e) if cfg!(target_os = "macos") && e.kind() == io::ErrorKind::InvalidInput => {
+                return true;
+            }
+            Err(e) => panic!("{e}"),
+        }
         match stream.read(&mut [0]) {
             Ok(n) => n == 0,
             Err(e) => !matches!(
