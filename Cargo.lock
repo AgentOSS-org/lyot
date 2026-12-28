@@ -609,10 +609,12 @@ version = "0.1.4"
 dependencies = [
  "axum",
  "clap",
+ "fancy-regex",
  "flate2",
  "jiter",
  "lyot-windows",
  "rand",
+ "regex-syntax",
  "rusqlite",
  "rustix",
  "serde",

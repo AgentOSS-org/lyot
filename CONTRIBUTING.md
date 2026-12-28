@@ -47,6 +47,6 @@ python3 scripts/package.py ../artifacts
 python3 tests/package.py ../artifacts
 ```
 
-The bundle build uses size optimization, thin LTO and source path remapping. It places both programs in target/bundle/release. Run the same integration and browser checks on that pair before distribution. The package check runs both executables from trusted local archives. The adjacent checksums detect corruption. Verify the identity of the publisher separately.
+The bundle build uses the release profile in Cargo.toml, optimizes SQLite for size and remaps source paths. It places both programs in target/bundle/release. Run the same integration and browser checks on that pair before distribution. The package check runs both executables from trusted local archives. The adjacent checksums detect corruption. Verify the identity of the publisher separately.
 
 Refresh dependency notices after a lockfile change using `python3 scripts/notices.py` and inspect differences, vendored code and assets. Never include a private trace, binary cache or real workspace database in a contribution.
