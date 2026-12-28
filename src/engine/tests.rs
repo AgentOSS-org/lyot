@@ -844,13 +844,19 @@ fn a_rename_repair_is_refused_unless_every_guard_passes() {
         .expect("a safe rename");
     assert_eq!(fixed.keep, ["id", "title"]);
 
+    for fmt in ["auto", "chat"] {
+        let saved = format!(r#"{{"keep":["id","name"],"format":"{fmt}"}}"#);
+        let result = old.rename(&new, &profile(&saved), "name", "title");
+        assert_eq!(
+            result.err().as_deref(),
+            Some("Repair needs a fixed format. Set one with --format table, compact or lines."),
+            "format {fmt}"
+        );
+    }
+
     // Each profile breaks one rule and is fine otherwise.
     for (why, saved) in [
         ("no kept fields", r#"{"format":"table"}"#),
-        (
-            "a format without columns",
-            r#"{"keep":["id","name"],"format":"chat"}"#,
-        ),
         (
             "the old field is not kept",
             r#"{"keep":["id"],"format":"table"}"#,

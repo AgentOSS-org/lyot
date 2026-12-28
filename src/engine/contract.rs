@@ -302,8 +302,13 @@ impl Shape {
         to: &str,
     ) -> Result<(Self, Profile), String> {
         let reject = "Unsafe repair. Require one missing selected scalar and one new field of the same type in every row. Inspect schema diff and the saved profile.";
+        if !matches!(p.format.as_str(), "table" | "compact" | "lines") {
+            return Err(
+                "Repair needs a fixed format. Set one with --format table, compact or lines."
+                    .into(),
+            );
+        }
         if p.keep.is_empty()
-            || !matches!(p.format.as_str(), "table" | "compact" | "lines")
             || !p.keep.iter().any(|f| f == from)
             || p.keep.iter().any(|f| f == to)
             || p.remove.iter().any(|f| f == to)
