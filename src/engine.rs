@@ -105,21 +105,43 @@ pub fn guarded(
     baseline: Option<&contract::Shape>,
 ) -> Result<Output, String> {
     let request = Request::parse(input, profile)?;
-    verify_shape(&request, baseline)?;
+    verify_shape(&request, baseline, true)?;
     request.render_for(profile, baseline.is_some())
 }
 
-fn verify_shape(request: &Request<'_>, baseline: Option<&contract::Shape>) -> Result<(), String> {
+const DRIFT: &str = "Schema drift detected";
+
+/// The caller knows the source, so it adds the command that shows the rest.
+fn verify_shape(
+    request: &Request<'_>,
+    baseline: Option<&contract::Shape>,
+    named: bool,
+) -> Result<(), String> {
     if let Some(known) = baseline {
         let shape = contract::Shape::of(&request.doc)?;
-        let n = known.diff(&shape).count;
-        if n != 0 {
+        let drift = known.diff(&shape);
+        if drift.count != 0 {
+            let names = if named { drift.names() } else { String::new() };
+            let changes = if drift.count == 1 {
+                "change"
+            } else {
+                "changes"
+            };
             return Err(format!(
-                "Schema drift detected ({n} changes). Output withheld. Use lyot schema diff SOURCE with an independently saved input."
+                "{DRIFT} ({} {changes}){names}. Output withheld.",
+                drift.count
             ));
         }
     }
     Ok(())
+}
+
+/// Finish a drift error with the source it came from. Leaves others alone.
+pub fn drifted(error: String, source: &str) -> String {
+    if !error.starts_with(DRIFT) {
+        return error;
+    }
+    format!("{error} Use lyot schema diff {source} with an independently saved input.")
 }
 
 /// Host display only. The host must already permit the entire original.
@@ -132,7 +154,7 @@ pub fn present(
 ) -> Result<(Output, bool), String> {
     const NOTICE: &str = "\n[Lyot may hide fields. Use `lyot more` to inspect or tune.]";
     let request = Request::parse(input, profile)?;
-    verify_shape(&request, baseline)?;
+    verify_shape(&request, baseline, false)?;
     let mut view = request.render_for(profile, true)?;
     let needs_hint = introduce
         && (!view.omitted.is_empty()

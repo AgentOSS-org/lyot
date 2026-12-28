@@ -94,6 +94,40 @@ class Guarded(unittest.TestCase):
         self.assertEqual(len(self.cli("history")),1)
         self.assertEqual(self.cli('usage')["totals"]["calls"],1)
 
+    def test_errors_name_the_fields_and_the_source(self):
+        data={"orders":[{"id":1,"city":"private-value","status":"paid"}]}
+        self.cli("profile","update",SOURCE,"--rows","/orders","--keep","id,ctiy")
+        for command in (("schema","learn",SOURCE),(SOURCE,)):
+            error=self.cli(*command,data=data,exit=2)
+            self.assertIn("Missing field at row 1, column 2",error["message"])
+            self.assertIn('No field is called "ctiy". Did you mean "city"?',error["hint"])
+            self.assertIn("Fields: city, id, status",error["hint"])
+            self.assertNotIn("private-value",str(error))
+        self.cli("profile","update",SOURCE,"--keep","id,status")
+        self.cli("schema","learn",SOURCE,data=data)
+        for sample,said in (
+            ({"orders":[{"id":1,"city":"private-value","state":"paid"}]},'(2 changes): missing "orders.status"; 1 new.'),
+            ({"orders":[{"id":"private-value","city":"x","status":"x"}]},'(1 change): different type "orders.id".'),
+            ({"orders":[data["orders"][0],{"id":1,"city":"x"}]},'missing in some records "orders.status".'),
+            (["private-value"],'different type the whole input'),
+        ):
+            error=self.cli(SOURCE,data=sample,exit=2)
+            self.assertEqual(error["code"],"E_DRIFT")
+            self.assertIn(said,error["message"])
+            self.assertIn("lyot schema diff ci.release with",error["message"])
+            self.assertNotIn("SOURCE",str(error))
+            self.assertNotIn("private-value",str(error))
+        # The host hook keeps field names out of its errors.
+        hook=self.cli("present",SOURCE,data={"orders":[{"id":1,"city":"x"}]},exit=2)
+        self.assertIn("lyot schema diff ci.release with",hook["message"])
+        self.assertNotIn("status",str(hook))
+        # A wide change stays short.
+        wide={f"field_{i:02}":i for i in range(40)}
+        self.cli("schema","learn",SOURCE,"--guard","1","--expected","2",data={"orders":[dict(data["orders"][0],**wide)]})
+        error=self.cli(SOURCE,data=data,exit=2)["message"]
+        self.assertIn('"orders.field_04"; 35 more.',error)
+        self.assertNotIn("field_05",error)
+
     def test_no_learning_from_failure_or_raw_values(self):
         first={"failures":[dict(ROW,error="private-value-001")]}
         base=self.setup_guard(first)

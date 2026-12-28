@@ -531,7 +531,8 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
                         "Profile conflict. Inspect the latest version before submitting.".into(),
                     );
                 }
-                let o = engine::guarded(&input, &p, current.guard.as_ref().map(|g| &g.shape))?;
+                let o = engine::guarded(&input, &p, current.guard.as_ref().map(|g| &g.shape))
+                    .map_err(|e| engine::drifted(crate::explain(&input, &p, e), source))?;
                 body["input_tokens"] = json!(o.input_tokens);
                 body["output_tokens"] = json!(o.output_tokens);
                 if let Some(prev) = published
@@ -573,7 +574,9 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
             let profile: Profile = serde_json::from_value(item["profile"].clone())
                 .map_err(|_| "Invalid proposed profile.")?;
             engine::validate(&profile)?;
-            let output = engine::render(&crate::read_input()?, &profile)?;
+            let input = crate::read_input()?;
+            let output = engine::render(&input, &profile)
+                .map_err(|e| crate::explain(&input, &profile, e))?;
             if !machine {
                 return Ok(output.text);
             }
@@ -584,7 +587,9 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
         } => {
             let rev =
                 revision(&session, source, *version)?.ok_or("Published revision not found.")?;
-            let output = engine::render(&crate::read_input()?, &rev.profile)?;
+            let input = crate::read_input()?;
+            let output = engine::render(&input, &rev.profile)
+                .map_err(|e| crate::explain(&input, &rev.profile, e))?;
             if !machine {
                 return Ok(output.text);
             }

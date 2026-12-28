@@ -267,7 +267,7 @@ fn filter(
     };
     let out = engine::guarded(&input, profile, resolution.guard.as_ref().map(|g| &g.shape))
         .map_err(|e| {
-            let mut text = explain(&input, profile, e);
+            let mut text = engine::drifted(explain(&input, profile, e), source);
             if text.contains('\n') && resolution.version.is_some() {
                 let _ = write!(
                     text,
@@ -701,7 +701,8 @@ fn execute(opts: &Cli) -> Result<String, String> {
             }
             let snap=db.snapshot(&s.entry.source)?;
             let p=profiles::apply(opts,snap.profile.map(|n|n.profile).unwrap_or_default())?;
-            let out=engine::guarded(&s.input,&p,snap.guard.as_ref().map(|g|&g.shape))?;
+            let out=engine::guarded(&s.input,&p,snap.guard.as_ref().map(|g|&g.shape))
+                .map_err(|e|engine::drifted(explain(&s.input,&p,e),&s.entry.source))?;
             view(opts, &s.entry.source,out, None)
         }
         Action::Diff { id, other } => {
@@ -841,7 +842,7 @@ fn main() -> ExitCode {
         Err(e) => {
             let hint = match &opts.command {
                 _ if e.starts_with("Schema drift detected") => Some(
-                    "Do not rerun a consuming command. Inspect a saved response with lyot schema diff SOURCE. Verify field meaning before repair.",
+                    "Do not rerun a consuming command. Inspect a saved response. Verify field meaning before repair.",
                 ),
                 Some(Action::Team { action }) => team::recovery(action, &e),
                 Some(Action::Try) if e.starts_with("Invalid JSON") => Some(
