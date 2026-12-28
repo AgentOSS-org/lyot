@@ -6,18 +6,20 @@
 # PART is select, schema, profiles, team or tokens: the code where a quiet
 # mistake hurts most. PART proofs is the functions that proofs/ covers.
 #
-# Each mutant is judged by `cargo test`, then by the Python suites one after
-# the other, starting with the suites for that part, and last by the
-# small-range tests in proofs/. A mutant counts as missed only if all of them
-# pass. The run works on a copy, so this checkout does not change. Results go
-# to target/mutation/PART, or under LYOT_MUTANTS_OUT. Settings are in
-# .cargo/mutants.toml.
+# Each mutant is judged by `cargo test`, then by the Python suites that
+# cover that part, one after the other, and last by the small-range tests in
+# proofs/. A mutant counts as missed only if all of them pass. With
+# LYOT_MUTANTS_SUITES=all every Python suite runs, which is about three times
+# slower for each missed mutant. The run works on a copy, so this checkout
+# does not change. Results go to target/mutation/PART, or under
+# LYOT_MUTANTS_OUT. Settings are in .cargo/mutants.toml.
 #
 # Needs python3 and cargo-mutants 27.1.0 (cargo install --locked
 # cargo-mutants@27.1.0). A caught mutant takes a few seconds and a missed one
-# about two minutes, because it runs every suite. With the default two jobs a
-# part takes 15 to 60 minutes. Set LYOT_MUTANTS_JOBS for more jobs. Add
-# --iterate to test only the mutants that the last run of this part missed.
+# a minute or more. With the default two jobs a part takes 15 to 60 minutes
+# on an idle computer. Set LYOT_MUTANTS_JOBS for more jobs. After adding
+# tests, add --iterate to try only the mutants that the last run of this part
+# missed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -51,9 +53,11 @@ case "${1-}" in
         exit 2 ;;
 esac
 suites="${first[*]}"
-for name in "${all[@]}"; do
-    [[ " $suites " = *" $name "* ]] || suites+=" $name"
-done
+if [[ "${LYOT_MUTANTS_SUITES:-part}" = all ]]; then
+    for name in "${all[@]}"; do
+        [[ " $suites " = *" $name "* ]] || suites+=" $name"
+    done
+fi
 suites="${suites// /,}"
 # The proof crate tries its properties on small ranges of the same source.
 [[ ! -f proofs/Cargo.toml ]] || suites+=",proofs"
