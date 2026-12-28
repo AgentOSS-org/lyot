@@ -1,5 +1,51 @@
 # Changes
 
+## [Unreleased]
+
+**Lyot starts at once.** A small input takes about 2 ms of processor time instead of 100 ms or more, and 7 MB of memory instead of 53 MB. A 60 MiB input needs less than half the memory it did. JSON with a million or more spaces in a row is no longer refused.
+
+**One command sets up your agents.** `lyot skill install` puts the guide where Claude Code, Codex, OpenCode, Cursor, Gemini CLI and Antigravity look for it. `lyot skill status` shows whether each copy is current, and `lyot skill uninstall` removes it. A guide you edited stays unless you add `--force`. A new hook for Claude Code filters the results of the commands and MCP tools you choose. See [Connect Claude Code](docs/agent.md#connect-claude-code).
+
+**A saved filter can hold conditions.** `lyot profile update builds --where 'state!=success'` keeps only matching records each time you use the filter. `--clear-where` removes the conditions. Reviewers see them in proposals, previews and the team console.
+
+> **Using a team service? Update `lyot-server` and every member before you approve a shared filter with `--where`.** Lyot 0.1.4 and older refuse such a filter, and their `lyot team sync` stops until they update.
+
+Easier to use:
+
+- `lyot team reject ID --reason TEXT` records why a proposal was turned down. The author sees it in `lyot team state`, `lyot team diff` and the console.
+- `lyot schema learn` and the error about a changed schema name the missing fields and the source, and suggest a close match.
+- `lyot suggest` names the field to keep instead of a path into one record.
+- After you undo your own edit of a team filter, `lyot team sync` updates it again.
+- A mistyped option no longer brings up options that the command does not take.
+- The installer takes `--uninstall --purge`, or `-Uninstall -Purge` on Windows. It also removes saved filters, history and the agent guides you did not edit. Without it, uninstalling still keeps them.
+
+Fixed in filters:
+
+- `--where 'n='` no longer matches the number 0.
+- `lyot try` no longer fails or suggests the wrong field when two names differ only by a `?` at the end, and it is fast on objects with thousands of fields.
+- Input that starts with many byte order marks is read at once.
+
+Fixed in the installer and `lyot update`:
+
+- An old release list no longer replaces a newer Lyot. To go back, name the version.
+- A new version that does not start on your computer is not installed over the one that works.
+- On macOS and Linux, a download that stalls or never ends is given up, and so is the wait for another installation.
+- The "Go back with" command works for a folder with a quote in its name.
+
+Fixed in `lyot run`:
+
+- On Linux, a timeout or a signal also stops helpers that left the command's process group, and Ctrl+\\ stops the command. A daemon that the command started keeps running.
+- On Linux, `nohup lyot run` survives a closed terminal.
+- A command that asks for the terminal is reported at once instead of at the timeout.
+- It stops on a signal after the command has ended, and it works when its caller ignores SIGCHLD.
+
+Fixed in saved data and the team service:
+
+- On macOS and Linux, a data directory that your own account cannot use now says so and shows its mode. Saved data works with a restrictive umask.
+- On Linux, it also works below a folder that cannot be listed and on kernels without `openat2`.
+- Commands that only read no longer wait for another Lyot that is writing.
+- The team service answers reads while it saves, and takes a burst of requests in turn instead of refusing some. It limits open connections, closes idle ones after 30 seconds, and finishes running requests for up to five seconds when it is asked to stop.
+
 ## 0.1.4 · 24 December 2026
 
 **A coding agent can now install Lyot on Windows from inside PowerShell 7.**
