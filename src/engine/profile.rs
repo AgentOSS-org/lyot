@@ -13,7 +13,8 @@ use std::{
 /// the root. All selectors refer to original names, before renaming. A trailing
 /// ? in keep, remove or retain allows input without that field. Dots in keep
 /// reach nested values. Older clients read both literally, so they stop with a
-/// missing field instead of printing something else.
+/// missing field instead of printing something else. They refuse a profile that
+/// has conditions, so those only appear in the JSON when there are any.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Profile {
     pub format: String,
@@ -25,9 +26,8 @@ pub struct Profile {
     pub transform: BTreeMap<String, String>,
     pub tokenizer: String,
     pub max_tokens: Option<usize>,
-    /// Conditions on records, for one command. They never leave this process,
-    /// because older clients and reviewers could not see them in a saved rule.
-    #[serde(skip)]
+    /// Conditions that a record must meet, as FIELD=VALUE or FIELD!=VALUE.
+    #[serde(rename = "where", skip_serializing_if = "Vec::is_empty")]
     pub wheres: Vec<String>,
 }
 
@@ -98,6 +98,7 @@ impl<'de> Deserialize<'de> for Profile {
                         "transform" => p.transform = map.next_value::<Rules>()?.0,
                         "tokenizer" => p.tokenizer = map.next_value()?,
                         "max_tokens" => p.max_tokens = map.next_value()?,
+                        "where" => p.wheres = map.next_value()?,
                         _ => return Err(M::Error::custom("unknown profile field")),
                     }
                     seen.insert(key);
@@ -174,7 +175,7 @@ pub fn validate(p: &Profile) -> Result<(), String> {
             .any(|w| w.len() > 1024 || w.chars().any(unsafe_char) || !readable(w))
     {
         return Err(
-            "Write --where as FIELD=VALUE or FIELD!=VALUE, up to 16 times. Use jq for larger, smaller or computed.".into(),
+            "Write --where as FIELD=VALUE or FIELD!=VALUE, up to 16 with any saved ones. Use jq for larger, smaller or computed.".into(),
         );
     }
     for keys in [&p.keep, &p.remove, &p.retain] {

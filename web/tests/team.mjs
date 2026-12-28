@@ -371,11 +371,15 @@ try {
     await btn('Sign out').click()
 
     // A reason given on the command line shows beside the decision.
-    const turned = await propose(writer,1,['job'],'Hide the status.')
-    await post(TEAM_TOKEN,'review',{id:turned.id,approve:false,reason:'The status shows failures.'})
+    const turned = await post(writer,'propose',{source:'ci.deploy',base:1,reason:'Show failures only.',
+      profile:{format:'table',rows:'/jobs',keep:['job','status'],where:['status!=passed']}})
+    await post(TEAM_TOKEN,'review',{id:turned.id,approve:false,reason:'Keep every deployment.'})
     await signIn(TEAM_TOKEN)
     await go('Decisions')
-    await page.locator('.reason').getByText('The status shows failures.',{exact:true}).waitFor()
+    await page.locator('.reason').getByText('Keep every deployment.',{exact:true}).waitFor()
+    // A condition drops whole records, so the reviewer must see it.
+    assert.match(await page.locator('.changed').innerText(),/Changed where/)
+    assert.match(await page.locator('.dl.add').allInnerTexts().then(v=>v.join(' ')),/"status!=passed"/)
     await check('rejected-reason')
     await btn('Sign out').click()
 

@@ -77,7 +77,7 @@ pub struct Cli {
     #[arg(long, global = true, allow_hyphen_values = false)]
     pub rows: Option<String>,
     /// Keep records where a field has this value, as in state=open or state!=open. Repeat to add
-    /// conditions. For one command only.
+    /// conditions. They join those of a saved filter.
     #[arg(long = "where", global = true, value_name = "FIELD=VALUE")]
     pub wheres: Option<Vec<String>>,
     /// Leave out these fields, separated by commas. Use note? for one that some records lack.
@@ -488,6 +488,9 @@ pub struct Update {
     /// Require this local version. Use 0 to create only.
     #[arg(long)]
     pub expected: Option<i64>,
+    /// Remove the saved --where conditions. A new --where replaces them.
+    #[arg(long, conflicts_with = "wheres")]
+    pub clear_where: bool,
 }
 #[derive(Debug, Subcommand)]
 pub enum Edit {

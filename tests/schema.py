@@ -145,6 +145,24 @@ class Guarded(unittest.TestCase):
                 self.assertNotIn(b'private-value',f.read_bytes())
                 self.assertNotIn(b'private_key_002',f.read_bytes())
 
+    def test_saved_conditions_follow_a_repair(self):
+        def rows(key,*more):
+            return {"failures":[{"job":"a",key:"down"},{"job":"b",key:"up"},*more]}
+        self.cli("profile","update",SOURCE,"--rows","/failures","--keep","job,error","--format","table",
+                 "--where","error!=up","--where","job!=c")
+        learned=self.cli("schema","learn",SOURCE,data=rows("error"))
+        self.assertLess(learned["sample"]["output"],learned["sample"]["input"])
+        self.assertTrue(self.cli("schema","diff",SOURCE,data=rows("error"))["compatible"])
+        view=self.cli(SOURCE,data=rows("error"))["output"]["text"]
+        self.assertEqual(json.loads(view)["rows"],[["a","down"]])
+        self.assertEqual(self.cli(SOURCE,data=rows("message"),exit=2)["code"],"E_DRIFT")
+        self.assertEqual(self.cli("schema","diff",SOURCE,data=rows("message"))["rename_candidate"]["to"],"message")
+        fixed=self.cli(*REPAIR,*APPLY,data=rows("message"))
+        self.assertEqual(fixed["profile"]["where"],["message!=up","job!=c"])
+        self.assertEqual(self.cli(SOURCE,data=rows("message"))["output"]["text"],view)
+        self.cli("schema","rollback",SOURCE,"--to","1","--guard","2","--expected","2",*AGENT)
+        self.assertEqual(self.cli("profile","show",SOURCE)["profile"]["where"],["error!=up","job!=c"])
+
     def test_one_concurrent_apply_and_no_reuse_after_forget(self):
         self.setup_guard()
         with ThreadPoolExecutor(max_workers=4) as pool:

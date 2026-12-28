@@ -413,14 +413,6 @@ fn execute(opts: &Cli) -> Result<String, String> {
         || opts.retain.is_some()
         || opts.wheres.is_some()
         || opts.max_tokens.is_some();
-    if opts.wheres.is_some()
-        && matches!(
-            &opts.command,
-            Some(Action::Profile { .. } | Action::Resolve { .. })
-        )
-    {
-        return Err("Saved filters cannot hold --where. Add it when you use one, as in lyot NAME --where state=open.".into());
-    }
     if overriding
         && !matches!(
             &opts.command,

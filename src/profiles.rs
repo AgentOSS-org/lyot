@@ -63,7 +63,7 @@ pub fn apply(opts: &Cli, mut p: Profile) -> Result<Profile, String> {
         p.rows.clone_from(rows);
     }
     if let Some(wheres) = &opts.wheres {
-        p.wheres.clone_from(wheres);
+        p.wheres.extend_from_slice(wheres);
     }
     engine::validate(&p)?;
     Ok(p)
@@ -153,7 +153,16 @@ pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
             if let Some(v) = u.expected {
                 expected = v;
             }
+            // Saving replaces a list, as --keep does. Using a filter adds to it.
+            if u.clear_where || opts.wheres.is_some() {
+                p.wheres.clear();
+            }
             p = apply(opts, p)?;
+            if u.clear_where {
+                p.wheres.clear();
+            } else if let Some(wheres) = &opts.wheres {
+                p.wheres.clone_from(wheres);
+            }
         }
         Action::Format { view, .. } => set_format(&mut p, view),
         Action::Add { field, .. } => {
@@ -313,6 +322,9 @@ fn options(p: &Profile) -> String {
     add("--keep", p.keep.join(","));
     add("--exclude", p.remove.join(","));
     add("--retain", p.retain.join(","));
+    for condition in &p.wheres {
+        add("--where", condition.clone());
+    }
     if p.format != "auto" {
         add("--format", p.format.clone());
     }

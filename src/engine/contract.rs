@@ -165,6 +165,14 @@ impl Drift<'_> {
     }
 }
 
+/// What follows this field in a condition on it, such as !=ok or ?=null.
+fn tested<'a>(condition: &'a str, field: &str) -> Option<&'a str> {
+    let rest = condition.strip_prefix(field)?;
+    let sign = rest.strip_prefix('?').unwrap_or(rest);
+    let sign = sign.strip_prefix('!').unwrap_or(sign);
+    sign.starts_with('=').then_some(rest)
+}
+
 /// A schema path the way --keep writes it, if it is short and printable.
 fn dotted(path: &str) -> Option<String> {
     let steps = path.split('/').skip(1).filter(|step| *step != "*");
@@ -359,6 +367,15 @@ impl Shape {
         }
         if let Some(op) = fixed.transform.remove(from) {
             fixed.transform.insert(to.to_owned(), op);
+        }
+        for condition in &mut fixed.wheres {
+            if let Some(rest) = tested(condition, from) {
+                // These would change how the condition reads.
+                if to.contains('=') || to.ends_with(['!', '?']) {
+                    return Err(reject.into());
+                }
+                *condition = format!("{to}{rest}");
+            }
         }
         super::validate(&fixed)?;
         Ok((expected, fixed))

@@ -6,13 +6,14 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from threading import Barrier
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples"))
-from team_demo import sandbox
+from team_demo import CHECKS, sandbox
 
 BIN = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "target/release/lyot"
 
@@ -303,6 +304,30 @@ class TeamPolicy(unittest.TestCase):
         diff = lab.run("bob", "team", "diff", str(item["id"]))
         self.assertEqual((diff["status"], diff["agent"], diff["reason"]), ("rejected", "annotator", "Show names"))
         self.assertEqual(self.state()["revisions"], [])
+
+    def test_reviewers_see_saved_conditions(self):
+        lab, rule = self.lab, ["result!=passed"]
+        lab.run("alice", "profile", "update", "ci.failed", "--rows", "/checks", "--keep", "name,result",
+                "--format", "table", "--where", *rule)
+        sent = lab.run("alice", "team", "propose", "ci.failed", "--measure", "--reason", "Failures only", data=CHECKS)
+        self.assertEqual(sent["where"], rule)
+        pending = str(sent["id"])
+        self.assertEqual(lab.run("riley", "team", "state")["proposals"][0]["profile"]["where"], rule)
+        self.assertEqual(lab.run("riley", "team", "diff", pending)["changes"]["where"], {"before": [], "after": rule})
+        preview = lab.run("riley", "team", "preview", "ci.failed", "--proposal", pending, data=CHECKS)
+        self.assertEqual(preview["where"], rule)
+        self.assertEqual(json.loads(preview["output"]["text"])["rows"], [["lint", "failed"]])
+        plain = subprocess.run([lab.binary, "team", "preview", "ci.failed", "--proposal", pending],
+                               env=lab.env("riley"), input=CHECKS, capture_output=True, timeout=20)
+        self.assertEqual(plain.stderr, b"Note: Keeps only records where 'result!=passed'.\nNote: 1 of 2 records match.\n")
+        lab.run("riley", "team", "approve", pending)
+        lab.run("bob", "team", "sync", "ci.failed")
+        text = lab.run("bob", "ci.failed", data=CHECKS)["output"]["text"]
+        self.assertEqual(json.loads(text)["rows"], [["lint", "failed"]])
+        # Removing the conditions is a change that the reviewer sees too.
+        lab.run("alice", "profile", "update", "ci.failed", "--clear-where")
+        pending = str(lab.run("alice", "team", "propose", "ci.failed", "--reason", "Show all")["id"])
+        self.assertEqual(lab.run("riley", "team", "diff", pending)["changes"], {"where": {"before": rule, "after": []}})
 
     def test_rejection_reason_reaches_every_member(self):
         lab = self.lab

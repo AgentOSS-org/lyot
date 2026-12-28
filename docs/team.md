@@ -197,6 +197,12 @@ lyot ci.checks < examples/checks.json
 
 Use `lyot team sync` for all approved sources or `lyot team watch` to keep following them in the foreground. Watch checks immediately, then every 300 seconds by default. Set `--seconds 30` to shorten the interval. Stop with Ctrl+C. An unreachable service leaves existing views intact. Watch retries connectivity failures and exits on authorization or invalid configuration errors. A named sync installs one source in a transaction. Bulk sync commits a page at a time. A failed page rolls back together and earlier pages stay installed. Resolve any reported conflict before repeating sync.
 
+## Share a filter with conditions
+
+A profile can hold `--where` conditions, which leave out whole records. Reviewers see them under `where` in the console, `team state` and `team diff`. `team propose` and `team preview` repeat them, and a preview says how many records match.
+
+Update `lyot-server` and every member to 0.1.5 first. An older service refuses the proposal. An older member's `team sync` stops at an approved profile with conditions and keeps the rules it had.
+
 ## Read the provenance
 
 `lyot team diff 2` shows the submitting account, self-reported agent label when supplied, time, source, base, reason, changed settings, decision and optional sample counts for proposal 2. The server computes the before and after values against the current base. A different account reviews. The server authenticates the account. Agent labels and measurements are supplied by the client. Use a dedicated account per agent when attribution matters. Ordinary unlabeled clients can submit proposals.

@@ -160,6 +160,7 @@ pub fn present(
         && (!view.omitted.is_empty()
             || !profile.transform.is_empty()
             || !profile.rename.is_empty()
+            || !profile.wheres.is_empty()
             || view.format == "chat");
     if needs_hint && view.output_tokens < view.input_tokens {
         let candidate = format!("{}{NOTICE}", view.text);

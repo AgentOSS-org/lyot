@@ -191,6 +191,9 @@ pub fn recovery(cmd: &Command, error: &str) -> Option<&'static str> {
         _ if error.starts_with("Team (403)") => Some(
             "Check LYOT_PROJECT and your role in lyot team state. A different reviewer must decide proposals.",
         ),
+        _ if error.starts_with("Team (400) Invalid request") => Some(
+            "The service may be older than this client. Saved --where conditions and reject --reason need lyot-server 0.1.5 or newer.",
+        ),
         _ if error.contains("conflict") => Some(match cmd {
             Command::Report { .. } => {
                 "Stop reporting. Check for cloned or restored workspaces with the same reporting ID. Compare team usage before retrying."
@@ -401,6 +404,29 @@ impl ProfilePage {
     }
 }
 
+/// A reviewer must see that a rule drops records, not only fields.
+fn conditions(data: &mut Value, p: &Profile) {
+    if !p.wheres.is_empty() {
+        data["where"] = json!(p.wheres);
+    }
+}
+fn shown(output: engine::Output, p: &Profile) -> String {
+    use std::io::Write;
+    let mut err = std::io::stderr().lock();
+    if !p.wheres.is_empty() {
+        let list: Vec<_> = p.wheres.iter().map(|w| engine::shell(w)).collect();
+        let _ = writeln!(
+            err,
+            "Note: Keeps only records where {}.",
+            list.join(" and ")
+        );
+    }
+    for warning in &output.warnings {
+        let _ = writeln!(err, "Note: {warning}");
+    }
+    output.text
+}
+
 fn status_page(cmd: &Command, mut profiles: Vec<Value>, data: Value) -> Value {
     profiles.sort_unstable_by(|a, b| a["source"].as_str().cmp(&b["source"].as_str()));
     let mut page = ProfilePage::new(cmd);
@@ -549,7 +575,9 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
                     body["base_tokens"] = json!(old.output_tokens);
                 }
             }
-            session.request("propose", Some(body))?
+            let mut sent = session.request("propose", Some(body))?;
+            conditions(&mut sent, &p);
+            sent
         }
         Command::Approve { id } => {
             session.request("review", Some(json!({"id":id,"approve":true})))?
@@ -591,9 +619,11 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
             let output = engine::render(&input, &profile)
                 .map_err(|e| crate::explain(&input, &profile, e))?;
             if !machine {
-                return Ok(output.text);
+                return Ok(shown(output, &profile));
             }
-            json!({"source":source,"proposal":id,"output":output})
+            let mut data = json!({"source":source,"proposal":id,"output":output});
+            conditions(&mut data, &profile);
+            data
         }
         Command::Preview {
             source, version, ..
@@ -604,9 +634,11 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
             let output = engine::render(&input, &rev.profile)
                 .map_err(|e| crate::explain(&input, &rev.profile, e))?;
             if !machine {
-                return Ok(output.text);
+                return Ok(shown(output, &rev.profile));
             }
-            json!({"source":source,"version":rev.version,"output":output})
+            let mut data = json!({"source":source,"version":rev.version,"output":output});
+            conditions(&mut data, &rev.profile);
+            data
         }
         Command::Sync {
             source,
