@@ -757,6 +757,37 @@ fn schema_limits_sit_exactly_where_they_say() {
     // The written schema: 128 KiB at most, even when its paths are short.
     assert_eq!(refused(&fields(1000, 30)), "");
     assert_eq!(refused(&fields(2000, 30)), LIMIT);
+    // 621 fields of 169 bytes are written as exactly 128 KiB. A byte more in
+    // one name is too much.
+    let exact = Shape::inspect(&fields(621, 169)).expect("a schema at the limit");
+    assert_eq!(exact.canonical().map(|text| text.len()), Ok(128 * 1024));
+    let over = format!(
+        r#"{},"{}":0}}"#,
+        fields(620, 169).trim_end_matches('}'),
+        "z".repeat(170)
+    );
+    assert_eq!(refused(&over), LIMIT);
+}
+
+#[test]
+fn a_stored_schema_is_refused_without_its_root_or_with_too_many_paths() {
+    use super::contract::Shape;
+    let field = r#"{"types":["string"],"required":true}"#;
+    let stored = |paths: usize, root: bool| {
+        let mut all: Vec<String> = (0..paths).map(|n| format!(r#""/{n}":{field}"#)).collect();
+        if root {
+            all.push(format!(r#""":{field}"#));
+        }
+        let shape: Shape = serde_json::from_str(&format!("{{{}}}", all.join(","))).expect("shape");
+        shape.canonical().is_ok()
+    };
+    assert!(stored(1, true));
+    // The entry for the document itself is what every other path hangs on.
+    assert!(!stored(1, false));
+    assert!(!stored(0, false));
+    // 2048 paths at most, the document among them.
+    assert!(stored(2047, true));
+    assert!(!stored(2048, true));
 }
 
 #[test]
