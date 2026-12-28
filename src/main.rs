@@ -20,7 +20,9 @@ use std::{
     collections::BTreeMap,
     env,
     fmt::Write as _,
+    fs::File,
     io::{self, IsTerminal, Read, Write},
+    path::Path,
     process::ExitCode,
 };
 use store::{Entry, Store};
@@ -46,25 +48,53 @@ fn agent_label(explicit: Option<&str>) -> Result<Option<String>, String> {
     }
     Ok(name)
 }
-fn read_input() -> Result<String, String> {
+/// Read JSON text up to the limit, even from something that never ends.
+fn read_json(from: impl Read, unreadable: &str, empty: &str) -> Result<String, String> {
     let mut data = Vec::new();
-    io::stdin()
-        .lock()
-        .take((engine::INPUT_LIMIT + 1) as u64)
+    from.take((engine::INPUT_LIMIT + 1) as u64)
         .read_to_end(&mut data)
-        .map_err(|_| "Unable to read stdin.")?;
+        .map_err(|_| unreadable)?;
     if data.len() > engine::INPUT_LIMIT {
         return Err(engine::TOO_LARGE.into());
     }
     if data.iter().all(u8::is_ascii_whitespace) {
-        return Err(if cfg!(windows) {
-            "No JSON on stdin. Pipe a command that prints JSON, such as type data.json | lyot."
-        } else {
-            "No JSON on stdin. Pipe a command that prints JSON, or redirect a file with < data.json."
-        }
-        .into());
+        return Err(empty.into());
     }
     engine::text(data).ok_or_else(|| "Supply UTF-8 JSON.".into())
+}
+fn read_input() -> Result<String, String> {
+    let empty = if cfg!(windows) {
+        "No JSON on stdin. Pipe a command that prints JSON, such as type data.json | lyot."
+    } else {
+        "No JSON on stdin. Pipe a command that prints JSON, or redirect a file with < data.json."
+    };
+    read_json(io::stdin().lock(), "Unable to read stdin.", empty)
+}
+/// Read a file that somebody named, as the shell would with <. Links, pipes
+/// and /dev/stdin work too. Errors never repeat the path or the contents.
+fn read_file(path: &Path) -> Result<String, String> {
+    // Systems differ in whether a folder fails to open or to read.
+    if path.is_dir() {
+        return Err("That is a folder. Name one JSON file, as in lyot try data.json.".into());
+    }
+    let unreadable = "Unable to read that file. Check its permissions.";
+    let file = File::open(path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => "No file has that name. Check the path.",
+        _ => unreadable,
+    })?;
+    read_json(file, unreadable, "That file is empty.")
+}
+/// Finish the suggested command, so that it reads the same file.
+fn reading(command: &str, path: &Path) -> String {
+    let name = path
+        .to_str()
+        .filter(|name| !name.contains(engine::unsafe_char))
+        .map_or_else(|| "FILE".into(), engine::shell);
+    if cfg!(windows) {
+        format!("type {name} | {command}")
+    } else {
+        format!("{command} < {name}")
+    }
 }
 fn encoded<T: Serialize>(value: &T, machine: bool) -> Result<String, String> {
     if machine {
@@ -465,7 +495,7 @@ fn execute(opts: &Cli) -> Result<String, String> {
                     | Action::Resolve { .. }
                     | Action::Benchmark { id: None }
                     | Action::Demo
-                    | Action::Try
+                    | Action::Try { .. }
                     | Action::Doctor
                     | Action::Skill { .. }
             )
@@ -510,21 +540,25 @@ fn execute(opts: &Cli) -> Result<String, String> {
                 None,
             );
         }
-        Some(Action::Try) => {
-            if io::stdin().is_terminal() {
-                return Err(if cfg!(windows) {
-                    "Pipe JSON in: your-command | lyot try, or type data.json | lyot try."
-                } else {
-                    "Pipe JSON in: your-command | lyot try, or lyot try < data.json."
+        Some(Action::Try { file }) => {
+            let input = match file {
+                Some(path) => read_file(path)?,
+                None if io::stdin().is_terminal() => {
+                    return Err(
+                        "Name a JSON file, or pipe JSON in: your-command | lyot try.".into(),
+                    );
                 }
-                .into());
+                None => read_input()?,
+            };
+            let mut costs = engine::costs(&input)?;
+            if let (Some(path), Some(filter)) = (file, &mut costs.suggestion) {
+                filter.command = reading(&filter.command, path);
             }
-            let costs = engine::costs(&read_input()?)?;
             return if machine {
                 encoded(&costs, true)
             } else {
                 let person = terminal::attached();
-                terminal::costs(&costs, person, person && terminal::styled())
+                terminal::costs(&costs, file.is_some(), person, person && terminal::styled())
             };
         }
         Some(Action::Doctor) => {
@@ -847,10 +881,10 @@ fn main() -> ExitCode {
                     "Do not rerun a consuming command. Inspect a saved response. Verify field meaning before repair.",
                 ),
                 Some(Action::Team { action }) => team::recovery(action, &e),
-                Some(Action::Try) if e.starts_with("Invalid JSON") => Some(
+                Some(Action::Try { .. }) if e.starts_with("Invalid JSON") => Some(
                     "Some tools print JSON only with a flag, such as --json or -o json. Check for extra text around it.",
                 ),
-                Some(Action::Try) if e.starts_with("Input exceeds") => Some(
+                Some(Action::Try { .. }) if e.starts_with("Input exceeds") => Some(
                     "Ask for fewer records if the command has a limit, such as --limit 20 or per_page=20.",
                 ),
                 Some(Action::Run { .. }) if e.starts_with("Ambiguous saved rule") => Some(

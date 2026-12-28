@@ -185,6 +185,12 @@ class Terminal(unittest.TestCase):
             self.assertIn(hint, result.stderr.decode())
         # Typed without a pipe, it answers instead of waiting for input.
         self.assertIn("your-command | lyot try", self.screen("try", status=2))
+        # A named file needs no pipe, and every message fits the screen.
+        text = self.screen("try", os.path.relpath(ROOT / "examples/build-report.json"))
+        self.assertLess(len(text.splitlines()), 24)
+        self.assertIn("Run this, then change --keep", text)
+        for name in ("none.json", ""):
+            self.screen("try", str(self.root / name), status=2)
 
     def test_stats_card_names_nothing(self):
         self.assertIn("Nothing counted yet.", self.screen("stats"))

@@ -173,7 +173,7 @@ fn fold(text: &str) -> String {
 
 /// Costs of an unfamiliar document. `wrap` breaks a long command for a person.
 /// Without it the command stays on one line, for scripts and agents.
-pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
+pub fn costs(c: &Costs, file: bool, wrap: bool, style: bool) -> Result<String, String> {
     let count = |n: usize| i64::try_from(n).map_err(|_| "Invalid token count.".to_owned());
     let input = count(c.input_tokens)?;
     let total = plural(input, "token");
@@ -348,18 +348,19 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
         let _ = write!(
             text,
             "
-A tighter layout still helps, and it keeps every field. Swap \"lyot try\" for:
+A tighter layout still helps, and it keeps every field. {}:
   {command}
 
 {}
 
 {less}Nothing was saved or sent.",
+            if file { "Run" } else { "Swap \"lyot try\" for" },
             bars(input, output),
         );
     } else {
         let _ = write!(
             text,
-            "\nSwap \"lyot try\" for this, then change --keep to the fields you need:
+            "\n{} this, then change --keep to the fields you need:
   {command}
 
 {}
@@ -367,6 +368,7 @@ A tighter layout still helps, and it keeps every field. Swap \"lyot try\" for:
 {less}Keeps {} of {}{}.
 {}
 Picked by size and common name. Nothing was saved or sent.",
+            if file { "Run" } else { "Swap \"lyot try\" for" },
             bars(input, output),
             s.keep.len(),
             plural(count(c.field_count)?, "field"),
@@ -549,7 +551,7 @@ mod tests {
         }
         let other = record.replace(r#""maybe":"canary","#, "");
         let input = format!(r#"{{"page":1,"items":[{{{record}}},{{{other}}}]}}"#);
-        let text = costs(&engine::costs(&input).unwrap(), true, false).unwrap();
+        let text = costs(&engine::costs(&input).unwrap(), false, true, false).unwrap();
         fits(&text);
         assert!(text.lines().count() <= 24, "{text}");
         assert!(text.contains("Biggest field left out: big, "));
@@ -565,7 +567,7 @@ mod tests {
             assert!(text.contains(part), "{part}\n{text}");
         }
         // Whoever captures this may need any name, so it lists them all.
-        let text = costs(&engine::costs(&input).unwrap(), false, false).unwrap();
+        let text = costs(&engine::costs(&input).unwrap(), false, false, false).unwrap();
         for part in [
             "38 more fields",
             "extra_39, ",
@@ -578,7 +580,7 @@ mod tests {
         let secret = format!(r#"[{{"token":"{}"}}]"#, "canary ".repeat(60));
         let map = r#"{"dependencies":{"canary-a":{"name":"x","size":1},"canary-b":{"name":"y","size":2}}}"#;
         for input in ["[1,2,3]", "7", "[]", "{}", r#"[{"a":1},2]"#, &secret, map] {
-            let text = costs(&engine::costs(input).unwrap(), true, false).unwrap();
+            let text = costs(&engine::costs(input).unwrap(), false, true, false).unwrap();
             fits(&text);
             assert!(!text.contains("less to read"), "{text}");
             assert!(!text.contains("canary"), "{text}");

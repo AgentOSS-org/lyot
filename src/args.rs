@@ -316,9 +316,13 @@ Clients set LYOT_TEAM_TOKEN_FILE to an absolute, private token file.
     Demo,
     /// See which fields of your JSON cost the most, and get a filter to start from.
     #[command(after_help = "Try docker inspect web | lyot try
+or lyot try report.json for a file.
 It prints field names, never values, and saves nothing. The filter it suggests
 is picked by size and common names. You decide which fields matter.")]
-    Try,
+    Try {
+        /// A JSON file to read instead of stdin.
+        file: Option<PathBuf>,
+    },
     /// Explain which local rule would apply without executing a command or reading stdin.
     #[command(after_help = "Try lyot resolve -- gh pr list --json title,state
 Use lyot resolve --source ci.checks to check a named pipe.
