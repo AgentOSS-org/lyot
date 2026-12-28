@@ -31,7 +31,7 @@ lyot stats
 
 Use the **16 lowercase hexadecimal characters** printed beside the run as the ID for `lyot inspect ID`, `lyot raw ID`, `lyot replay ID` and `lyot delete ID`. Search matches a literal token phrase in the retained original using SQLite FTS5. It also matches a case-insensitive substring of the source name, even after payload expiry. A search phrase may contain up to 512 UTF-8 bytes.
 
-For a concrete field lookup, replace ID with the identifier from the checks example. Run `lyot show ID --field /checks/0/result` twice. Both calls return `"passed"`. Run `lyot suggest` to see that pointer and the number of reads. Suggestions do not modify the stored profile.
+For a concrete field lookup, replace ID with the identifier from the checks example. Run `lyot show ID --field /checks/0/result` twice. Both calls return `"passed"`. Run `lyot suggest` to see the field `result` and the number of reads. Suggestions do not modify the stored profile.
 
 ### Limits and deletion
 

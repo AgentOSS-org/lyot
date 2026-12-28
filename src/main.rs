@@ -597,13 +597,7 @@ fn execute(opts: &Cli) -> Result<String, String> {
             Ok(value)
         }
         Action::Suggest => {
-            let rows = db
-                .recommendations()?
-                .into_iter()
-                .filter(|item| {
-                    item.reads >= 2 && opts.source.as_ref().is_none_or(|s| s == &item.source)
-                })
-                .collect::<Vec<_>>();
+            let rows = profiles::suggestions(db, opts.source.as_deref())?;
             if machine {
                 return encoded(&rows, true);
             }
@@ -615,7 +609,7 @@ fn execute(opts: &Cli) -> Result<String, String> {
                 .map(|r| {
                     format!(
                         "{} · {} reads · consider keeping {} in future results",
-                        r.source, r.reads, r.path
+                        r.source, r.reads, r.field
                     )
                 })
                 .collect::<Vec<_>>()

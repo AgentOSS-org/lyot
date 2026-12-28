@@ -201,7 +201,7 @@ lyot stats
 lyot suggest
 ```
 
-Search uses cached input or source labels. The time filter supports positive intervals ending in s, m, h or d. Source summaries use the latest 500 runs. Stats cover every retained metadata record. Totals can mix tokenizers. Repeating a successful `show ID --field PATH` twice makes the path eligible for a suggestion. Exact paths are grouped by source while cached. Suggestions never modify a profile.
+Search uses cached input or source labels. The time filter supports positive intervals ending in s, m, h or d. Source summaries use the latest 500 runs. Stats cover every retained metadata record. Totals can mix tokenizers. Repeating a successful `show ID --field PATH` twice makes the field eligible for a suggestion. Lookups in different records count together, by source, while cached. `lyot suggest` prints the field name, as `--keep` takes it. Suggestions never modify a profile.
 
 `inspect ID` (alias explain) shows the recorded profile, fields and omissions. `raw ID` prints the exact saved input. `replay ID` uses current rules and accepts temporary overrides. `diff ID` (alias compare) shows the saved and current texts. `diff ID OTHER_ID` compares two saved outputs. None of these operations execute the original command. Uncached or expired records cannot be reconstructed. `delete ID` removes one run. `clear --yes` removes all runs in the current workspace, keeping profiles.
 

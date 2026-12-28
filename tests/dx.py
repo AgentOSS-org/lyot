@@ -178,6 +178,20 @@ class FirstRun(unittest.TestCase):
         self.assertIn("Did you mean --keep?", err)
         self.assertNotIn("--kep ", err)
 
+    def test_suggestions_name_a_field_and_not_one_record(self):
+        data = b'{"orders":[{"id":1,"courier_note":"private-1"},{"id":2,"courier_note":"private-2"}]}'
+        for source, saved in (("plain", False), ("shop", True)):
+            if saved:
+                self.cli("profile", "update", source, "--rows", "/orders", "--keep", "id")
+            run = json.loads(self.cli("--json", "--source", source, "--cache-hours", "1", data=data))
+            # One lookup in each of two records is a repeated need for the field.
+            for index in (0, 1):
+                self.cli("show", run["entry"]["id"], "--field", f"/orders/{index}/courier_note")
+            text = self.cli("suggest", "--source", source)
+            self.assertEqual(text, f"{source} · 2 reads · consider keeping courier_note in future results\n")
+        self.cli("add", "shop", "courier_note")
+        self.assertIn("private-2", self.cli("shop", data=data))
+
     def test_unknown_options_suggest_only_what_the_command_takes(self):
         for cmd in ("team approve 4 --reason x", "team state --retian x", "profile show ci --formt table",
                     "--workspace team team approve 4 --reason=x", "team approve --reason state"):
