@@ -358,10 +358,11 @@ mod platform {
         false
     }
 
-    /// A process can leave the group of the command, as `setsid` and the
-    /// `timeout` of GNU do with what they start. Stopping the group misses
-    /// it. Linux can hand every process that loses its parent to Lyot, so
-    /// that whatever is left of the command shows up as a child of Lyot.
+    /// A process can leave the group of the command, as the `timeout` of
+    /// GNU and a shell with job control do with what they start. Stopping
+    /// the group misses it. Linux can hand every process that loses its
+    /// parent to Lyot, so that whatever is left of the command shows up as
+    /// a child of Lyot.
     ///
     /// That is only safe while Lyot has no children of its own. It has some
     /// when a shell turned into Lyot, as `exec lyot run` does and as bash
@@ -414,34 +415,54 @@ mod platform {
             Some(found)
         }
 
-        /// Stop what is left, and what that leaves behind in turn. Only for
-        /// a `Tree` that adopted: then every child comes from the command.
-        /// A second is enough for thousands of processes, and bounds the
-        /// wait for one that keeps starting more.
+        /// Stop what is left of the command in the session of Lyot, and what
+        /// that leaves behind in turn. Only for a `Tree` that adopted: then
+        /// every child comes from the command. A second is enough for
+        /// thousands of processes, and bounds the wait for one that keeps
+        /// starting more.
+        ///
+        /// A process that made a session of its own asked to outlive its
+        /// caller, as a daemon does that is there for other programs too.
+        /// It stays, and so does what it started, as with 0.1.4.
         ///
         /// A number from the list is only used once the system agrees that
         /// it is a child of Lyot. A child keeps its number until Lyot takes
         /// it off the list below, so the signal cannot reach another
-        /// process. A number that is no child says that the list is not to
-        /// be trusted: then nothing more is stopped.
+        /// process.
         pub(super) fn stop() {
             let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+            let Some(mine) = session("self") else {
+                return;
+            };
             for _ in 0..1000 {
+                let listed = children();
                 // A list that cannot be read now may be readable next time.
-                let left = children();
-                if left.as_ref().is_some_and(Vec::is_empty) {
-                    return;
-                }
-                for pid in left.into_iter().flatten() {
-                    if waitid(WaitId::Pid(pid), look).is_err() {
-                        return;
+                let mut left = listed.is_none();
+                for pid in listed.into_iter().flatten() {
+                    let number = pid.as_raw_nonzero().to_string();
+                    if waitid(WaitId::Pid(pid), look).is_ok() && session(&number) == Some(mine) {
+                        left = true;
+                        let _ = kill_process(pid, Signal::KILL);
                     }
-                    let _ = kill_process(pid, Signal::KILL);
                 }
                 // Take the ones that ended off the list.
                 while matches!(waitpid(None, WaitOptions::NOHANG), Ok(Some(_))) {}
+                if !left {
+                    return;
+                }
                 sleep(Duration::from_millis(1));
             }
+        }
+
+        /// The session of a process, named by its number or `self`, as
+        /// `/proc` has it: 0 for a session that began outside the sandbox.
+        /// The system call says the same, but the library cannot hold a 0.
+        fn session(of: &str) -> Option<i32> {
+            let stat = fs::read_to_string(format!("/proc/{of}/stat")).ok()?;
+            // After the name of the program, which may hold anything, come
+            // the state, the parent, the group and the session.
+            let fields = stat.rsplit_once(')')?.1;
+            fields.split_ascii_whitespace().nth(3)?.parse().ok()
         }
     }
 

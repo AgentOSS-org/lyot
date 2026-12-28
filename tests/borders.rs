@@ -359,24 +359,95 @@ fn as_the_first_process_of_a_sandbox_lyot_leaves_by_itself() {
     }
 }
 
-/// What left the command's process group is stopped with it. Only Linux can
-/// find those processes again.
+/// Whether all of these still run a moment later. They are stopped then, so
+/// that the test leaves nothing behind.
+#[cfg(target_os = "linux")]
+fn all_stay(pids: &[Pid]) -> bool {
+    sleep(Duration::from_millis(200));
+    let stay = pids.iter().all(|pid| !gone(*pid));
+    for pid in pids {
+        let _ = kill_process(*pid, Signal::KILL);
+    }
+    stay
+}
+
+/// What left the command's process group but not its session is stopped with
+/// the command: GNU `timeout` and a shell with job control put what they
+/// start in groups of their own. What made a session of its own, as `setsid`
+/// does, asked to outlive its caller. It stays, as with 0.1.4, and so does
+/// what it started. Only Linux can find such processes again.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_process_that_left_the_group_does_not_outlive_the_command() {
-    // A session of its own, a group of its own as GNU timeout makes one, and
-    // a child of each. One holds the pipe open, so the command never ends.
-    let escape = "setsid sh -c 'sleep 600 & echo $$ $! >> \"$0\"; wait' \"$0\" &
-        timeout 600 sh -c 'sleep 600 & echo $$ $! >> \"$0\"; wait' \"$0\" >/dev/null &
+    // A group of its own as GNU timeout makes one, a session of its own, and
+    // a child of each. $0 and $1 are the files for their process numbers.
+    let escape = "timeout 600 sh -c 'sleep 600 & echo $$ $! > \"$0\"; wait' \"$0\" &
+        setsid sh -c 'sleep 600 & echo $$ $! > \"$0\"; wait' \"$1\" > /dev/null &
         wait";
+    for stop in ["timeout", "signal"] {
+        let home = Home::new();
+        let (group, session) = (home.path.join("group"), home.path.join("session"));
+        let started = home
+            .command(LYOT)
+            .args(["--stateless", "run", "--timeout"])
+            .arg(if stop == "timeout" { "1" } else { "30" })
+            .args(["--", "sh", "-c", escape])
+            .args([&group, &session])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let Ok(mut lyot) = started else {
+            panic!("cannot start lyot");
+        };
+        let (left_the_group, left_the_session) = (pids(&group, 2), pids(&session, 2));
+        if stop == "signal" {
+            assert!(kill_process(Pid::from_child(&lyot), Signal::TERM).is_ok());
+        }
+        let status = ended(&mut lyot);
+        let stay = all_stay(&left_the_session);
+        assert!(all_gone(&left_the_group), "a {stop} left processes running");
+        assert!(stay, "a {stop} stopped a session of its own");
+        assert_eq!(status.and_then(|s| s.code()), Some(1), "{stop}");
+    }
+}
+
+/// Becomes a daemon in the usual way: the program that was started returns
+/// at once, and what goes on has a session of its own, is not the first
+/// process in it and holds none of the streams it got.
+#[cfg(target_os = "linux")]
+const DAEMON: &str = r#"
+import os, sys, time
+if os.fork():
+    os._exit(0)
+os.setsid()
+if os.fork():
+    os._exit(0)
+nothing = os.open(os.devnull, os.O_RDWR)
+for stream in (0, 1, 2):
+    os.dup2(nothing, stream)
+with open(sys.argv[1], "w") as said:
+    said.write(f"{os.getpid()}\n")
+time.sleep(600)
+"#;
+
+/// A command may start a daemon that is there for other programs too, and
+/// for later: gpg-agent, a shared ssh connection, a build server. Such a
+/// daemon is no part of the command. A time limit or a signal stops the
+/// command and leaves the daemon running, as with 0.1.4.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_that_the_command_started_lives_on() {
     for stop in ["timeout", "signal"] {
         let home = Home::new();
         let list = home.path.join("pids");
         let started = home
             .command(LYOT)
             .args(["--stateless", "run", "--timeout"])
-            .arg(if stop == "timeout" { "1" } else { "30" })
-            .args(["--", "sh", "-c", escape])
+            .arg(if stop == "timeout" { "2" } else { "30" })
+            .args(["--", "sh", "-c"])
+            .arg("python3 -I -c \"$0\" \"$1\"; sleep 600")
+            .arg(DAEMON)
             .arg(&list)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -385,12 +456,12 @@ fn a_process_that_left_the_group_does_not_outlive_the_command() {
         let Ok(mut lyot) = started else {
             panic!("cannot start lyot");
         };
-        let escaped = pids(&list, 4);
+        let daemon = pids(&list, 1);
         if stop == "signal" {
             assert!(kill_process(Pid::from_child(&lyot), Signal::TERM).is_ok());
         }
         let status = ended(&mut lyot);
-        assert!(all_gone(&escaped), "a {stop} left processes running");
+        assert!(all_stay(&daemon), "a {stop} stopped the daemon");
         assert_eq!(status.and_then(|s| s.code()), Some(1), "{stop}");
     }
 }
@@ -493,12 +564,12 @@ exec unshare -pf sh -c "$2" "$0" "$1"
 
 /// The inner sandbox has numbers of its own again, but `/proc` is still the
 /// one from outside. $0 is Lyot, $1 a folder. The command starts a helper
-/// that leaves its group and writes down the number `/proc` has for it. Then
+/// in a group of its own and writes down the number `/proc` has for it. Then
 /// this shell starts a job of its own that has the same number in here.
 #[cfg(target_os = "linux")]
 const STALE_PROC: &str = r#"
 "$0" --stateless run --timeout 3 -- sh -c '
-    setsid sleep 611 > /dev/null 2>&1 &
+    timeout 611 sleep 611 > /dev/null 2>&1 &
     for list in /proc/self/task/*/children; do read -r helper < "$list"; done
     echo "$helper" > "$0/helper"
     exec sleep 612' "$1" > /dev/null 2> "$1/said" &
