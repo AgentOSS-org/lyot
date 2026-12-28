@@ -85,6 +85,8 @@ On Windows:
 & ([scriptblock]::Create((irm https://get.lyot.dev/install.ps1))) -Uninstall
 ```
 
+Add `--purge`, or `-Purge` on Windows, to also remove your saved filters and history and the agent skills you did not edit. This cannot be undone.
+
 </details>
 
 ## See what your own JSON costs

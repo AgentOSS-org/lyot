@@ -19,7 +19,7 @@ work="" stage="" changed=""
 usage() {
     cat <<'EOF'
 usage: install.sh [--bin-dir DIR] [--version VERSION] [--print-latest]
-                  [--no-run-demo] [--uninstall]
+                  [--no-run-demo] [--uninstall [--purge]]
 
 Install signed Lyot programs on Linux x86_64 (glibc) or macOS.
 
@@ -28,6 +28,8 @@ Install signed Lyot programs on Linux x86_64 (glibc) or macOS.
   --print-latest     print the newest signed version without installing it
   --no-run-demo      omit demo hint
   --uninstall        remove only unchanged managed programs
+  --purge            with --uninstall: also remove saved filters, history and
+                     the agent guides that you did not edit
   -h, --help         show this help
 EOF
 }
@@ -365,6 +367,10 @@ update() {
     for name in "$bin_dir"/.lyot-stage.??????; do
         [ ! -d "$name" ] || [ -L "$name" ] || rm -rf "${name:?}"
     done
+    # Only a program that is ours, as checked above. It keeps every guide if one was edited.
+    if [ "$purge" = 1 ] && [ -x "$bin_dir/lyot" ]; then
+        "$bin_dir/lyot" skill uninstall >/dev/null 2>&1 </dev/null || :
+    fi
     stage=$(mktemp -d "$bin_dir/.lyot-stage.XXXXXX") || die "cannot write to $bin_dir"
     if [ "$1" = install ]; then
         unpack
@@ -416,6 +422,60 @@ running() {
     done | sort -n
 }
 
+# Sets data to the folder with saved filters and history, or to nothing if there is none.
+# Stops at a folder that is not safe to empty, before anything has changed.
+find_data() {
+    data=$(printf '%s\n' "${LYOT_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/lyot}" | tr -s /)
+    case "$data/" in
+        */../* | */./* | [!/]*) die "the data folder $data must be a full path without . or .. in it. Nothing changed." ;;
+    esac
+    # With a slash at the end, a link would look like the folder it points to.
+    case "$data" in ?*/) data=${data%/} ;; esac
+    # macOS keeps these behind links of its own, as src/os.rs says too.
+    if [ "$(uname -s)" = Darwin ]; then
+        case "$data/" in /tmp/* | /var/* | /etc/*) data="/private$data" ;; esac
+    fi
+    if [ ! -e "$data" ] && [ ! -L "$data" ]; then
+        echo "There are no saved filters or history in $data"
+        data=""
+        return 0
+    fi
+    [ -d "$data" ] && [ ! -L "$data" ] || die "the data folder $data is a link or a file, so --purge leaves it alone. Nothing changed."
+    real=$(cd "$data" 2>/dev/null && pwd -P) || die "cannot open the data folder $data. Nothing changed."
+    # Lyot itself never uses a path through a link.
+    [ "$real" = "$data" ] || die "the path to the data folder $data goes through a link, so --purge leaves it alone. Nothing changed."
+    # Also a folder that holds the home folder, such as /home.
+    user_home=$(cd "$HOME" 2>/dev/null && pwd -P) || user_home=$HOME
+    case "$user_home/" in "${real%/}/"*) die "refusing to purge $data. Nothing changed." ;; esac
+}
+
+# Removes the databases that Lyot made in folder $1. The person may keep other files there.
+remove_databases() {
+    [ -d "$1" ] && [ ! -L "$1" ] || return 0
+    for item in "$1"/*.sqlite3 "$1"/*.sqlite3-wal "$1"/*.sqlite3-shm "$1"/*.sqlite3-journal; do
+        [ ! -f "$item" ] || [ -L "$item" ] || rm -f "$item" || :
+    done
+}
+
+remove_data() {
+    if [ -n "$data" ]; then
+        remove_databases "$data/teams"
+        [ -L "$data/teams" ] || rmdir "$data/teams" 2>/dev/null || :
+        remove_databases "$data"
+        if rmdir "$data" 2>/dev/null; then
+            echo "Removed saved filters and history: $data"
+        else
+            printf 'Files that Lyot did not make, or could not remove, are still in %s\n' "$data"
+        fi
+    fi
+    # The Claude Code hook remembers there where it gave its hint. It uses ~/.cache.
+    for cache in "$HOME/.cache/lyot" "${XDG_CACHE_HOME:-$HOME/.cache}/lyot"; do
+        [ -d "$cache" ] && [ ! -L "$cache" ] || continue
+        [ ! -d "$cache/claude-code" ] || [ -L "$cache/claude-code" ] || rm -rf "${cache:?}/claude-code" || :
+        rmdir "$cache" 2>/dev/null || :
+    done
+}
+
 # What uninstalling does not touch, but someone may expect to be gone.
 left_behind() {
     pids=$(running | tr '\n' ' ')
@@ -429,7 +489,7 @@ left_behind() {
 }
 
 main() {
-    bin_dir="" requested=latest action=install demo=1
+    bin_dir="" requested=latest action=install demo=1 purge=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --bin-dir=* | --version=*)
@@ -447,6 +507,7 @@ main() {
             --print-latest) [ "$action" = uninstall ] || action=print ;;
             --no-run-demo) demo=0 ;;
             --uninstall) action=uninstall ;;
+            --purge) purge=1 ;;
             -h | --help)
                 usage
                 exit 0
@@ -455,6 +516,7 @@ main() {
         esac
         shift
     done
+    [ "$purge" = 0 ] || [ "$action" = uninstall ] || wrong "--purge works only together with --uninstall"
     [ -n "${HOME:-}" ] || die "needs HOME. Set it to your home folder, then run this again."
     bin_dir=${bin_dir:-$HOME/.local/bin}
     case "$bin_dir" in /*) ;; *) bin_dir="$PWD/${bin_dir#./}" ;; esac
@@ -471,8 +533,14 @@ main() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
     if [ "$action" = uninstall ]; then
+        [ "$purge" = 0 ] || find_data
         update uninstall
-        echo "Lyot uninstalled. Saved filters and history stay in ~/.local/share/lyot, or in LYOT_HOME if you set it."
+        if [ "$purge" = 1 ]; then
+            echo "Lyot uninstalled."
+            remove_data
+        else
+            echo "Lyot uninstalled. Saved filters and history stay in ~/.local/share/lyot, or in LYOT_HOME if you set it."
+        fi
         left_behind
         return 0
     fi

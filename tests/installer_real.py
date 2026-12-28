@@ -389,7 +389,62 @@ def journey(pc, shell, path, live):
         say(path.as_before(), "the user PATH is as it was", (path.read(), path.mine))
     else:
         say(not any(pc.bin.iterdir()), "its folder is empty")
-    shutil.rmtree(pc.data)
+    purge(pc, shell, uninstall, refused)
+
+
+def purge(pc, shell, uninstall, refused):
+    print("remove it with everything it saved", flush=True)
+    option = "-Purge" if WINDOWS else "--purge"
+    cache = pc.data.parent / "claude-code" if WINDOWS else pc.home / ".cache" / "lyot" / "claude-code"
+    guides = [pc.home / folder / "skills" / "lyot" / "SKILL.md" for folder in (".claude", ".agents")]
+    other = guides[0].parents[1] / "other"
+
+    def prepare():
+        pc.install(shell)
+        for options in (["skill", "install"], ["profile", "update", "ci.checks", "--rows", "/checks", "--keep", "name,result"],
+                        ["ci.checks", "--cache-hours", "1"]):
+            subprocess.run([pc.bins()[0], *options], input=CHECKS, env=pc.env, cwd=pc.home, check=True, capture_output=True)
+        cache.mkdir(parents=True, exist_ok=True)
+        (cache / ("0123456789abcdef" * 2)).touch()
+        other.mkdir(exist_ok=True)
+
+    prepare()
+    check(all(g.is_file() for g in guides) and any(pc.data.glob("*.sqlite3")), "guides and saved data are there")
+    refused("works only together with", option + " alone is refused", option)
+    aside = pc.home / "aside"
+    pc.data.rename(aside)
+    if WINDOWS:
+        subprocess.run(["cmd", "/c", "mklink", "/J", pc.data, aside], check=True, stdout=subprocess.DEVNULL)
+    else:
+        pc.data.symlink_to(aside)
+    before = {p.name: digest(p) for p in aside.glob("*.sqlite3")}
+    refused("is a link", "a data folder that is a link is refused", uninstall, option)
+    check(before == {p.name: digest(p) for p in aside.glob("*.sqlite3")} and all(g.is_file() for g in guides)
+          and cache.is_dir(), "nothing behind the link changed")
+    pc.data.rmdir() if WINDOWS else pc.data.unlink()
+    aside.rename(pc.data)
+
+    text = pc.install(shell, uninstall)
+    check("stay in" in text and any(pc.data.glob("*.sqlite3")) and cache.is_dir() and all(g.is_file() for g in guides),
+          "without " + option + " all of it stays", text)
+
+    prepare()
+    guides[1].write_text("my own notes\n")
+    text = pc.install(shell, uninstall, option)
+    check(guides[1].read_text() == "my own notes\n" and str(guides[1].parent) in text, "an edited guide is kept and named", text)
+    check(not pc.data.exists() and not cache.exists() and not any(b.exists() for b in pc.bins()),
+          "programs, saved data and the notes of the hook are gone", text)
+    guides[1].unlink()
+
+    prepare()
+    text = pc.install(shell, uninstall, option)
+    check("Lyot uninstalled." in text and not any(g.parent.exists() for g in guides) and other.is_dir(),
+          "guides that were not edited are gone, and other skills stay", text)
+    check(not pc.data.exists() and not cache.parent.exists() and "Agents still have" not in text, "nothing is left", text)
+    text = pc.install(shell, uninstall, option)
+    check("Lyot uninstalled." in text, "a second time is fine", text)
+    for folder in (".claude", ".agents"):
+        shutil.rmtree(pc.home / folder, ignore_errors=True)
 
 
 def inside_powershell_7(pc):

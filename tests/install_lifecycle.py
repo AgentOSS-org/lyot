@@ -77,6 +77,100 @@ getent() {{ case "$1" in group) {listed} ;; passwd) printf '%s\\n' '{chr(10).joi
     return function("private_group", "", f"private_group {os.getgid()}") and not function("has_acl", "", "has_acl /tmp")
 
 
+def purge(root, env, script, dest):
+    """--uninstall --purge empties the data folder, but only one that is safe to empty."""
+    home = root / "purge home"
+    home.mkdir()
+    env = dict(env, HOME=str(home))
+    log, ran = home / "asked", program(b"purge", "lyot")
+    default = home / ".local/share/lyot"
+
+    def fill(data):
+        (data / "teams").mkdir(parents=True)
+        for name in ("default.sqlite3", "default.sqlite3-wal", "default.sqlite3-shm", "teams/builds.sqlite3"):
+            (data / name).write_text("rows")
+
+    def put(works=True):
+        """Programs with a receipt. The first one writes down how it was called."""
+        programs = dict(zip(BINS, (ran + f"echo \"$@\" >> '{log}'\nexit {0 if works else 1}\n".encode(), ran)))
+        for name, body in programs.items():
+            (dest / name).write_bytes(body)
+            (dest / name).chmod(0o755)
+        (dest / RECEIPT).write_text(json.dumps(dict(version=TAG, hashes={
+            name: hashlib.sha256(body).hexdigest() for name, body in programs.items()})))
+        log.unlink(missing_ok=True)
+
+    def tree(folder):
+        return sorted((str(p.relative_to(folder)), p.is_symlink()) for p in folder.rglob("*"))
+
+    def run(label, *args, code=0, **more):
+        before = tree(home), tree(dest)
+        result = subprocess.run([*SHELL, script, "--bin-dir", dest, *args], env=dict(env, **more), capture_output=True, text=True)
+        assert result.returncode == code, (label, result)
+        assert code == 0 or (tree(home), tree(dest)) == before, "changed something: " + label
+        print("PASS", label)
+        return result.stdout + result.stderr
+
+    put()
+    fill(default)
+    for args in (("--purge",), ("--purge", "--print-latest")):
+        assert "--purge works only together with --uninstall" in run("purge without uninstall", *args, code=2)
+    run("plain uninstall keeps the data", "--uninstall")
+    assert (default / "default.sqlite3").is_file() and not log.exists()
+
+    # Each of these is refused before the programs, the guides or the data change.
+    put()
+    real, link = home / "real", home / "link"
+    fill(real / "lyot")
+    link.symlink_to(real)
+    (home / "direct").symlink_to(real / "lyot")
+    (home / "nowhere").symlink_to(home / "missing")
+    (home / "file").write_text("mine")
+    for data in ("/", "//", home, f"{home}/", home.parent, "relative", f"{home}/real/../real/lyot", f"{home}/real/lyot/.",
+                 home / "direct", f"{home}/direct/", link / "lyot", home / "nowhere", home / "file"):
+        text = run(f"refuse to purge {str(data).replace(str(root), '')}", "--uninstall", "--purge", code=1, LYOT_HOME=str(data))
+        assert "Nothing changed." in text, text
+    (home / "xdg").mkdir()
+    (home / "xdg/lyot").symlink_to(real / "lyot")
+    assert "is a link" in run("refuse a linked XDG folder", "--uninstall", "--purge", code=1, XDG_DATA_HOME=str(home / "xdg"))
+    assert not log.exists(), "asked for the guides to go before a refusal"
+
+    # The hook uses ~/.cache whatever XDG_CACHE_HOME says. A link in there is not followed.
+    for cache in (home / ".cache", home / "cache"):
+        (cache / "lyot/claude-code").mkdir(parents=True)
+        (cache / "lyot/claude-code/mark").touch()
+    (home / "cache/lyot/mine").write_text("mine")
+    text = run("purge", "--uninstall", "--purge", XDG_CACHE_HOME=str(home / "cache"))
+    assert f"Removed saved filters and history: {default}\n" in text and not default.exists(), text
+    assert log.read_text() == "skill uninstall\n" and not any((dest / name).exists() for name in (*BINS, RECEIPT))
+    assert not (home / ".cache/lyot").exists() and os.listdir(home / "cache/lyot") == ["mine"]
+    assert "There are no saved filters or history in" in run("purge again", "--uninstall", "--purge")
+
+    # A program that fails does not stop it. Files of the person stay, and so does what a link names.
+    put(works=False)
+    data = home / "my data"
+    fill(data)
+    (data / "notes.txt").write_text("mine")
+    (data / "linked.sqlite3").symlink_to(real / "lyot/default.sqlite3")
+    (home / ".cache/lyot").mkdir(parents=True)
+    (home / ".cache/lyot/claude-code").symlink_to(real)
+    text = run("purge a folder with other files", "--uninstall", "--purge", LYOT_HOME=f"{data}/")
+    assert sorted(os.listdir(data)) == ["linked.sqlite3", "notes.txt"] and f"are still in {data}\n" in text, text
+    assert log.read_text() == "skill uninstall\n" and (home / ".cache/lyot/claude-code").is_symlink()
+    assert len(tree(real)) == 6 and (real / "lyot/default.sqlite3").read_text() == "rows"
+
+    # A changed program is not ours to run or remove, so nothing at all is purged.
+    put()
+    fill(default)
+    with (dest / "lyot").open("ab") as out:
+        out.write(b"# mine\n")
+    assert "unmanaged or modified" in run("purge beside a changed program", "--uninstall", "--purge", code=1)
+    assert not log.exists() and (default / "default.sqlite3").is_file()
+    put()
+    run("purge after a repair", "--uninstall", "--purge")
+    shutil.rmtree(home)
+
+
 def exercise(root):
     private = private_groups()
     site = root / "site"
@@ -416,6 +510,8 @@ echo >> {count}
         publish(payload=b"later")
     os.close(held)
     print("PASS one run at a time")
+
+    purge(root, env, script, dest)
 
     # Which archive each kind of computer gets. None of these is in the fixture release.
     archive.rename(release / "other")
