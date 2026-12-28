@@ -220,7 +220,7 @@ try{
         await activate(page,page.locator('#agents + p a').first())
         await page.waitForURL(origin+'docs#build')
         const instructions=page.locator('#build + p')
-        assert.equal(await page.locator('#build').innerText(),'Install Lyot on Linux')
+        assert.equal(await page.locator('#build').innerText(),'Install Lyot')
         assert.deepEqual(await instructions.locator('code').allInnerTexts(),['~/.local/bin/lyot demo','lyot try'])
         assert.equal(await page.locator('a[href="https://get.lyot.dev/install.sh"]').count(),0)
         assert.equal(await page.locator('[data-copy="Copy install command"]').textContent(),install)
