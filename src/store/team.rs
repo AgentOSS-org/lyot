@@ -27,6 +27,8 @@ struct Proposal {
 struct Review {
     id: i64,
     approve: bool,
+    /// Why a proposal was turned down. An approval publishes the author's reason.
+    reason: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,15 +88,18 @@ fn schema_diff(db: &Connection, source: &str, base: i64, profile: &Profile) -> R
     Ok(profiles::changes(&prior, profile))
 }
 
+/// One line that every member can read.
+fn rationale(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= 400 && !text.chars().any(engine::unsafe_char)
+}
+
 fn propose(db: &Connection, user: &str, now: i64, p: &Proposal) -> Result<Value> {
     label(&p.source)?;
     engine::validate(&p.profile)?;
     if let Some(agent) = &p.agent {
         label(agent)?;
     }
-    if p.reason.trim().is_empty()
-        || p.reason.len() > 400
-        || p.reason.chars().any(engine::unsafe_char)
+    if !rationale(&p.reason)
         || p.input_tokens.is_some() != p.output_tokens.is_some()
         || (p.base_tokens.is_some() && (p.input_tokens.is_none() || p.base <= 0))
     {
@@ -130,6 +135,12 @@ fn propose(db: &Connection, user: &str, now: i64, p: &Proposal) -> Result<Value>
     Ok(json!({"ok":true,"id":db.last_insert_rowid()}))
 }
 fn review(db: &Connection, user: &str, now: i64, r: &Review) -> Result<Value> {
+    if r.reason
+        .as_ref()
+        .is_some_and(|text| r.approve || !rationale(text))
+    {
+        return Err("Use a short one-line reason, and only to reject.".into());
+    }
     let body: String = db
         .query_row(
             "SELECT body FROM proposals WHERE id=?1 AND status='pending'",
@@ -151,6 +162,14 @@ fn review(db: &Connection, user: &str, now: i64, r: &Review) -> Result<Value> {
         item["proposal_id"] = json!(r.id);
         item["submitted"] = item["created"].take();
         publish(db, user, current + 1, now, item)?;
+    } else if let Some(reason) = &r.reason {
+        // Beside the proposal, so databases and older servers need no change.
+        item["decision_reason"] = json!(reason);
+        db.execute(
+            "UPDATE proposals SET body=?1 WHERE id=?2",
+            params![item.to_string(), r.id],
+        )
+        .checked()?;
     }
     db.execute(
         "UPDATE proposals SET status=?1,reviewer=?2 WHERE id=?3",
@@ -204,15 +223,18 @@ impl Store {
           CREATE TABLE IF NOT EXISTS proposals(id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL,status TEXT NOT NULL,reviewer TEXT NOT NULL) STRICT;
           CREATE TABLE IF NOT EXISTS published(source TEXT NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL, PRIMARY KEY(source,version)) STRICT;").checked()?;
         // Serialize first open, including upgrades from databases without an identity.
-        s.write(|tx| {
-            if !tx.table_exists(None, c"team_identity").checked()? {
-                tx.execute_batch("CREATE TABLE team_identity(id INTEGER PRIMARY KEY CHECK(id=1), project_id TEXT UNIQUE NOT NULL) STRICT;
+        // Once it exists the identity never changes, so later opens need no lock.
+        if !s.db.table_exists(None, c"team_identity").checked()? {
+            s.write(|tx| {
+                if !tx.table_exists(None, c"team_identity").checked()? {
+                    tx.execute_batch("CREATE TABLE team_identity(id INTEGER PRIMARY KEY CHECK(id=1), project_id TEXT UNIQUE NOT NULL) STRICT;
                     INSERT INTO team_identity VALUES(1,lower(hex(randomblob(16))));
                     CREATE TRIGGER immutable_identity BEFORE UPDATE ON team_identity BEGIN SELECT raise(ABORT,'immutable identity'); END;
                     CREATE TRIGGER retain_identity BEFORE DELETE ON team_identity BEGIN SELECT raise(ABORT,'immutable identity'); END;").checked()?;
-            }
-            project_id(tx)
-        })?;
+                }
+                project_id(tx)
+            })?;
+        }
         Ok(s)
     }
     pub fn project_id(&self) -> Result<String> {
@@ -253,7 +275,7 @@ impl Store {
         bytes: &[u8],
     ) -> Result<Value> {
         let now = self.now()?;
-        self.write(|tx| {
+        let serve = |tx: &Connection| {
             let (user, role): (String, String) = tx
                 .query_row(
                     "SELECT name,role FROM members WHERE digest=?1",
@@ -281,7 +303,39 @@ impl Store {
                 "rollback" if reviewer => rollback(tx, &user, now, &parse(bytes)?),
                 _ => Err(DENIED.into()),
             }
-        })
+        };
+        // A read checks the token and reads the data in one snapshot. It takes no
+        // write lock, so it neither waits for a writer nor makes other readers wait.
+        if matches!(
+            route,
+            "state" | "published" | "catalog" | "fetch" | "trend" | "usage"
+        ) {
+            let tx = self.db.unchecked_transaction().checked()?;
+            let result = serve(&tx)?;
+            tx.commit().checked()?;
+            return Ok(result);
+        }
+        let result = self.write(|tx| serve(tx))?;
+        self.restart_log();
+        Ok(result)
+    }
+
+    /// SQLite starts its log file again only at a moment when nobody reads from it. With
+    /// readers that always overlap there is no such moment, and every write makes the file
+    /// longer. Past the size it is kept at anyway, wait for the readers and empty it.
+    fn restart_log(&self) {
+        const KEPT: u64 = 8 * 1024 * 1024;
+        let long = self
+            .db
+            .path()
+            .and_then(|path| std::fs::metadata(format!("{path}-wal")).ok())
+            .is_some_and(|log| log.len() > KEPT);
+        if long {
+            // The write is already saved. A busy database only puts this off until the next one.
+            let _ = self
+                .db
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        }
     }
     /// Read the author's edit and its starting team revision together. A newer
     /// publication must not silently turn stale local work into a fresh proposal.
@@ -379,16 +433,31 @@ fn install(
     let mut origin = revision.origin(project);
     origin["project_id"] = json!(project_id);
     let result = |status: &str, version: i64| json!({"source":source,"status":status,"local":version,"team":remote});
+    // A skipped rule stays personal until its owner says otherwise.
+    let personal = || {
+        let mut row = result("personal", current);
+        row["replace_with"] = json!(format!("lyot team sync {source} --expected {current}"));
+        row
+    };
     if let Some(n) = expected {
         if n != current {
             return Err(CONFLICT.into());
         }
     } else if current != 0 {
         let Some((team, v, local, pinned)) = link else {
-            return Ok(result("personal", current));
+            return Ok(personal());
         };
-        if team != project || local != current {
-            return Ok(result("personal", current));
+        // Undoing an edit brings back the rule that sync installed. Compare
+        // with that one, so the source follows the team again.
+        let versions = if local == current {
+            store.recent(source, 1)?
+        } else {
+            store.versions(source)?
+        };
+        let installed = versions.iter().find(|n| n.version == local);
+        let edited = installed.map(|n| &n.profile) != versions.first().map(|n| &n.profile);
+        if team != project || edited {
+            return Ok(personal());
         }
         if pinned {
             return Ok(result("pinned", current));
@@ -397,9 +466,9 @@ fn install(
             // A backup can rewind the same project and reuse a revision number.
             // Read the rule and its attribution under this adoption transaction.
             if v == remote
-                && store.recent(source, 1)?.pop().is_some_and(|saved| {
+                && installed.is_some_and(|saved| {
                     saved.profile == revision.profile
-                        && saved.provenance.is_some_and(|mut note| {
+                        && saved.provenance.clone().is_some_and(|mut note| {
                             if let Some(fields) = note.as_object_mut() {
                                 fields.remove("base");
                                 fields.remove("changes");

@@ -1,0 +1,18 @@
+# Mutation testing: change the code a little and see whether a test notices.
+# Run it with tests/mutants.sh, which works on a copy of the tree and judges
+# each mutant by the Python suites as well as by `cargo test`.
+# Checked with cargo-mutants 27.1.0.
+
+# Dependencies are optimised and Lyot is not. A mutant then builds in about a
+# second, and the suites still start the program quickly.
+profile = "mutants"
+additional_cargo_args = [
+    "--locked",
+    "--config", 'profile.mutants.inherits="dev"',
+    "--config", 'profile.mutants.package."*".opt-level=3',
+]
+
+# The suites take most of the time. A mutant that hangs stops after three
+# times the unchanged run, and never sooner than two minutes.
+timeout_multiplier = 3.0
+minimum_test_timeout = 120

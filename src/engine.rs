@@ -10,6 +10,7 @@ mod profile;
 mod rows;
 mod schema;
 mod select;
+mod tokens;
 
 pub use costs::{Costs, Field, costs};
 use document::Node;
@@ -20,8 +21,8 @@ use rows::Records;
 use schema::Schema;
 pub use select::bare;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, fmt::Write, io};
-use tiktoken_rs::{CoreBPE, cl100k_base_singleton, o200k_base_singleton};
+use std::{fmt::Write, io};
+use tokens::Tokenizer;
 
 /// The caller should enforce this limit before buffering a stream.
 pub const INPUT_LIMIT: usize = 64 * 1024 * 1024;
@@ -36,10 +37,11 @@ pub fn text(mut data: Vec<u8>) -> Option<String> {
             .is_empty()
             .then(|| char::decode_utf16(units).collect::<Result<_, _>>().ok())?;
     }
-    // Windows PowerShell can add the mark more than once.
-    while data.starts_with(b"\xef\xbb\xbf") {
-        data.drain(..3);
-    }
+    // Windows PowerShell can add the mark more than once. Drop them together,
+    // because each removal moves everything after it.
+    let marks = data.as_chunks::<3>().0.iter();
+    let marks = marks.take_while(|c| *c == b"\xef\xbb\xbf").count();
+    data.drain(..marks * 3);
     String::from_utf8(data).ok()
 }
 pub const TOO_LARGE: &str = "Input exceeds 64 MiB. Ask for fewer records.";
@@ -82,6 +84,12 @@ impl std::fmt::Debug for Output {
     }
 }
 
+/// How many tokens a text is for one of the two tokenizers that a profile can
+/// name. Any other name counts as o200k_base, as it does in a profile.
+pub fn tokens(text: &str, tokenizer: &str) -> Result<usize, String> {
+    Tokenizer::named(tokenizer).count(text)
+}
+
 /// Retrieve one exact JSON Pointer from a validated response. A missing
 /// field is distinct from a field whose value is JSON null.
 pub fn extract(input: &str, pointer: &str) -> Result<String, String> {
@@ -105,21 +113,57 @@ pub fn guarded(
     baseline: Option<&contract::Shape>,
 ) -> Result<Output, String> {
     let request = Request::parse(input, profile)?;
-    verify_shape(&request, baseline)?;
+    verify_shape(&request, baseline, true)?;
     request.render_for(profile, baseline.is_some())
 }
 
-fn verify_shape(request: &Request<'_>, baseline: Option<&contract::Shape>) -> Result<(), String> {
+/// The same view for a caller that never shows how large the input was. The
+/// input is not counted and `input_tokens` is 0. Counting it takes longer
+/// than everything else together. Every check and refusal stays, since the
+/// counter refuses no text of a size that the input may have.
+pub fn guarded_unmeasured(
+    input: &str,
+    profile: &Profile,
+    baseline: Option<&contract::Shape>,
+) -> Result<Output, String> {
+    let request = Request::new(input, profile, false)?;
+    verify_shape(&request, baseline, true)?;
+    request.render_for(profile, baseline.is_some())
+}
+
+const DRIFT: &str = "Schema drift detected";
+
+/// The caller knows the source, so it adds the command that shows the rest.
+fn verify_shape(
+    request: &Request<'_>,
+    baseline: Option<&contract::Shape>,
+    named: bool,
+) -> Result<(), String> {
     if let Some(known) = baseline {
         let shape = contract::Shape::of(&request.doc)?;
-        let n = known.diff(&shape).count;
-        if n != 0 {
+        let drift = known.diff(&shape);
+        if drift.count != 0 {
+            let names = if named { drift.names() } else { String::new() };
+            let changes = if drift.count == 1 {
+                "change"
+            } else {
+                "changes"
+            };
             return Err(format!(
-                "Schema drift detected ({n} changes). Output withheld. Use lyot schema diff SOURCE with an independently saved input."
+                "{DRIFT} ({} {changes}){names}. Output withheld.",
+                drift.count
             ));
         }
     }
     Ok(())
+}
+
+/// Finish a drift error with the source it came from. Leaves others alone.
+pub fn drifted(error: String, source: &str) -> String {
+    if !error.starts_with(DRIFT) {
+        return error;
+    }
+    format!("{error} Use lyot schema diff {source} with an independently saved input.")
 }
 
 /// Host display only. The host must already permit the entire original.
@@ -132,12 +176,13 @@ pub fn present(
 ) -> Result<(Output, bool), String> {
     const NOTICE: &str = "\n[Lyot may hide fields. Use `lyot more` to inspect or tune.]";
     let request = Request::parse(input, profile)?;
-    verify_shape(&request, baseline)?;
+    verify_shape(&request, baseline, false)?;
     let mut view = request.render_for(profile, true)?;
     let needs_hint = introduce
         && (!view.omitted.is_empty()
             || !profile.transform.is_empty()
             || !profile.rename.is_empty()
+            || !profile.wheres.is_empty()
             || view.format == "chat");
     if needs_hint && view.output_tokens < view.input_tokens {
         let candidate = format!("{}{NOTICE}", view.text);
@@ -203,49 +248,42 @@ pub fn benchmark(input: &str, profile: &Profile) -> Result<Vec<Output>, String> 
     Ok(views)
 }
 
-// count_ordinary unwraps regex failures on adversarial runs of whitespace.
-// The fallible encoder with no special markers gives the same tokenization.
-fn count(tokenizer: &CoreBPE, text: &str) -> Result<usize, String> {
-    tokens(tokenizer, text).map(|ids| ids.len())
-}
-fn tokens(tokenizer: &CoreBPE, text: &str) -> Result<Vec<u32>, String> {
-    tokenizer
-        .encode(text, &HashSet::new())
-        .map(|(ids, _)| ids)
-        .map_err(|_| "Tokenizer limit reached. Shorten long runs of whitespace or text.".into())
-}
-
 struct Request<'a> {
     input: &'a str,
     doc: Node<'a>,
-    tokenizer: &'static CoreBPE,
-    input_tokens: usize,
+    tokenizer: Tokenizer,
+    /// Nothing if no caller will read it.
+    input_tokens: Option<usize>,
 }
 
 impl<'a> Request<'a> {
     fn parse(input: &'a str, p: &Profile) -> Result<Self, String> {
+        Self::new(input, p, true)
+    }
+
+    fn new(input: &'a str, p: &Profile, measured: bool) -> Result<Self, String> {
         validate(p)?;
         check_size(input)?;
         let doc = Node::parse(input)?;
-        let tokenizer = if p.tokenizer == "cl100k_base" {
-            cl100k_base_singleton()
+        let tokenizer = Tokenizer::named(&p.tokenizer);
+        let input_tokens = if measured {
+            Some(tokenizer.count(input)?)
         } else {
-            o200k_base_singleton()
+            None
         };
         Ok(Self {
             doc,
             tokenizer,
             input,
-            input_tokens: count(tokenizer, input)?,
+            input_tokens,
         })
     }
 
     fn measure(&self, text: &str) -> Result<usize, String> {
         bound(text)?;
-        if text == self.input {
-            Ok(self.input_tokens)
-        } else {
-            count(self.tokenizer, text)
+        match self.input_tokens {
+            Some(tokens) if text == self.input => Ok(tokens),
+            _ => self.tokenizer.count(text),
         }
     }
 
@@ -350,7 +388,7 @@ impl<'a> Request<'a> {
         Ok(Output {
             text,
             format: format.into(),
-            input_tokens: self.input_tokens,
+            input_tokens: self.input_tokens.unwrap_or(0),
             output_tokens,
             fields: schema.fields.into_iter().collect(),
             omitted: schema.omitted.into_iter().collect(),
@@ -416,3 +454,103 @@ fn escape_controls(text: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod unmeasured {
+    use super::*;
+
+    const INBOX: &str = include_str!("../examples/inbox.json");
+    const CHECKS: &str = include_str!("../examples/checks.json");
+
+    fn profile(json: &str) -> Profile {
+        serde_json::from_str(json).unwrap()
+    }
+
+    /// Everything but the size of the input, as JSON, or the refusal.
+    fn both(input: &str, p: &Profile) -> [Result<String, String>; 2] {
+        [guarded, guarded_unmeasured].map(|render| {
+            render(input, p, None).map(|mut view| {
+                view.input_tokens = 0;
+                serde_json::to_string(&(&view, &view.warnings)).unwrap()
+            })
+        })
+    }
+
+    #[test]
+    fn the_view_is_the_same_without_the_input_count() {
+        let profiles = [
+            "{}",
+            r#"{"format":"compact"}"#,
+            r#"{"format":"table","rows":"/checks","keep":["name","result"]}"#,
+            r#"{"format":"lines","rows":"/checks","keep":["name"],"tokenizer":"cl100k_base"}"#,
+            r#"{"rows":"/checks","keep":["name","nothing"]}"#,
+            r#"{"rows":"/checks","keep":["name"],"max_tokens":3}"#,
+            r#"{"format":"chat"}"#,
+            r#"{"max_tokens":1}"#,
+        ];
+        let mut refused = 0;
+        for input in [
+            INBOX,
+            CHECKS,
+            "[1,2]",
+            "{\"a\":[{\"b\":1},{\"b\":2}]}",
+            "nope",
+            "\"x\"",
+        ] {
+            for p in profiles {
+                let [measured, unmeasured] = both(input, &profile(p));
+                refused += usize::from(measured.is_err());
+                assert_eq!(measured, unmeasured, "{p} on {input}");
+            }
+        }
+        assert!(refused > 5 && refused < 40);
+        assert_eq!(render(CHECKS, &profile("{}")).unwrap().input_tokens, 53);
+        let unmeasured = guarded_unmeasured(CHECKS, &profile("{}"), None).unwrap();
+        assert_eq!(unmeasured.input_tokens, 0);
+    }
+
+    /// Input that is already compact is its own view, and the view is counted.
+    #[test]
+    fn compact_input_is_still_counted_as_output() {
+        let input = r#"[{"a":1},{"a":2},{"b":"three four five"}]"#;
+        let p = profile(r#"{"format":"compact"}"#);
+        let measured = render(input, &p).unwrap();
+        let unmeasured = guarded_unmeasured(input, &p, None).unwrap();
+        assert_eq!(measured.text, input);
+        assert_eq!(measured.input_tokens, measured.output_tokens);
+        assert_eq!(unmeasured.output_tokens, measured.output_tokens);
+    }
+
+    /// Valid JSON may hold any amount of white space. Lyot 0.1.4 refused a
+    /// run of 999,999 with "Tokenizer limit reached", between values and
+    /// inside text.
+    #[test]
+    fn long_white_space_is_accepted_and_counted() {
+        let p = profile(r#"{"format":"compact","keep":["a"]}"#);
+        for spaces in [999_998, 999_999, 1_000_000, 1_500_000] {
+            let blank = " ".repeat(spaces);
+            for input in [
+                format!("[{{\"a\":1}},{blank}{{\"a\":2}}]"),
+                format!("[{{\"a\":1,\"b\":\"{blank}x\"}},{{\"a\":2}}]"),
+                format!("[{{\"a\":1}},{{\"a\":2}}]{blank}"),
+            ] {
+                let [measured, unmeasured] = both(&input, &p);
+                assert_eq!(measured, unmeasured);
+                assert!(measured.is_ok(), "{measured:?}");
+                let view = render(&input, &p).unwrap();
+                assert_eq!(view.text, r#"[{"a":1},{"a":2}]"#);
+                let counted = view.input_tokens;
+                // A token holds at most a few hundred spaces.
+                assert!(
+                    counted > spaces / 1000 && counted < spaces / 20,
+                    "{counted}"
+                );
+            }
+        }
+        // All of the text is kept, so the view is counted too.
+        let text = format!("\"{}x\"", "\u{3000}".repeat(1_000_000));
+        let view = render(&text, &profile("{}")).unwrap();
+        assert_eq!(view.text, text);
+        assert_eq!(view.input_tokens, view.output_tokens);
+    }
+}

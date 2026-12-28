@@ -24,4 +24,4 @@ with sandbox(Path(sys.argv[1]).resolve()) as lab:
     assert [r["version"] for r in versions] == [3,2,1]
     assert versions[0]["profile"] == versions[2]["profile"] != versions[1]["profile"]
     assert versions[0]["reviewer"] == "casey"
-    assert [p["status"] for p in state["proposals"] if p["source"] == "ci.deploy"] == ["approved","rejected","approved"]
+    assert [p["status"] for p in state["proposals"] if p["source"] == "ci.deploy"] == ["approved","rejected","rejected","approved"]

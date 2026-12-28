@@ -1,0 +1,1 @@
+{"remove":["spec","x?"],"rename":{"status":"s"},"transform":{"kind":"length"},"tokenizer":"cl100k_base","max_tokens":4000}

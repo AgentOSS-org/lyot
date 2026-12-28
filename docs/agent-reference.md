@@ -8,7 +8,7 @@ Filter JSON in the shell before it enters your context. This saves nothing and w
 
 If you don't know the fields, start with `lyot try < report.json`. It names every field with its cost and prints no values.
 
-`--rows` is the JSON Pointer to the list. `--keep` takes field names from each row. Write `user.login` for a nested one and `'note?'` for one that some rows lack. `--where 'state!=ok'` keeps matching rows, for one command only. A missing field prints an error that names the existing fields and exits 2, which is never an empty result. Use `jq` to compute, sort or compare sizes.
+`--rows` is the JSON Pointer to the list. `--keep` takes field names from each row. Write `user.login` for a nested one and `'note?'` for one that some rows lack. `--where 'state!=ok'` keeps matching rows. `lyot profile update NAME --where 'state!=ok'` saves it, and `--clear-where` removes it. A missing field prints an error that names the existing fields and exits 2, which is never an empty result. Use `jq` to compute, sort or compare sizes.
 
 If the host already filters a tool, keep calling it normally. Never add a second filter.
 

@@ -1,16 +1,16 @@
 //! Show what each field of an unfamiliar document costs, then measure one
 //! filter to start from. Only key names leave this module, never values.
 use super::{
-    Profile, Request, check_size,
-    document::Node,
+    Profile, Request, bare, check_size,
+    document::{Fields, Node},
     guide::{pointer, printable, record_lists, shell},
     private::{holds_secret, looks_secret},
-    tokens, validate,
+    tokens::Tokenizer,
+    validate,
 };
 use jiter::{Jiter, JiterError, Peek};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use tiktoken_rs::{CoreBPE, o200k_base_singleton};
 
 /// Too little to be worth a filter.
 const SMALL: usize = 50;
@@ -110,16 +110,16 @@ struct Seen<'a> {
 pub fn costs(input: &str) -> Result<Costs, String> {
     check_size(input)?;
     let doc = Node::parse(input).map_err(|e| if by_line(input) { LINES.into() } else { e })?;
-    let tokenizer = o200k_base_singleton();
-    let ids = tokens(tokenizer, input)?;
+    let tokenizer = Tokenizer::O200k;
+    let starts = tokenizer.starts(input)?;
     let mut out = Costs {
-        input_tokens: ids.len(),
+        input_tokens: starts.len(),
         rows: String::new(),
         records: 0,
         field_count: 0,
         fields: Vec::new(),
         unlisted_tokens: 0,
-        outside_tokens: ids.len(),
+        outside_tokens: starts.len(),
         suggestion: None,
         reshape: None,
         note: None,
@@ -137,7 +137,7 @@ pub fn costs(input: &str) -> Result<Costs, String> {
     };
     let lost = "Unable to measure the fields of this input.";
     let spans = spans(input, &path, keyed.is_some()).map_err(|_| lost)?;
-    let seen = measure(input, &spans, tokenizer, &ids, &data(&doc, &path)).ok_or(lost)?;
+    let seen = measure(input, &spans, &starts, &data(&doc, &path)).ok_or(lost)?;
     out.rows = pointer(&path);
     out.records = records;
     out.field_count = seen.len();
@@ -147,7 +147,7 @@ pub fn costs(input: &str) -> Result<Costs, String> {
         input,
         doc,
         tokenizer,
-        input_tokens: ids.len(),
+        input_tokens: Some(starts.len()),
     };
     if let Some(name) = keyed {
         out.reshape = Some(reshape(&path, &name)?);
@@ -249,12 +249,14 @@ fn subject(doc: &Node<'_>) -> Result<Subject, String> {
             let (mut path, mut node) = (Vec::new(), doc);
             while let Node::Object(fields) = node {
                 let mut next = None;
+                // Measure this object once, not again for each of its fields.
+                let mut whole = None;
                 for (key, inner) in fields {
                     if let Node::Object(names) = inner
                         && !names.is_empty()
                         && printable(key)
                         && (fields.len() == 1
-                            || !by_name(names) && size(inner)? * 10 >= size(node)? * 9)
+                            || !by_name(names) && size(inner)? * 10 >= once(&mut whole, node)? * 9)
                     {
                         next = Some((key, inner));
                     }
@@ -267,8 +269,6 @@ fn subject(doc: &Node<'_>) -> Result<Subject, String> {
         }
     }
 }
-
-type Fields<'a> = BTreeMap<String, Node<'a>>;
 
 /// Follow the largest value down to entries that share most of their fields.
 fn keyed<'a>(
@@ -335,13 +335,16 @@ pub(super) fn alike(entries: &Fields<'_>) -> bool {
         }
     }
     let count = entries.len();
-    uses.retain(|_, n| *n * 2 > count);
-    let common = uses.len();
+    // A list, because the table stays as large as every name there is, and
+    // reading it again for each entry took the square of the input.
+    let shared = uses.into_iter().filter(|(_, n)| *n * 2 > count);
+    let shared: Vec<&str> = shared.map(|(name, _)| name).collect();
+    let common = shared.len();
     // One shared field could be chance, unless many entries have it.
     let enough = if count >= 5 { 1 } else { 2 };
     let fits = entries
         .values()
-        .filter(|e| uses.keys().filter(|k| e.field(k).is_some()).count() * 2 >= common)
+        .filter(|e| shared.iter().filter(|k| e.field(k).is_some()).count() * 2 >= common)
         .count();
     count >= 2 && common >= enough && common * count * 2 >= total && fits * 10 >= count * 9
 }
@@ -416,7 +419,7 @@ fn one_of_many(doc: &Node<'_>, path: &[String]) -> bool {
                 let Node::Object(other) = other else {
                     return false;
                 };
-                let shared = entry.keys().filter(|k| other.contains_key(*k)).count();
+                let shared = entry.keys().filter(|k| other.contains_key(k)).count();
                 shared >= 2 && shared * 2 >= entry.len().min(other.len())
             };
             if fields.iter().any(|(k, v)| k != key && alike(v)) {
@@ -432,6 +435,13 @@ fn size<T: Serialize + ?Sized>(value: &T) -> Result<usize, String> {
     serde_json::to_vec(value)
         .map(|v| v.len())
         .map_err(|_| "Unable to measure this input.".into())
+}
+
+fn once(known: &mut Option<usize>, node: &Node<'_>) -> Result<usize, String> {
+    match *known {
+        Some(bytes) => Ok(bytes),
+        None => Ok(*known.insert(size(node)?)),
+    }
 }
 
 fn empty_list(doc: &Node<'_>) -> Option<String> {
@@ -540,16 +550,9 @@ fn value(p: &mut Jiter<'_>, kind: Peek, levels: usize, span: &mut Span) -> Resul
 fn measure<'a>(
     input: &'a str,
     records: &[Vec<Span>],
-    tokenizer: &CoreBPE,
-    ids: &[u32],
+    starts: &[usize],
     data: &HashSet<&str>,
 ) -> Option<Vec<Seen<'a>>> {
-    let mut starts = Vec::with_capacity(ids.len());
-    let mut offset = 0;
-    for id in ids {
-        starts.push(offset);
-        offset += tokenizer.decode_bytes(&[*id]).ok()?.len();
-    }
     let before = |at: usize| starts.partition_point(|s| *s < at);
     let cost = |span: &Span| before(span.end) - before(span.start);
     let mut seen: Vec<Seen<'a>> = Vec::new();
@@ -571,7 +574,7 @@ fn measure<'a>(
         entry.field.records += 1;
         entry.constant &= entry.value == value;
     }
-    let total = ids.len();
+    let total = starts.len();
     for entry in &mut seen {
         if entry.field.tokens * 10 >= total {
             let (mut found, count) = inside(records, &entry.field.name, &cost);
@@ -664,6 +667,12 @@ fn pick(
         let name = s.field.name.to_lowercase();
         COMMON.iter().position(|c| *c == name)
     };
+    // A field that some records lack is written with a mark, as in note?.
+    let written = |s: &Seen<'_>| match &s.field {
+        f if f.records == records => f.name.clone(),
+        f => format!("{}?", f.name),
+    };
+    let names: HashSet<_> = seen.iter().map(|s| s.field.name.as_str()).collect();
     let mut usable: Vec<_> = seen
         .iter()
         .enumerate()
@@ -674,6 +683,8 @@ fn pick(
                 && printable(&s.field.name)
                 && !s.field.name.contains(',')
                 && !withheld.contains(s.field.name.as_str())
+                // With the mark it would name another field, and that one wins.
+                && (s.field.records == records || !names.contains(written(s).as_str()))
         })
         .collect();
     usable.sort_by_key(|(i, s)| {
@@ -696,6 +707,7 @@ fn pick(
     let most = if records > 1 { usize::MAX } else { 5000 };
     let mut room = (input_tokens / 4).clamp(SMALL, most);
     let mut chosen = Vec::new();
+    let mut taken = HashSet::new();
     for (i, s) in &usable {
         // A value every record repeats, under an unusual name, says little.
         let dull = records > 1 && s.constant && !chosen.is_empty();
@@ -704,7 +716,11 @@ fn pick(
             None if dull => 0,
             None => 3,
         };
-        if chosen.len() < wanted && s.field.tokens <= room {
+        // One list cannot hold both id and id?: they are one name to --keep.
+        if chosen.len() < wanted
+            && s.field.tokens <= room
+            && taken.insert(bare(&written(s)).to_owned())
+        {
             room -= s.field.tokens;
             chosen.push(*i);
         }
@@ -718,13 +734,7 @@ fn pick(
         );
     }
     chosen.sort_unstable();
-    chosen
-        .into_iter()
-        .map(|i| match &seen[i].field {
-            f if f.records == records => f.name.clone(),
-            f => format!("{}?", f.name),
-        })
-        .collect()
+    chosen.into_iter().map(|i| written(&seen[i])).collect()
 }
 
 const WITHHELD: &str = "Lyot will not pick a field whose name, or a name inside it, looks secret. No other choice saves enough here, so there is no filter to suggest. This checks names only. It cannot tell what a value holds.";
@@ -751,9 +761,10 @@ fn suggest(
             }
         }
     }
-    let keep = pick(seen, records, request.input_tokens, &withheld);
+    let input_tokens = request.input_tokens.unwrap_or(0);
+    let keep = pick(seen, records, input_tokens, &withheld);
     // A tenth is the least worth changing a command for.
-    let worthwhile = |n: usize| n * 10 <= request.input_tokens * 9;
+    let worthwhile = |n: usize| n * 10 <= input_tokens * 9;
     if !keep.is_empty() && keep.len() < seen.len() {
         let profile = Profile {
             rows: rows.into(),

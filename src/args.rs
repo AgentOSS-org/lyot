@@ -77,7 +77,7 @@ pub struct Cli {
     #[arg(long, global = true, allow_hyphen_values = false)]
     pub rows: Option<String>,
     /// Keep records where a field has this value, as in state=open or state!=open. Repeat to add
-    /// conditions. For one command only.
+    /// conditions. They join those of a saved filter.
     #[arg(long = "where", global = true, value_name = "FIELD=VALUE")]
     pub wheres: Option<Vec<String>>,
     /// Leave out these fields, separated by commas. Use note? for one that some records lack.
@@ -121,6 +121,9 @@ fn scoped_help(cmd: Command) -> Command {
                         | "site"
                         | "doctor"
                         | "skill"
+                        | "install"
+                        | "uninstall"
+                        | "status"
                         | "self-update"
                         | "team-diff"
                         | "team"
@@ -160,9 +163,25 @@ pub fn commands() -> Vec<String> {
     shown.map(|c| c.get_name().to_owned()).collect()
 }
 
+/// Whether the help of the command being typed lists this option. View options
+/// parse everywhere, so the parser would suggest them for any command.
+fn listed(option: &str, unknown: &str, argv: &[OsString]) -> bool {
+    let mut root = Cli::command().mut_subcommands(|sub| sub.defer(scoped_help));
+    root.build();
+    let mut cmd = &root;
+    for word in argv.iter().skip(1).filter_map(|w| w.to_str()) {
+        if word == "--" || word.split('=').next() == Some(unknown) {
+            break;
+        }
+        cmd = cmd.find_subcommand(word).unwrap_or(cmd);
+    }
+    cmd.get_arguments()
+        .any(|a| !a.is_hide_set() && a.get_long() == option.strip_prefix("--"))
+}
+
 // Never print the raw parser diagnostic. Unknown arguments and rejected
 // values can include credentials, private paths or the wrapped command.
-pub fn usage_error(error: &clap::Error) -> (String, String) {
+pub fn usage_error(error: &clap::Error, argv: &[OsString]) -> (String, String) {
     let context = |kind| error.get(kind).map(ToString::to_string).unwrap_or_default();
     let message = match error.kind() {
         ErrorKind::MissingRequiredArgument => {
@@ -205,6 +224,9 @@ pub fn usage_error(error: &clap::Error) -> (String, String) {
         // Only ever repeats an option that Lyot has, never what was typed.
         _ => match context(ContextKind::SuggestedArg) {
             near if near.is_empty() => "Unexpected argument or option.".into(),
+            near if !listed(&near, &context(ContextKind::InvalidArg), argv) => {
+                "Unexpected option.".into()
+            }
             near => format!("Unexpected option. Did you mean {near}?"),
         },
     };
@@ -444,8 +466,11 @@ To see what is new without installing it, use lyot update --check"
         #[arg(long)]
         check: bool,
     },
-    /// Print the agent skill as Markdown.
+    /// Print the agent skill as Markdown, or install it for your agents.
+    #[command(after_help = "Set up your agents with lyot skill install")]
     Skill {
+        #[command(subcommand)]
+        action: Option<crate::skill_install::Command>,
         /// Show the full on-demand reference for tuning and sharing rules.
         #[arg(long)]
         full: bool,
@@ -469,6 +494,9 @@ pub struct Update {
     /// Require this local version. Use 0 to create only.
     #[arg(long)]
     pub expected: Option<i64>,
+    /// Remove the saved --where conditions. A new --where replaces them.
+    #[arg(long, conflicts_with = "wheres")]
+    pub clear_where: bool,
 }
 #[derive(Debug, Subcommand)]
 pub enum Edit {

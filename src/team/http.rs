@@ -50,8 +50,7 @@ pub(super) fn serve(project: &str, port: u16) -> Result<(), String> {
                 host,
                 slots: Arc::new(tokio::sync::Semaphore::new(4)),
             }));
-            axum::serve(socket, app)
-                .with_graceful_shutdown(shutdown)
+            crate::server::guard::serve(socket, app, shutdown)
                 .await
                 .map_err(|_| "Cannot serve team API.".to_owned())
         });
@@ -173,15 +172,24 @@ async fn handle(team: Arc<Team>, req: Request) -> Response {
     if paired("x-lyot-project", "x-fieldkeep-project").is_some_and(|name| name != team.project) {
         return fail(Status::FORBIDDEN, "Check LYOT_PROJECT.");
     }
-    let Ok(slot) = Arc::clone(&team.slots).try_acquire_owned() else {
-        return fail(Status::TOO_MANY_REQUESTS, "Service busy.");
-    };
     let token = token.to_string();
     let route = route.to_string();
+    // Read the request before taking a slot. The token is not checked yet, so
+    // a stranger who sends no body must not hold one.
     let Ok(Ok(bytes)) =
         tokio::time::timeout(Duration::from_secs(4), to_bytes(req.into_body(), 16384)).await
     else {
         return fail(Status::PAYLOAD_TOO_LARGE, "Request too large or slow.");
+    };
+    // Requests wait their turn, first come first served, so a burst of
+    // clients is answered in order and not refused.
+    let Ok(Ok(slot)) = tokio::time::timeout(
+        Duration::from_secs(4),
+        Arc::clone(&team.slots).acquire_owned(),
+    )
+    .await
+    else {
+        return fail(Status::TOO_MANY_REQUESTS, "Service busy.");
     };
     match tokio::task::spawn_blocking(move || {
         let _slot = slot;

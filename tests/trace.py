@@ -1,6 +1,9 @@
-"""Observe two optimistic editors through the supplied Rust CLI."""
+"""Observe two optimistic editors, and one member reporting usage, through the supplied programs."""
+from contextlib import closing
 import json
+import os
 from pathlib import Path
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -71,6 +74,74 @@ def record(cli, home):
     return rows
 
 
+def record_report(cli, home):
+    """One member counts three runs and reports them to a real team service, once while it is down."""
+    home = Path(home)
+    service = cli.with_name("lyot-server" + cli.suffix)
+    require(service.is_file(), "the team service must be next to the client")
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("LYOT_", "FIELDKEEP_", "XDG_"))}
+    host = dict(base, HOME=str(home), LYOT_HOME=str(home / "host"), LYOT_PROJECT="builds")
+    member = dict(base, HOME=str(home), LYOT_HOME=str(home / "member"))
+
+    def run(program, *args, env=member, data=None, fail=False):
+        proc = subprocess.run([program, "--json", *args], env=env, input=data, capture_output=True, timeout=30)
+        require((proc.returncode != 0) == fail, f"{args[0]}: exit {proc.returncode} {proc.stderr[-200:]!r}")
+        return json.loads(proc.stderr if fail else proc.stdout)
+
+    token = home / "token"
+    token.touch(mode=0o600)
+    token.write_text(run(service, "team", "grant", "bob", "reader", env=host)["token"])
+    with closing(socket.socket()) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = str(probe.getsockname()[1])
+
+    def serve():
+        proc = subprocess.Popen([service, "team", "serve", "--port", port], env=host, stdout=subprocess.PIPE)
+        require(proc.stdout.readline().startswith(b"http://127.0.0.1:"), "the team service did not start")
+        return proc
+
+    def stop(proc):
+        proc.terminate()
+        proc.wait(timeout=10)
+        proc.stdout.close()
+
+    def count(path, sql):
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            return db.execute(sql).fetchone()
+
+    rows = []
+
+    def observe(**action):
+        local, dirty = count(home / "member/default.sqlite3", "SELECT calls,dirty FROM usage_pending") or (0, 0)
+        server, = count(home / "host/teams/builds.sqlite3", "SELECT calls FROM usage_remote") or (0,)
+        rows.append(dict(state=dict(local=local, dirty=bool(dirty), server=server), **action))
+
+    def use():
+        run(cli, "--source", "ci.checks", data=b'{"checks":[{"name":"unit","result":"passed"}]}')
+        observe(action="Use")
+
+    proc = serve()
+    run(cli, "team", "join", "--project", "builds", "--port", port, "--token-file", str(token))
+    observe()
+    use()
+    require(run(cli, "team", "report")["added_calls"] == 1, "the first run was not reported")
+    observe(action="Acknowledge", params=[1])
+    use()
+    use()
+    stop(proc)
+    # The report cannot arrive. The workspace still knows it has two runs to report.
+    require("Cannot reach" in run(cli, "team", "report", fail=True)["error"]["message"], "expected no service")
+    observe()
+    proc = serve()
+    require(run(cli, "team", "report")["added_calls"] == 2, "the later runs were not reported")
+    observe(action="Acknowledge", params=[3])
+    require(run(cli, "team", "report")["added_calls"] == 0, "a repeated report was counted")
+    observe()
+    stop(proc)
+    require([r["state"] for r in rows][-1] == dict(local=3, dirty=False, server=3), "unexpected final counts")
+    return rows
+
+
 def write(path, rows):
     with path.open("x", encoding="utf8") as output:
         for row in rows:
@@ -87,3 +158,12 @@ if __name__ == "__main__":
     state = live[-1]["state"]
     forged = dict(state, head=state["head"] + 1, result=["saved", "saved"])
     write(directory / "forged.jsonl", [*live[:-1], dict(live[-1], state=forged)])
+    with tempfile.TemporaryDirectory() as home:
+        report = record_report(cli, home)
+    write(directory / "report.jsonl", report)
+    # Two forgeries of the step where the service was down: the workspace forgot its
+    # two runs, or the service holds more runs than were ever counted.
+    down = next(i for i, row in enumerate(report) if "action" not in row and row["state"]["dirty"])
+    for name, change in (("lost", dict(dirty=False)), ("doubled", dict(server=report[down]["state"]["local"] + 1))):
+        rows = [dict(row, state=dict(row["state"], **change)) if i == down else row for i, row in enumerate(report)]
+        write(directory / f"report-{name}.jsonl", rows)

@@ -12,8 +12,12 @@ const BROKEN: &str = "Invalid schema storage. Restore the workspace from a trust
 const MISSING: &str =
     "Schema not found. Learn from a trusted sample with lyot schema learn SOURCE.";
 
+pub(super) fn ready(db: &Connection) -> Result<bool> {
+    db.table_exists(None, c"schema_guards").checked()
+}
+
 pub(super) fn ensure(db: &Connection) -> Result<()> {
-    if !db.table_exists(None, c"schema_guards").checked()? {
+    if !ready(db)? {
         // Never reuse a deleted guard number. This prevents a stale editor
         // from matching a forgotten and subsequently re-created baseline.
         db.execute_batch(

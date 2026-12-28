@@ -1,7 +1,7 @@
 [package]
 default-run = "lyot"
 name = "lyot"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 description = "Shape tool output before it enters model context"
 license = "Apache-2.0"
@@ -23,12 +23,11 @@ serde_urlencoded = "0.7"
 axum = { version = "0.8", default-features = false, features = ["http1","tokio","json","query"] }
 clap = { version = "4.6", features = ["derive"] }
 jiter = { version = "0.21", default-features = false }
-rand = "0.8"
+rand = { version = "0.8", default-features = false, features = ["getrandom"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 subtle = "2.6"
-tiktoken-rs = "0.12.1"
 tokio = { version = "1", features = ["macros","net","rt-multi-thread","signal","time","sync"] }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs","process"] }
@@ -36,8 +35,17 @@ signal-hook = "0.4"
 [target.'cfg(windows)'.dependencies]
 lyot-windows = { path = "crates/lyot-windows" }
 [dev-dependencies]
+fancy-regex = "0.19.2"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+regex-syntax = "0.8.12"
 tempfile = "3.27"
+tiktoken-rs = "0.12.1"
 [profile.release]
+# The same on every system. Level 2 is as fast as 3 and smaller. Level z saves
+# a tenth of the size and costs up to a third more time on large input.
+opt-level = 2
+lto = "fat"
+codegen-units = 1
 strip = true
 [profile.dev]
 debug = 0
@@ -66,3 +74,7 @@ exit = "warn"
 [[bin]]
 name = "lyot-server"
 path = "src/server_main.rs"
+
+[[bench]]
+name = "stages"
+harness = false

@@ -23,6 +23,7 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 pub fn ready() -> bool {
     team_asset("index.html").is_some()
 }
+pub(crate) mod guard;
 mod interest;
 struct Session {
     mailbox: interest::Mailbox,
@@ -97,8 +98,7 @@ pub fn serve(workspace: &str, port: u16, website: bool) -> Result<(), String> {
             }
         );
         let shutdown = lyot::os::shutdown().map_err(|_| "Cannot monitor shutdown.")?;
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown)
+        guard::serve(listener, app, shutdown)
             .await
             .map_err(|_| "Could not listen on loopback.".to_owned())
     })

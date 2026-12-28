@@ -1,16 +1,16 @@
 //! Shortening inboxes is intentionally schema-specific. Never suppress a new
 //! warning, error or attachment that the preset does not know how to display.
-use super::{Profile, document::Node, escape_controls};
-use std::collections::BTreeMap;
+use super::{
+    Profile,
+    document::{Fields, Node},
+    escape_controls,
+};
 
 fn schema_error() -> String {
     "Expected an inbox with conversations, in, messages, from, body and left.messages. Use compact to preserve an unfamiliar schema.".into()
 }
 
-fn object<'a>(
-    node: &'a Node<'a>,
-    allowed: &[&str],
-) -> Result<&'a BTreeMap<String, Node<'a>>, String> {
+fn object<'a>(node: &'a Node<'a>, allowed: &[&str]) -> Result<&'a Fields<'a>, String> {
     if let Node::Object(map) = node
         && map.keys().all(|name| allowed.contains(&name.as_str()))
     {

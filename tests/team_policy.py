@@ -6,13 +6,14 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from threading import Barrier
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "examples"))
-from team_demo import sandbox
+from team_demo import CHECKS, sandbox
 
 BIN = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ROOT / "target/release/lyot"
 
@@ -73,8 +74,14 @@ class TeamPolicy(unittest.TestCase):
         path = self.lab.root / "server" / "teams" / "builds.sqlite3"
         with closing(sqlite3.connect(path)) as db:
             db.execute("BEGIN IMMEDIATE")
-            self.check(429, "bob", "published")
-        self.assertEqual(self.check(200, "bob", "published")["revisions"], [])
+            # Reading takes no lock, so it does not wait for whoever is writing.
+            self.assertEqual(self.check(200, "bob", "published")["revisions"], [])
+            self.assertEqual(self.check(200, "bob", "usage", {})["totals"]["calls"], 0)
+            # Without a valid token there is still nothing to read.
+            self.check(401, None, "published")
+            self.check(429, "alice", "propose", proposal())
+        self.assertEqual(self.state()["proposals"], [])
+        self.check(200, "alice", "propose", proposal())
 
     def test_revocation_during_submission(self):
         body = json.dumps(proposal()).encode()
@@ -114,6 +121,56 @@ class TeamPolicy(unittest.TestCase):
         self.lab.revoke("alice")
         self.check(401, "alice", "state")
         self.assertEqual(self.state()["proposals"], [])
+
+    def test_each_guard_answers_on_its_own(self):
+        url = self.lab.url.rstrip("/")
+        identity = self.check(200, None, "identity")["project_id"]
+        self.assertRegex(identity, r"\A[0-9a-f]{32}\Z")
+        # The right value of each optional header is accepted, in both generations.
+        for prefix in ("X-Lyot-", "X-Fieldkeep-"):
+            for expected, headers in [
+                (200, {prefix + "Project-Id": identity}),
+                (403, {prefix + "Project-Id": "0" * 32}),
+                (200, {prefix + "User": "bob"}),
+                (401, {prefix + "User": "riley"}),
+                (403, {prefix + "Project": "elsewhere"}),
+            ]:
+                with self.subTest(headers=headers):
+                    self.check(expected, "bob", "state", headers=headers)
+        self.check(200, "bob", "state", headers={"Origin": url})
+        # A parameter after the media type is fine. Another media type is not.
+        self.check(200, "bob", "catalog", {}, {"Content-Type": "application/json; charset=utf-8"})
+        self.check(415, "bob", "catalog", {}, {"Content-Type": "application/jsonp"})
+        self.check(405, "bob", "published", {})
+        self.check(405, "bob", "catalog", {}, method="PUT")
+        # Outside the API there is nothing to write to.
+        for method, path, expected in [("GET", "/healthz", 200), ("HEAD", "/", 200), ("POST", "/", 405),
+                                       ("GET", "/missing", 404), ("GET", "/healthz?x=1", 400)]:
+            with self.subTest(method=method, path=path), \
+                    closing(HTTPConnection("127.0.0.1", int(self.lab.port), timeout=8)) as conn:
+                conn.request(method, path)
+                self.assertEqual(conn.getresponse().status, expected)
+
+    def test_no_role_reviews_its_own_work_or_goes_beyond_its_rights(self):
+        # An administrator may write and review, but not both for one change.
+        self.lab.grant("ada", "admin")
+        number = self.check(200, "ada", "propose", proposal())["id"]
+        refused = self.check(403, "ada", "review", {"id": number, "approve": True})
+        self.assertEqual(refused["error"], "Separate reviewer required.")
+        self.check(200, "riley", "review", {"id": number, "approve": True})
+        for user, route, data in [
+            ("bob", "propose", proposal(base=1)),
+            ("riley", "propose", proposal(base=1)),
+            ("bob", "review", {"id": number, "approve": True}),
+            ("alice", "review", {"id": number, "approve": True}),
+            ("bob", "rollback", {"source": "ci.checks", "version": 0, "expected": 1}),
+            ("alice", "rollback", {"source": "ci.checks", "version": 0, "expected": 1}),
+        ]:
+            with self.subTest(user=user, route=route):
+                self.assertEqual(self.check(403, user, route, data)["error"], "Permission denied.")
+        for body in (b"[]", b"null", b'"text"', b"", b" [1]"):
+            with self.subTest(body=body):
+                self.assertEqual(self.check(400, "alice", "propose", body)["error"], "Expected a JSON object.")
 
     def test_invalid_submissions_are_atomic(self):
         for profile in [
@@ -303,6 +360,52 @@ class TeamPolicy(unittest.TestCase):
         diff = lab.run("bob", "team", "diff", str(item["id"]))
         self.assertEqual((diff["status"], diff["agent"], diff["reason"]), ("rejected", "annotator", "Show names"))
         self.assertEqual(self.state()["revisions"], [])
+
+    def test_reviewers_see_saved_conditions(self):
+        lab, rule = self.lab, ["result!=passed"]
+        lab.run("alice", "profile", "update", "ci.failed", "--rows", "/checks", "--keep", "name,result",
+                "--format", "table", "--where", *rule)
+        sent = lab.run("alice", "team", "propose", "ci.failed", "--measure", "--reason", "Failures only", data=CHECKS)
+        self.assertEqual(sent["where"], rule)
+        pending = str(sent["id"])
+        self.assertEqual(lab.run("riley", "team", "state")["proposals"][0]["profile"]["where"], rule)
+        self.assertEqual(lab.run("riley", "team", "diff", pending)["changes"]["where"], {"before": [], "after": rule})
+        preview = lab.run("riley", "team", "preview", "ci.failed", "--proposal", pending, data=CHECKS)
+        self.assertEqual(preview["where"], rule)
+        self.assertEqual(json.loads(preview["output"]["text"])["rows"], [["lint", "failed"]])
+        plain = subprocess.run([lab.binary, "team", "preview", "ci.failed", "--proposal", pending],
+                               env=lab.env("riley"), input=CHECKS, capture_output=True, timeout=20)
+        self.assertEqual(plain.stderr, b"Note: Keeps only records where 'result!=passed'.\nNote: 1 of 2 records match.\n")
+        lab.run("riley", "team", "approve", pending)
+        lab.run("bob", "team", "sync", "ci.failed")
+        text = lab.run("bob", "ci.failed", data=CHECKS)["output"]["text"]
+        self.assertEqual(json.loads(text)["rows"], [["lint", "failed"]])
+        # Removing the conditions is a change that the reviewer sees too.
+        lab.run("alice", "profile", "update", "ci.failed", "--clear-where")
+        pending = str(lab.run("alice", "team", "propose", "ci.failed", "--reason", "Show all")["id"])
+        self.assertEqual(lab.run("riley", "team", "diff", pending)["changes"], {"where": {"before": rule, "after": []}})
+
+    def test_rejection_reason_reaches_every_member(self):
+        lab = self.lab
+        pending = str(lab.seed())
+        for reason in ("", " ", "two\nlines", "a" * 401):
+            error = lab.run("riley", "team", "reject", pending, "--reason", reason, success=False)["error"]
+            self.assertIn("one-line reason", error["message"])
+        # An approval publishes the author's reason, so it takes no second one.
+        self.check(400, "riley", "review", {"id": int(pending), "approve": True, "reason": "Fine"})
+        self.assertEqual(self.state()["proposals"][0]["status"], "pending")
+        lab.run("riley", "team", "reject", pending, "--reason", "Full logs are too verbose")
+        for user in ("alice", "bob"):
+            item = lab.run(user, "team", "state")["proposals"][0]
+            self.assertEqual((item["status"], item["reviewer"], item["decision_reason"]),
+                             ("rejected", "riley", "Full logs are too verbose"))
+            diff = lab.run(user, "team", "diff", pending)
+            self.assertEqual(diff["decision_reason"], "Full logs are too verbose")
+            self.assertEqual(diff["reason"], "Keep the run ID so a failed job can be opened directly")
+        # Without one, nothing is recorded.
+        item = str(self.check(200, "alice", "propose", proposal(base=1))["id"])
+        lab.run("riley", "team", "reject", item)
+        self.assertNotIn("decision_reason", self.state()["proposals"][0])
 
     def test_retained_decision_keeps_its_actual_diff_when_base_is_pruned(self):
         original = str(self.lab.seed())

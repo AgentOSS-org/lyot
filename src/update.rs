@@ -125,6 +125,12 @@ fn folder() -> Option<PathBuf> {
     exe.parent().map(Path::to_owned)
 }
 
+/// A folder as a person has to type it in a shell, so that one such as Zoë's programs arrives whole.
+fn quoted(dir: &Path) -> String {
+    let inside = if cfg!(windows) { "''" } else { r#"'"'"'"# };
+    format!("'{}'", dir.display().to_string().replace('\'', inside))
+}
+
 /// What updates a copy in this folder. A package manager keeps its own record of the files, so
 /// look for one first.
 fn command(dir: &Path) -> Option<&'static str> {
@@ -259,14 +265,14 @@ pub fn run(check: bool, progress: bool) -> Result<Report, String> {
             String::from_utf8_lossy(&o.stdout).trim() == format!("lyot {}", report.latest)
         });
     if !starts {
-        let dir = dir.display();
+        let dir = quoted(&dir);
         let back = if cfg!(windows) {
             format!(
-                "& ([scriptblock]::Create((irm https://get.lyot.dev/install.ps1))) -BinDir '{dir}' -Version {HERE}"
+                "& ([scriptblock]::Create((irm https://get.lyot.dev/install.ps1))) -BinDir {dir} -Version {HERE}"
             )
         } else {
             format!(
-                "curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --bin-dir '{dir}' --version {HERE}"
+                "curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --bin-dir {dir} --version {HERE}"
             )
         };
         return Err(format!(
@@ -309,7 +315,7 @@ pub fn describe(r: &Report) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{PIP, PIPX, UV, UVX, command, copied, installer, rank};
+    use super::{PIP, PIPX, UV, UVX, command, copied, installer, quoted, rank};
     use std::{fs, path::Path};
 
     /// Stands in for the installer. Answers with what it was given.
@@ -332,6 +338,18 @@ exit 1"#
             installer(ECHO, Some((odd, "9.9.9"))).unwrap_err(),
             format!("Update failed: {}|9.9.9|True", odd.display())
         );
+    }
+
+    #[test]
+    fn a_folder_is_quoted_as_its_shell_reads_it() {
+        let plain = Path::new("/home/zoe/my bin");
+        assert_eq!(quoted(plain), "'/home/zoe/my bin'");
+        let odd = quoted(Path::new("/home/zoe/Zo\u{eb}'s $HOME `x`"));
+        if cfg!(windows) {
+            assert_eq!(odd, "'/home/zoe/Zo\u{eb}''s $HOME `x`'");
+        } else {
+            assert_eq!(odd, "'/home/zoe/Zo\u{eb}'\"'\"'s $HOME `x`'");
+        }
     }
 
     #[test]

@@ -314,14 +314,15 @@ function action(label,question,summary,path,body,message,cls='primary') {
   },cls)
 }
 const keys = {format:'Format',rows:'Rows',keep:'Keep',remove:'Remove',retain:'Retain',rename:'Rename',
-  transform:'Transform',tokenizer:'Tokenizer',max_tokens:'Token limit'}
-const defaults = {format:'auto',rows:'',keep:[],remove:[],retain:[],rename:{},transform:{},tokenizer:'o200k_base',max_tokens:null}
-// Explain the three values whose JSON spelling hides their effect.
-const notes = {rows:v=>v==='' && 'root', keep:v=>Array.isArray(v) && !v.length && 'default selection', max_tokens:v=>v===null && 'no limit'}
+  transform:'Transform',tokenizer:'Tokenizer',max_tokens:'Token limit',where:'Where'}
+const defaults = {format:'auto',rows:'',keep:[],remove:[],retain:[],rename:{},transform:{},tokenizer:'o200k_base',max_tokens:null,where:[]}
+// Explain the values whose JSON spelling hides their effect.
+const notes = {rows:v=>v==='' && 'root', keep:v=>Array.isArray(v) && !v.length && 'default selection', max_tokens:v=>v===null && 'no limit',
+  where:v=>Array.isArray(v) && (v.length ? 'only matching records' : 'every record')}
 const rule = (profile,k) => Object.hasOwn(profile,k) ? profile[k] : defaults[k]
 // One JSON line per rule. A changed list or map gets one line per entry.
-function serialize(profile,expand) {
-  const out = [{text:'{'}], names = Object.keys(keys)
+function serialize(profile,expand,names) {
+  const out = [{text:'{'}]
   names.forEach((k,i)=>{
     const v = rule(profile,k), comma = i+1<names.length ? ',' : '', open = '  '+JSON.stringify(k)+': '
     const list = Array.isArray(v)
@@ -358,7 +359,9 @@ function compare(before,after,left,right) {
   const box = el('section','compare')
   const changed = before ? Object.keys(keys).filter(k=>JSON.stringify(rule(before,k))!==JSON.stringify(rule(after,k))) : []
   const expand = new Set(changed)
-  const a = before ? serialize(before,expand) : [], b = serialize(after,expand)
+  // Like the profile's own JSON, leave out conditions when there are none.
+  const names = Object.keys(keys).filter(k=>k!=='where' || [before||defaults,after].some(p=>rule(p,k).length))
+  const a = before ? serialize(before,expand,names) : [], b = serialize(after,expand,names)
   const ops = before ? align(a,b) : b.map((_,j)=>[j,j])
   const adds = ops.filter(o=>o[0]<0).length, dels = ops.filter(o=>o[1]<0).length
   const near = ops.map((_,i)=>!changed.length || ops.slice(Math.max(0,i-3),i+4).some(o=>o[0]<0 || o[1]<0))
@@ -461,6 +464,7 @@ function proposal(box,p) {
     box.append(el('p','outcome '+(approved?'approved':'rejected'),
       approved ? 'Approved by '+p.reviewer+' · Published as v'+(p.base+1) :
         'Rejected by '+p.reviewer+' · No version published'))
+    if (p.decision_reason) box.append(el('div','reason',visible(p.decision_reason)))
   }
   box.append(facts([['Author',p.author],
     ['Agent',p.agent?visible(p.agent)+' (self-reported)':'None reported'],
