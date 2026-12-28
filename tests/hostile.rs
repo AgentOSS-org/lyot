@@ -91,3 +91,38 @@ fn try_never_suggests_a_marked_name_that_means_another_field() {
     };
     assert_eq!(suggested(&other), ["id"]);
 }
+
+#[test]
+fn entries_with_names_of_their_own_are_weighed_in_one_pass() {
+    // Entries that share four field names and each have one of their own. To
+    // see whether they are records keyed by name, 0.1.4 walked a table as
+    // large as all their names once for every entry. lyot try and the hint
+    // after a wrong --keep both ask. How far each walk went changed with
+    // every start, so seconds cannot be the bound here. The bound is the
+    // time to read the same input and answer about one entry: the hint took
+    // ten to twenty-eight times as long, and now takes one to five.
+    let field = |i: usize| format!(r#""k{i}":{{"a":1,"b":1,"c":1,"d":1,"u{i}":1}}"#);
+    let fields: Vec<_> = (0..250_000).map(field).collect();
+    let input = format!("{{{}}}", fields.join(","));
+    let ask = |rows: &str, keep: &str| {
+        let profile = Profile {
+            rows: rows.into(),
+            keep: vec![keep.into()],
+            ..Profile::default()
+        };
+        let start = Instant::now();
+        (engine::guide(&input, &profile), start.elapsed())
+    };
+    // Three tries, because another program can be in the way of one.
+    let mut seen = Vec::new();
+    let prompt = (0..3).any(|_| {
+        let (nothing, read) = ask("/k0", "a");
+        assert_eq!(nothing, None);
+        let (hint, spent) = ask("", "zz");
+        let hint = hint.unwrap();
+        assert!(hint.contains("250000 entries keyed by name"), "{hint}");
+        seen.push((read, spent));
+        spent < read * 7
+    });
+    assert!(prompt, "{seen:?}");
+}

@@ -337,13 +337,16 @@ pub(super) fn alike(entries: &Fields<'_>) -> bool {
         }
     }
     let count = entries.len();
-    uses.retain(|_, n| *n * 2 > count);
-    let common = uses.len();
+    // A list, because the table stays as large as every name there is, and
+    // reading it again for each entry took the square of the input.
+    let shared = uses.into_iter().filter(|(_, n)| *n * 2 > count);
+    let shared: Vec<&str> = shared.map(|(name, _)| name).collect();
+    let common = shared.len();
     // One shared field could be chance, unless many entries have it.
     let enough = if count >= 5 { 1 } else { 2 };
     let fits = entries
         .values()
-        .filter(|e| uses.keys().filter(|k| e.field(k).is_some()).count() * 2 >= common)
+        .filter(|e| shared.iter().filter(|k| e.field(k).is_some()).count() * 2 >= common)
         .count();
     count >= 2 && common >= enough && common * count * 2 >= total && fits * 10 >= count * 9
 }
