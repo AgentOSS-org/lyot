@@ -262,11 +262,17 @@ mod platform {
         // starts, cannot end that way: the system lets no signal of its own
         // end it, and the attempt ends in a crash. There Lyot leaves by
         // itself, with the status a shell reports for the signal.
+        //
+        // A caller that had Ctrl+\ ignored keeps that, as with 0.1.4, which
+        // did not take this signal at all: Lyot does not end alone then.
         pub(super) fn new() -> Result<Self, String> {
             let failed = "Could not register cancellation handlers.";
             let asked = Arc::new(AtomicUsize::new(0));
             let over = Arc::new(AtomicBool::new(false));
             for signal in [SIGTERM, SIGINT, SIGHUP, SIGQUIT] {
+                if signal == SIGQUIT && quit_is_ignored() {
+                    continue;
+                }
                 let number = usize::try_from(signal).map_err(|_| failed)?;
                 let ends = if getpid().is_init() {
                     flag::register_conditional_shutdown(signal, 128 + signal, Arc::clone(&over))
@@ -333,6 +339,23 @@ mod platform {
         fn drop(&mut self) {
             self.over.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// Whether the caller started Lyot with SIGQUIT ignored. Linux says so
+    /// in a file. Other systems only tell code that the compiler cannot
+    /// check, so there the answer is no.
+    #[cfg(target_os = "linux")]
+    fn quit_is_ignored() -> bool {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+        let ignored = ignored.and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok());
+        // The lowest bit stands for signal 1.
+        ignored.is_some_and(|mask| mask & (1 << (SIGQUIT - 1)) != 0)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn quit_is_ignored() -> bool {
+        false
     }
 
     /// A process can leave the group of the command, as `setsid` and the
