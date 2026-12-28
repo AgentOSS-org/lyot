@@ -38,7 +38,7 @@ case "${1-}" in
     team)
         files=(src/team.rs 'src/team/*.rs' src/store/guards.rs src/store/team.rs
             src/store/enrollment.rs src/store/files/accounts.rs)
-        first=(migration connection dx catalog team_policy team_sync) ;;
+        first=(migration connection dx catalog usage team_policy team_sync) ;;
     tokens)
         files=(src/engine.rs)
         first=(fidelity acceptance usage dx) ;;
