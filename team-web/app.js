@@ -461,6 +461,7 @@ function proposal(box,p) {
     box.append(el('p','outcome '+(approved?'approved':'rejected'),
       approved ? 'Approved by '+p.reviewer+' · Published as v'+(p.base+1) :
         'Rejected by '+p.reviewer+' · No version published'))
+    if (p.decision_reason) box.append(el('div','reason',visible(p.decision_reason)))
   }
   box.append(facts([['Author',p.author],
     ['Agent',p.agent?visible(p.agent)+' (self-reported)':'None reported'],

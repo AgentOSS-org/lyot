@@ -102,7 +102,12 @@ Members receive the new revision through lyot team sync or watch."
     )]
     Approve { id: i64 },
     /// Reject someone else's pending proposal.
-    Reject { id: i64 },
+    Reject {
+        id: i64,
+        /// A short explanation shared with all project members.
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Restore an earlier published version as a new revision.
     #[command(
         after_help = "As a reviewer, check lyot team state and preview the older revision first.
@@ -487,6 +492,7 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
                 "created",
                 "changes",
                 "reviewer",
+                "decision_reason",
                 "base_tokens",
                 "input_tokens",
                 "output_tokens",
@@ -545,10 +551,17 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
             }
             session.request("propose", Some(body))?
         }
-        Command::Approve { id } | Command::Reject { id } => session.request(
-            "review",
-            Some(json!({"id":id,"approve":matches!(cmd,Command::Approve{..})})),
-        )?,
+        Command::Approve { id } => {
+            session.request("review", Some(json!({"id":id,"approve":true})))?
+        }
+        Command::Reject { id, reason } => {
+            let mut body = json!({"id":id,"approve":false});
+            // Servers before 0.1.5 refuse the extra field, so send it only when used.
+            if let Some(text) = reason {
+                body["reason"] = json!(text);
+            }
+            session.request("review", Some(body))?
+        }
         Command::Rollback {
             source,
             version,

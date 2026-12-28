@@ -185,7 +185,7 @@ lyot team preview ci.checks --proposal 1 < examples/checks.json
 lyot team approve 1
 ```
 
-Riley can also use the console or run `lyot team reject 1`. Approval checks the current published version in the same transaction as publication. Competing edits against the same base cannot both win. For an edit to a synced view, the proposal defaults to that view's linked team revision. An unlinked author defaults to the latest published base. After reviewing and reconciling a conflict, use `--base N` to specify the version you reviewed.
+Riley can also use the console or run `lyot team reject 1 --reason 'Too verbose'`. The reason is optional. Every member can read it in the console, in `team state` and in `team diff 1`. It needs a service from 0.1.5 on. Approval checks the current published version in the same transaction as publication. Competing edits against the same base cannot both win. For an edit to a synced view, the proposal defaults to that view's linked team revision. An unlinked author defaults to the latest published base. After reviewing and reconciling a conflict, use `--base N` to specify the version you reviewed.
 
 Bob can try a published view before adopting it. Sync creates a normal local revision. The CLI can use it offline.
 

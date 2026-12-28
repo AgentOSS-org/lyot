@@ -27,6 +27,8 @@ struct Proposal {
 struct Review {
     id: i64,
     approve: bool,
+    /// Why a proposal was turned down. An approval publishes the author's reason.
+    reason: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,15 +88,18 @@ fn schema_diff(db: &Connection, source: &str, base: i64, profile: &Profile) -> R
     Ok(profiles::changes(&prior, profile))
 }
 
+/// One line that every member can read.
+fn rationale(text: &str) -> bool {
+    !text.trim().is_empty() && text.len() <= 400 && !text.chars().any(engine::unsafe_char)
+}
+
 fn propose(db: &Connection, user: &str, now: i64, p: &Proposal) -> Result<Value> {
     label(&p.source)?;
     engine::validate(&p.profile)?;
     if let Some(agent) = &p.agent {
         label(agent)?;
     }
-    if p.reason.trim().is_empty()
-        || p.reason.len() > 400
-        || p.reason.chars().any(engine::unsafe_char)
+    if !rationale(&p.reason)
         || p.input_tokens.is_some() != p.output_tokens.is_some()
         || (p.base_tokens.is_some() && (p.input_tokens.is_none() || p.base <= 0))
     {
@@ -130,6 +135,12 @@ fn propose(db: &Connection, user: &str, now: i64, p: &Proposal) -> Result<Value>
     Ok(json!({"ok":true,"id":db.last_insert_rowid()}))
 }
 fn review(db: &Connection, user: &str, now: i64, r: &Review) -> Result<Value> {
+    if r.reason
+        .as_ref()
+        .is_some_and(|text| r.approve || !rationale(text))
+    {
+        return Err("Use a short one-line reason, and only to reject.".into());
+    }
     let body: String = db
         .query_row(
             "SELECT body FROM proposals WHERE id=?1 AND status='pending'",
@@ -151,6 +162,14 @@ fn review(db: &Connection, user: &str, now: i64, r: &Review) -> Result<Value> {
         item["proposal_id"] = json!(r.id);
         item["submitted"] = item["created"].take();
         publish(db, user, current + 1, now, item)?;
+    } else if let Some(reason) = &r.reason {
+        // Beside the proposal, so databases and older servers need no change.
+        item["decision_reason"] = json!(reason);
+        db.execute(
+            "UPDATE proposals SET body=?1 WHERE id=?2",
+            params![item.to_string(), r.id],
+        )
+        .checked()?;
     }
     db.execute(
         "UPDATE proposals SET status=?1,reviewer=?2 WHERE id=?3",

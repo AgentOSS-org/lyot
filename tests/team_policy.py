@@ -304,6 +304,28 @@ class TeamPolicy(unittest.TestCase):
         self.assertEqual((diff["status"], diff["agent"], diff["reason"]), ("rejected", "annotator", "Show names"))
         self.assertEqual(self.state()["revisions"], [])
 
+    def test_rejection_reason_reaches_every_member(self):
+        lab = self.lab
+        pending = str(lab.seed())
+        for reason in ("", " ", "two\nlines", "a" * 401):
+            error = lab.run("riley", "team", "reject", pending, "--reason", reason, success=False)["error"]
+            self.assertIn("one-line reason", error["message"])
+        # An approval publishes the author's reason, so it takes no second one.
+        self.check(400, "riley", "review", {"id": int(pending), "approve": True, "reason": "Fine"})
+        self.assertEqual(self.state()["proposals"][0]["status"], "pending")
+        lab.run("riley", "team", "reject", pending, "--reason", "Full logs are too verbose")
+        for user in ("alice", "bob"):
+            item = lab.run(user, "team", "state")["proposals"][0]
+            self.assertEqual((item["status"], item["reviewer"], item["decision_reason"]),
+                             ("rejected", "riley", "Full logs are too verbose"))
+            diff = lab.run(user, "team", "diff", pending)
+            self.assertEqual(diff["decision_reason"], "Full logs are too verbose")
+            self.assertEqual(diff["reason"], "Keep the run ID so a failed job can be opened directly")
+        # Without one, nothing is recorded.
+        item = str(self.check(200, "alice", "propose", proposal(base=1))["id"])
+        lab.run("riley", "team", "reject", item)
+        self.assertNotIn("decision_reason", self.state()["proposals"][0])
+
     def test_retained_decision_keeps_its_actual_diff_when_base_is_pruned(self):
         original = str(self.lab.seed())
         self.lab.run("riley", "team", "approve", original)
