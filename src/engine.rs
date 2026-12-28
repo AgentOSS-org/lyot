@@ -118,7 +118,8 @@ pub fn guarded(
 
 /// The same view for a caller that never shows how large the input was. The
 /// input is not counted and `input_tokens` is 0. Counting it takes longer
-/// than everything else together. Every check and refusal stays.
+/// than everything else together. Every check and refusal stays, since the
+/// counter refuses no text of a size that the input may have.
 pub fn guarded_unmeasured(
     input: &str,
     profile: &Profile,
@@ -244,7 +245,6 @@ impl<'a> Request<'a> {
         let input_tokens = if measured {
             Some(tokenizer.count(input)?)
         } else {
-            tokenizer.check(input)?;
             None
         };
         Ok(Self {
@@ -497,23 +497,36 @@ mod unmeasured {
         assert_eq!(unmeasured.output_tokens, measured.output_tokens);
     }
 
-    /// Text that the counter refuses is refused although nothing is counted.
+    /// Valid JSON may hold any amount of white space. Lyot 0.1.4 refused a
+    /// run of 999,999 with "Tokenizer limit reached", between values and
+    /// inside text.
     #[test]
-    fn a_refusal_does_not_depend_on_counting() {
-        let blank = " ".repeat(999_999);
+    fn long_white_space_is_accepted_and_counted() {
         let p = profile(r#"{"format":"compact","keep":["a"]}"#);
-        for (spaces, refused) in [(&blank[1..], false), (&blank[..], true)] {
+        for spaces in [999_998, 999_999, 1_000_000, 1_500_000] {
+            let blank = " ".repeat(spaces);
             for input in [
-                format!("[{{\"a\":1}},{spaces}{{\"a\":2}}]"),
-                format!("[{{\"a\":1,\"b\":\"{spaces}x\"}}]"),
+                format!("[{{\"a\":1}},{blank}{{\"a\":2}}]"),
+                format!("[{{\"a\":1,\"b\":\"{blank}x\"}},{{\"a\":2}}]"),
+                format!("[{{\"a\":1}},{{\"a\":2}}]{blank}"),
             ] {
                 let [measured, unmeasured] = both(&input, &p);
                 assert_eq!(measured, unmeasured);
-                assert_eq!(measured.is_err(), refused);
-                if refused {
-                    assert!(measured.unwrap_err().starts_with("Tokenizer limit reached"));
-                }
+                assert!(measured.is_ok(), "{measured:?}");
+                let view = render(&input, &p).unwrap();
+                assert_eq!(view.text, r#"[{"a":1},{"a":2}]"#);
+                let counted = view.input_tokens;
+                // A token holds at most a few hundred spaces.
+                assert!(
+                    counted > spaces / 1000 && counted < spaces / 20,
+                    "{counted}"
+                );
             }
         }
+        // All of the text is kept, so the view is counted too.
+        let text = format!("\"{}x\"", "\u{3000}".repeat(1_000_000));
+        let view = render(&text, &profile("{}")).unwrap();
+        assert_eq!(view.text, text);
+        assert_eq!(view.input_tokens, view.output_tokens);
     }
 }

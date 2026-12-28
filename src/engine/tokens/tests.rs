@@ -43,18 +43,43 @@ fn expected(tokenizer: Tokenizer, text: &str) -> Option<Vec<usize>> {
     Some(starts)
 }
 
-/// The same tokens, or the same refusal. Returns whether there were tokens.
+/// The reference gives up at this many white space characters in a row. Its
+/// regex engine keeps a note for each character that the rule `\s+(?!\S)`
+/// could give back, on a stack with room for a million notes. It has one
+/// already when it starts that rule. The room is fixed in the library.
+const NOTES: usize = 999_999;
+
+/// The same tokens as the reference, which must have an answer.
 #[track_caller]
-fn same(tokenizer: Tokenizer, text: &str) -> bool {
-    let expected = expected(tokenizer, text);
-    let found = tokenizer.starts(text).ok();
-    if found != expected {
+fn same(tokenizer: Tokenizer, text: &str) {
+    let Some(wanted) = expected(tokenizer, text) else {
         let shown: String = text.chars().take(200).collect();
-        panic!("{tokenizer:?} cuts {shown:?} at {found:?}, and the reference at {expected:?}");
+        panic!("the reference refuses {shown:?}");
+    };
+    alike(tokenizer, text, &wanted);
+}
+
+/// The tokens start at these places, and the count is their number.
+#[track_caller]
+fn alike(tokenizer: Tokenizer, text: &str, wanted: &[usize]) {
+    let found = tokenizer.starts(text).unwrap();
+    if found != wanted {
+        let shown: String = text.chars().take(200).collect();
+        let first = found.iter().zip(wanted).position(|(a, b)| a != b);
+        let first = first.unwrap_or(found.len().min(wanted.len()));
+        let part = |starts: &[usize]| {
+            let from = first.saturating_sub(3);
+            starts[from..starts.len().min(first + 5)].to_vec()
+        };
+        panic!(
+            "{tokenizer:?} cuts {shown:?} into {} tokens and the reference into {}. Around token {first}: {:?} and {:?}",
+            found.len(),
+            wanted.len(),
+            part(&found),
+            part(wanted)
+        );
     }
-    assert_eq!(tokenizer.count(text).ok(), expected.as_ref().map(Vec::len));
-    assert_eq!(tokenizer.check(text).is_ok(), expected.is_some());
-    expected.is_some()
+    assert_eq!(tokenizer.count(text), Ok(wanted.len()));
 }
 
 /// Every ordinary token of the reference with its rank.
@@ -553,82 +578,137 @@ fn joined(tokenizer: Tokenizer, piece: &str) -> Vec<usize> {
 #[test]
 fn the_rules_copied_here_are_the_reference() {
     let mut random = Random(0x5eed);
-    let rules = BOTH.map(|tokenizer| fancy_regex::Regex::new(pattern(tokenizer)).unwrap());
     for _ in 0..2000 {
         let text = random.text(ODD, 40);
-        for (tokenizer, rules) in BOTH.iter().copied().zip(&rules) {
+        for tokenizer in BOTH {
             let mut starts = Vec::new();
-            for piece in rules.find_iter(&text).map(Result::unwrap) {
-                starts.extend(
-                    joined(tokenizer, piece.as_str())
-                        .iter()
-                        .map(|at| piece.start() + at),
-                );
+            for (start, end) in cuts(tokenizer, &text) {
+                let inside = joined(tokenizer, &text[start..end]);
+                starts.extend(inside.iter().map(|at| start + at));
             }
             assert_eq!(Some(starts), expected(tokenizer, &text), "{text:?}");
         }
     }
 }
 
-/// The reference refuses a run of a million white space characters, because
-/// its regex engine keeps a note for each one and stops at a million notes.
-/// Counts stay equal only if the same texts are refused, so this looks at
-/// both sides of that line in every place where a run can stand.
-fn refused_alike(cases: &[(&str, &str, &str, bool)]) {
+/// Where the reference's rules cut a text into pieces. Its regex library runs
+/// them, so this fails where the reference does.
+fn cuts(tokenizer: Tokenizer, text: &str) -> Vec<(usize, usize)> {
+    static RULES: [OnceLock<fancy_regex::Regex>; 2] = [OnceLock::new(), OnceLock::new()];
+    let rules = RULES[tokenizer as usize]
+        .get_or_init(|| fancy_regex::Regex::new(pattern(tokenizer)).unwrap());
+    let pieces = rules.find_iter(text).map(Result::unwrap);
+    pieces.map(|piece| (piece.start(), piece.end())).collect()
+}
+
+/// What the reference would answer for a run that is too long for its regex
+/// engine. The rules never ask how long a run is, so they cut around a long
+/// run where they cut around a shorter one, and the reference can say where
+/// that is. Each piece is then joined by the reference's method, which has no
+/// limit. `the_rules_copied_here_are_the_reference` shows that pieces joined
+/// like this are the reference's answer wherever it gives one.
+fn stretched(
+    tokenizer: Tokenizer,
+    [before, unit, after]: [&str; 3],
+    short: usize,
+    long: usize,
+) -> Vec<usize> {
+    let text = |characters: usize| format!("{before}{}{after}", unit.repeat(characters));
+    let (shorter, longer) = (text(short), text(long));
+    let middle = before.len() + short * unit.len() / 2;
+    let moved = |at: usize| {
+        // Every cut is beside an end of the run, never in the middle of it.
+        assert!(at.abs_diff(middle) > short * unit.len() / 2 - 8, "{at}");
+        if at < middle {
+            at
+        } else {
+            at + (long - short) * unit.len()
+        }
+    };
+    let mut starts = Vec::new();
+    for (start, end) in cuts(tokenizer, &shorter) {
+        let (start, end) = (moved(start), moved(end));
+        let inside = joined(tokenizer, &longer[start..end]);
+        starts.extend(inside.iter().map(|at| start + at));
+    }
+    starts
+}
+
+/// The reference refuses a run of a million white space characters, which
+/// can be valid JSON. This counter refuses nothing. It must agree with the
+/// reference up to that line, and beyond it with what the reference's rules
+/// say about a run of any length. This looks at both sides of the line in
+/// every place where a run can stand, and holds on to which texts the
+/// reference refuses.
+fn cut_alike_around_the_limit(cases: &[(&str, &str, &str, bool)]) {
     for (before, unit, after, refused) in cases.iter().copied() {
         let text = |characters: usize| format!("{before}{}{after}", unit.repeat(characters));
         for tokenizer in BOTH {
-            assert!(same(tokenizer, &text(NOTES - 1)));
+            same(tokenizer, &text(NOTES - 1));
             let refused =
                 refused || (unit == " " && after.is_empty() && tokenizer == Tokenizer::O200k);
-            assert_eq!(
-                same(tokenizer, &text(NOTES)),
-                !refused,
-                "{before:?} {unit:?} {after:?}"
-            );
-            assert_eq!(same(tokenizer, &text(NOTES + 70_000)), !refused);
+            let parts = [before, unit, after];
+            if refused {
+                // A shorter run stretched is what the reference says of a
+                // longer one, where it can still say it.
+                let wanted = stretched(tokenizer, parts, 2000, 7000);
+                assert_eq!(Some(wanted), expected(tokenizer, &text(7000)));
+            }
+            for long in [NOTES, NOTES + 70_000] {
+                let text = text(long);
+                let answer = expected(tokenizer, &text);
+                assert_eq!(answer.is_none(), refused, "{before:?} {unit:?} {after:?}");
+                let wanted = answer.unwrap_or_else(|| stretched(tokenizer, parts, NOTES - 1, long));
+                alike(tokenizer, &text, &wanted);
+            }
         }
     }
 }
 
 #[test]
-fn long_white_space_is_refused_alike_before_text() {
+fn long_white_space_is_cut_alike_before_text() {
     let cases = [
         ("[", " ", "1]", true),
         ("{\"a\":\"", "\u{3000}", "x\"}", true),
     ];
-    refused_alike(&cases[..if cfg!(debug_assertions) { 1 } else { 2 }]);
+    cut_alike_around_the_limit(&cases[..if cfg!(debug_assertions) { 1 } else { 2 }]);
 }
 
 #[test]
-fn long_white_space_is_refused_alike_after_a_line_break() {
+fn long_white_space_is_cut_alike_after_a_line_break() {
     if !cfg!(debug_assertions) {
-        refused_alike(&[("a\n", "\t", "b", true), ("a \r", "\u{a0}", ".", true)]);
+        cut_alike_around_the_limit(&[("a\n", "\t", "b", true), ("a \r", "\u{a0}", ".", true)]);
     }
 }
 
 /// Only o200k_base refuses a run that ends the text.
 #[test]
-fn long_white_space_is_refused_alike_at_the_end() {
+fn long_white_space_is_cut_alike_at_the_end() {
     if !cfg!(debug_assertions) {
-        refused_alike(&[("x", " ", "", false), ("", "\u{2028}", "\n", false)]);
+        cut_alike_around_the_limit(&[("x", " ", "", false), ("", "\u{2028}", "\n", false)]);
     }
 }
 
 #[test]
-fn long_runs_of_other_kinds_are_never_refused() {
+fn long_runs_of_other_kinds_are_cut_alike() {
     if !cfg!(debug_assertions) {
-        refused_alike(&[("a", "\n", "b", false), ("", "y", "", false)]);
-        refused_alike(&[("a ", "\r\n", " y", false), ("", "1", "", false)]);
+        cut_alike_around_the_limit(&[("a", "\n", "b", false), ("", "y", "", false)]);
+        cut_alike_around_the_limit(&[("a ", "\r\n", " y", false), ("", "1", "", false)]);
     }
 }
 
 #[test]
-fn a_refusal_names_the_limit() {
+fn a_run_that_the_reference_refuses_is_counted() {
     let text = format!("[{}1]", " ".repeat(NOTES));
     for tokenizer in BOTH {
-        assert_eq!(tokenizer.count(&text).unwrap_err(), LIMIT);
-        assert_eq!(tokenizer.starts(&text).unwrap_err(), LIMIT);
+        assert!(expected(tokenizer, &text).is_none());
+        let starts = tokenizer.starts(&text).unwrap();
+        assert_eq!(tokenizer.count(&text), Ok(starts.len()));
+        // The bracket, the run without its last space, that space, 1 and
+        // the other bracket.
+        assert_eq!(starts[..2], [0, 1]);
+        assert_eq!(starts[starts.len() - 3..], [NOTES, NOTES + 1, NOTES + 2]);
+        assert!(starts.len() > 1000 && starts.len() < NOTES / 20);
     }
 }
 

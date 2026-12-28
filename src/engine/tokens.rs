@@ -41,16 +41,6 @@ impl Tokenizer {
         total.map_err(|TooLong| LIMIT.into())
     }
 
-    /// Refuse what `count` refuses, without counting. Only a very long run of
-    /// white space is ever refused, so most text needs no more than a look.
-    pub(super) fn check(self, text: &str) -> Result<(), String> {
-        if long_blank(text.as_bytes()) {
-            self.count(text).map(drop)
-        } else {
-            Ok(())
-        }
-    }
-
     /// Where each token starts in the text, in bytes.
     pub(super) fn starts(self, text: &str) -> Result<Vec<usize>, String> {
         let mut starts = Vec::new();
@@ -73,7 +63,7 @@ impl Tokenizer {
 
 const LIMIT: &str = "Tokenizer limit reached. Shorten long runs of whitespace or text.";
 
-/// The reference cannot cut this text, so there is no count to agree with.
+/// One piece of 4 GiB or more. The input limit is far below that.
 struct TooLong;
 
 /// A piece that was joined before, and how many tokens it became. Documents
@@ -93,7 +83,7 @@ const KNOWN_FROM: usize = 4096;
 fn count(
     text: &[u8],
     table: &Table,
-    cut: impl Fn(&[u8], usize) -> Result<Option<usize>, TooLong>,
+    cut: impl Fn(&[u8], usize) -> Option<usize>,
 ) -> Result<usize, TooLong> {
     let mut merge = Merge::default();
     let room = if text.len() < KNOWN_FROM {
@@ -104,7 +94,7 @@ fn count(
     let mut known = vec![Known::default(); room];
     let (mut at, mut total) = (0, 0);
     while let Some(first) = read(text, at) {
-        let end = cut(text, at)?.filter(|end| *end > at);
+        let end = cut(text, at).filter(|end| *end > at);
         if let Some(piece) = end.and_then(|end| text.get(at..end)) {
             let hash = hash(piece);
             if table.find(hash, piece) != NONE {
@@ -144,7 +134,7 @@ fn count(
 fn pieces(
     text: &[u8],
     table: &Table,
-    cut: impl Fn(&[u8], usize) -> Result<Option<usize>, TooLong>,
+    cut: impl Fn(&[u8], usize) -> Option<usize>,
     mut found: impl FnMut(usize, &[usize]),
 ) -> Result<(), TooLong> {
     let mut merge = Merge::default();
@@ -152,7 +142,7 @@ fn pieces(
     while let Some(first) = read(text, at) {
         // Every character starts some piece. If one ever did not, the
         // reference would step over it without counting, and so does this.
-        let end = cut(text, at)?.filter(|end| *end > at);
+        let end = cut(text, at).filter(|end| *end > at);
         if let Some(piece) = end.and_then(|end| text.get(at..end)) {
             if table.rank(piece) == NONE {
                 found(at, merge.tokens(table, piece)?);
@@ -530,7 +520,6 @@ struct Blank {
     line: Option<usize>,
     /// Where its last character starts, if it has more than one.
     last: Option<usize>,
-    characters: usize,
 }
 
 fn blank(text: &[u8], start: usize) -> Option<Blank> {
@@ -538,7 +527,6 @@ fn blank(text: &[u8], start: usize) -> Option<Blank> {
         end: start,
         line: None,
         last: None,
-        characters: 0,
     };
     while let Some(c) = read(text, found.end).filter(|c| c.class == SPACE) {
         if found.end > start {
@@ -548,44 +536,23 @@ fn blank(text: &[u8], start: usize) -> Option<Blank> {
             found.line = Some(c.end);
         }
         found.end = c.end;
-        found.characters += 1;
     }
     (found.end > start).then_some(found)
-}
-
-/// The rule `\s+(?!\S)` takes a run of white space and gives the last
-/// character back if text follows. The reference's regex engine keeps a note
-/// for each character that it could give back, and fails at a million notes.
-/// It has one already when it starts this rule. The count stays the same as
-/// the reference's only if this fails where it does.
-const NOTES: usize = 999_999;
-
-/// Whether some run of white space is long enough to be refused. A run that
-/// holds line breaks may still be fine, which only cutting the text shows.
-fn long_blank(text: &[u8]) -> bool {
-    let (mut at, mut run) = (0, 0);
-    while text.len() >= NOTES
-        && let Some(c) = read(text, at)
-    {
-        run = if c.class == SPACE { run + 1 } else { 0 };
-        if run >= NOTES {
-            return true;
-        }
-        at = c.end;
-    }
-    false
 }
 
 impl Blank {
     /// What `\s+(?!\S)` leaves: all of the run at the end of the text, or
     /// all but its last character.
-    fn kept(&self, text: &[u8]) -> Result<Option<usize>, TooLong> {
-        if self.characters >= NOTES {
-            Err(TooLong)
-        } else if self.end == text.len() {
-            Ok(Some(self.end))
+    ///
+    /// The reference's regex engine keeps a note for each character that this
+    /// rule could give back, and gives up at a million notes. So it refuses
+    /// text with 999,999 white space characters in a row, which can be valid
+    /// JSON. Nothing is refused here: a longer run is cut as the rule says.
+    fn kept(&self, text: &[u8]) -> Option<usize> {
+        if self.end == text.len() {
+            Some(self.end)
         } else {
-            Ok(self.last)
+            self.last
         }
     }
 }
@@ -654,10 +621,8 @@ fn upper_word(text: &[u8], at: usize) -> Option<usize> {
 /// \s+(?!\S)
 /// \s+
 /// ```
-fn o200k(text: &[u8], at: usize) -> Result<Option<usize>, TooLong> {
-    let Some(first) = read(text, at) else {
-        return Ok(None);
-    };
+fn o200k(text: &[u8], at: usize) -> Option<usize> {
+    let first = read(text, at)?;
     // A word starts here, or after this character if it may stand before a
     // word. A mark may do both, so each rule is tried after it and then from
     // it. Any other character before a word needs a word right after it.
@@ -674,18 +639,16 @@ fn o200k(text: &[u8], at: usize) -> Result<Option<usize>, TooLong> {
         && let Some(end) = word(lower_word).or_else(|| word(upper_word))
     {
         let ending = (text.get(end) == Some(&b'\'')).then(|| contraction(text, end + 1));
-        return Ok(Some(ending.flatten().unwrap_or(end)));
+        return Some(ending.flatten().unwrap_or(end));
     }
     if let Some(end) = number(text, at).or_else(|| symbols(text, at, true)) {
-        return Ok(Some(end));
+        return Some(end);
     }
-    let Some(blank) = blank(text, at) else {
-        return Ok(None);
-    };
+    let blank = blank(text, at)?;
     if blank.line.is_some() {
-        return Ok(blank.line);
+        return blank.line;
     }
-    Ok(Some(blank.kept(text)?.unwrap_or(blank.end)))
+    Some(blank.kept(text).unwrap_or(blank.end))
 }
 
 /// Where the piece that starts here ends, by the rules of cl100k_base, as
@@ -701,32 +664,28 @@ fn o200k(text: &[u8], at: usize) -> Result<Option<usize>, TooLong> {
 /// \s+(?!\S)
 /// \s
 /// ```
-fn cl100k(text: &[u8], at: usize) -> Result<Option<usize>, TooLong> {
-    let Some(first) = read(text, at) else {
-        return Ok(None);
-    };
+fn cl100k(text: &[u8], at: usize) -> Option<usize> {
+    let first = read(text, at)?;
     if first.code == 0x27
         && let Some(end) = contraction(text, first.end)
     {
-        return Ok(Some(end));
+        return Some(end);
     }
     let start = if before_word(first) { first.end } else { at };
     let end = run(text, start, letter);
     if end > start {
-        return Ok(Some(end));
+        return Some(end);
     }
     if let Some(end) = number(text, at).or_else(|| symbols(text, at, false)) {
-        return Ok(Some(end));
+        return Some(end);
     }
-    let Some(blank) = blank(text, at) else {
-        return Ok(None);
-    };
+    let blank = blank(text, at)?;
     // `\s++$` takes a run that ends the text, whatever its length.
     if blank.end == text.len() {
-        return Ok(Some(blank.end));
+        return Some(blank.end);
     }
     if blank.line.is_some() {
-        return Ok(blank.line);
+        return blank.line;
     }
-    Ok(Some(blank.kept(text)?.unwrap_or(first.end)))
+    Some(blank.kept(text).unwrap_or(first.end))
 }

@@ -12,6 +12,10 @@ that do not, conditions, token limits, both tokenizers, --json, --stats,
 `try` and `benchmark`. Nothing is saved between runs except in the cases
 that test saved history, and those use a private folder for each program.
 The same seed always gives the same cases.
+
+One difference is expected and is counted apart: Lyot 0.1.4 and earlier
+refuse input with 999,999 white space characters in a row ("Tokenizer limit
+reached"), and later builds answer. Any other difference fails the check.
 """
 import argparse
 import json
@@ -202,13 +206,18 @@ def main():
         args, data = case(number, opts.seed)
         return number, args, data, [run(p, h, args, data) for p, h in zip(programs, homes)]
 
-    different, failed, statuses = [], 0, {}
+    different, failed, statuses, answered = [], 0, {}, 0
     try:
         with ThreadPoolExecutor(opts.jobs) as pool:
             for number, args, data, (old, new) in pool.map(both, range(opts.cases)):
                 statuses[old[0]] = statuses.get(old[0], 0) + 1
                 failed += old[0] != 0
-                if old != new:
+                if old == new:
+                    continue
+                refusal = b"Tokenizer limit reached"
+                if old[0] == 2 and refusal in old[2] and refusal not in new[2] and b" " * 999_999 in data:
+                    answered += 1
+                else:
                     different.append((number, args, data, old, new))
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -221,7 +230,11 @@ def main():
             print(f"  {name}: status {status}, stdout {out[:300]!r}, stderr {err[:300]!r}")
     if different:
         sys.exit(f"{len(different)} of {opts.cases} cases differ.")
-    print("Both programs answered alike on all of them.")
+    if answered:
+        print(f"The old program refused long white space in {answered} cases, and the new one answered.")
+        print("Both programs answered alike on all others.")
+    else:
+        print("Both programs answered alike on all of them.")
 
 
 if __name__ == "__main__":
