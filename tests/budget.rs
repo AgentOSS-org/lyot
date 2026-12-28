@@ -4,9 +4,10 @@
 //! limit on its address space. Both are the same on a busy machine as on an
 //! idle one.
 //!
-//! The budgets are about twice what the engine needs today. If one fails,
-//! find out what grew before you raise it: `benches/stages.rs` times each
-//! stage and `benches/cli.py` measures whole runs.
+//! The budgets are one and a half times to twice what the engine needs
+//! today. If one fails, find out what grew before you raise it:
+//! `benches/stages.rs` times each stage and `benches/cli.py` measures whole
+//! runs.
 #![allow(unsafe_code)] // Only for the allocator that counts, below.
 
 use lyot::engine::{self, Profile};
@@ -94,12 +95,13 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-// The budgets. Each is about twice what the engine needs today.
+// The budgets. Each is one and a half times to twice what the engine needs today.
 const FILTER_CALLS: usize = 600;
 const FILTER_BYTES: usize = 64 * 1024;
 const TRY_CALLS: usize = 3000;
 const TRY_BYTES: usize = 256 * 1024;
-const LARGE_SHARE: usize = 600;
+/// A filter of 1 MB of records holds 1.8 to 2.0 times its input today.
+const LARGE_SHARE: usize = 300;
 const TRY_SHARE: usize = 1200;
 const COUNT_CALLS: usize = 200;
 const COUNT_BYTES: usize = 256 * 1024;

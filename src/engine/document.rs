@@ -3,7 +3,11 @@
 use jiter::{Jiter, Peek};
 use serde::Serialize;
 use serde_json::value::RawValue;
-use std::collections::BTreeMap;
+use std::{
+    borrow::{Borrow, Cow},
+    collections::BTreeMap,
+    rc::Rc,
+};
 
 /// Bounds memory, since one byte of input can become a value.
 const VALUES: usize = 2_000_000;
@@ -15,11 +19,24 @@ const VALUES: usize = 2_000_000;
 /// the size of its text. This holds exactly the fields there are, and reads
 /// like the map that it replaces.
 #[derive(Debug)]
-pub(super) struct Fields<'a>(Vec<(String, Node<'a>)>);
+pub(super) struct Fields<'a>(Vec<(Name, Node<'a>)>);
+
+/// The name of a field. Records repeat their names, so the objects that were
+/// read with one name share a single copy of it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Name(Rc<String>);
+
+impl Borrow<str> for Name {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
 
 impl<'a> Fields<'a> {
     pub(super) fn get(&self, key: &str) -> Option<&Node<'a>> {
-        let at = self.0.binary_search_by(|(name, _)| name.as_str().cmp(key));
+        let at = self
+            .0
+            .binary_search_by(|(name, _)| name.0.as_str().cmp(key));
         at.ok()
             .and_then(|at| self.0.get(at))
             .map(|(_, value)| value)
@@ -42,7 +59,7 @@ impl<'a> Fields<'a> {
     }
 
     pub(super) fn keys(&self) -> impl ExactSizeIterator<Item = &String> + Clone {
-        self.0.iter().map(|(name, _)| name)
+        self.0.iter().map(|(name, _)| &*name.0)
     }
 
     pub(super) fn values(&self) -> impl ExactSizeIterator<Item = &Node<'a>> + Clone {
@@ -55,12 +72,12 @@ type Pair<'f, 'a> = (&'f String, &'f Node<'a>);
 impl<'f, 'a> IntoIterator for &'f Fields<'a> {
     type Item = Pair<'f, 'a>;
     type IntoIter = std::iter::Map<
-        std::slice::Iter<'f, (String, Node<'a>)>,
-        fn(&'f (String, Node<'a>)) -> Pair<'f, 'a>,
+        std::slice::Iter<'f, (Name, Node<'a>)>,
+        fn(&'f (Name, Node<'a>)) -> Pair<'f, 'a>,
     >;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter().map(|(name, value)| (name, value))
+        self.0.iter().map(|(name, value)| (&*name.0, value))
     }
 }
 
@@ -74,8 +91,8 @@ impl Serialize for Fields<'_> {
 /// where a new one moves the later ones along. That would take too long for
 /// an object with many thousands, so a large one is gathered in a map first.
 enum Growing<'a> {
-    Few(Vec<(String, Node<'a>)>),
-    Many(BTreeMap<String, Node<'a>>),
+    Few(Vec<(Name, Node<'a>)>),
+    Many(BTreeMap<Name, Node<'a>>),
 }
 
 /// The most fields that are kept in order by moving them.
@@ -86,14 +103,14 @@ impl<'a> Growing<'a> {
     fn place(&self, key: &str) -> Option<usize> {
         match self {
             Self::Few(list) => list
-                .binary_search_by(|(name, _)| name.as_str().cmp(key))
+                .binary_search_by(|(name, _)| name.0.as_str().cmp(key))
                 .err(),
             Self::Many(map) => (!map.contains_key(key)).then_some(0),
         }
     }
 
     /// Add a field at the place that `place` gave for its name.
-    fn put(&mut self, place: usize, key: String, value: Node<'a>) {
+    fn put(&mut self, place: usize, key: Name, value: Node<'a>) {
         match self {
             Self::Few(list) if list.len() < FEW => list.insert(place.min(list.len()), (key, value)),
             Self::Few(list) => {
@@ -118,51 +135,105 @@ impl<'a> Growing<'a> {
     }
 }
 
+/// Names that were read lately, each at a place that its bytes choose. A
+/// name that comes again is found there and shared. One that lands on a
+/// place in use takes it over, so this stays small whatever the input holds.
+struct Names(Vec<Option<Name>>);
+
+impl Names {
+    /// Room in proportion to the input, since a short one has few names.
+    fn new(input: &str) -> Self {
+        let room = (input.len() / 64).next_power_of_two().clamp(16, 1024);
+        Self(vec![None; room])
+    }
+
+    fn share(&mut self, key: &str) -> Name {
+        let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        // The top bits of this product depend on every bit of the hash.
+        let spread = hash.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32;
+        let place = usize::try_from(spread).unwrap_or(0) & (self.0.len() - 1);
+        let slot = self.0.get_mut(place);
+        if let Some(Some(known)) = &slot
+            && known.0.as_str() == key
+        {
+            return known.clone();
+        }
+        let name = Name(Rc::new(key.to_owned()));
+        if let Some(slot) = slot {
+            *slot = Some(name.clone());
+        }
+        name
+    }
+}
+
+/// This text as a part of the input, if that is where the reader found it:
+/// it reads a string without escapes in place. One with escapes it writes
+/// out elsewhere, and that has to be copied.
+fn lent<'a>(input: &'a str, text: &str) -> Option<&'a str> {
+    let start = text.as_ptr().addr().checked_sub(input.as_ptr().addr())?;
+    input.get(start..start.checked_add(text.len())?)
+}
+
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(super) enum Node<'a> {
     Object(Fields<'a>),
     Array(Vec<Self>),
-    Text(String),
+    Text(Cow<'a, str>),
     Literal(&'a RawValue),
+}
+
+/// What reading one document keeps at hand.
+struct Reading<'a> {
+    input: &'a str,
+    /// How many more values may be read.
+    remaining: usize,
+    names: Names,
 }
 
 impl<'a> Node<'a> {
     pub(super) fn parse(input: &'a str) -> Result<Self, String> {
         let mut parser = Jiter::new(input.as_bytes());
-        let node = Self::read(&mut parser, 0, &mut { VALUES })?;
+        let mut reading = Reading {
+            input,
+            remaining: VALUES,
+            names: Names::new(input),
+        };
+        let node = Self::read(&mut parser, 0, &mut reading)?;
         parser.finish().map_err(|_| syntax(&parser))?;
         Ok(node)
     }
 
-    fn read(p: &mut Jiter<'a>, depth: usize, remaining: &mut usize) -> Result<Self, String> {
+    fn read(p: &mut Jiter<'a>, depth: usize, reading: &mut Reading<'a>) -> Result<Self, String> {
         let kind = p.peek().map_err(|_| syntax(p))?;
-        if (depth >= 64 && matches!(kind, Peek::Array | Peek::Object)) || *remaining == 0 {
+        if (depth >= 64 && matches!(kind, Peek::Array | Peek::Object)) || reading.remaining == 0 {
             return Err(problem(
                 "Document is too complex",
                 "Limit input to 64 levels and 2,000,000 values.",
             ));
         }
-        *remaining -= 1;
+        reading.remaining -= 1;
         match kind {
             Peek::Object => {
                 let mut fields = Growing::Few(Vec::new());
                 let mut next = p
                     .known_object()
-                    .map(|key| key.map(str::to_owned))
+                    .map(|key| key.map(|key| reading.names.share(key)))
                     .map_err(|_| syntax(p))?;
                 while let Some(key) = next {
-                    let Some(place) = fields.place(&key) else {
+                    let Some(place) = fields.place(&key.0) else {
                         return Err(problem(
                             format!("Duplicate key at {}", p.current_position()),
                             "Use unique keys in each object.",
                         ));
                     };
-                    let value = Self::read(p, depth + 1, remaining)?;
+                    let value = Self::read(p, depth + 1, reading)?;
                     fields.put(place, key, value);
                     next = p
                         .next_key()
-                        .map(|key| key.map(str::to_owned))
+                        .map(|key| key.map(|key| reading.names.share(key)))
                         .map_err(|_| syntax(p))?;
                 }
                 Ok(Self::Object(fields.done()))
@@ -171,7 +242,7 @@ impl<'a> Node<'a> {
                 let mut values = Vec::new();
                 let mut next = p.known_array().map_err(|_| syntax(p))?;
                 while next.is_some() {
-                    values.push(Self::read(p, depth + 1, remaining)?);
+                    values.push(Self::read(p, depth + 1, reading)?);
                     next = p.array_step().map_err(|_| syntax(p))?;
                 }
                 values.shrink_to_fit();
@@ -179,7 +250,10 @@ impl<'a> Node<'a> {
             }
             Peek::String => p
                 .known_str()
-                .map(|s| Self::Text(s.to_owned()))
+                .map(|text| match lent(reading.input, text) {
+                    Some(part) => Self::Text(Cow::Borrowed(part)),
+                    None => Self::Text(Cow::Owned(text.to_owned())),
+                })
                 .map_err(|_| syntax(p)),
             _ => {
                 let start = p.current_index();
@@ -331,6 +405,137 @@ mod tests {
                     "{count}"
                 );
             }
+        }
+    }
+
+    /// Every piece of text in a document, in the order of reading, and
+    /// whether it is a part of the input.
+    fn texts<'n>(node: &'n Node<'_>, out: &mut Vec<(&'n str, bool)>) {
+        match node {
+            Node::Object(fields) => fields.values().for_each(|value| texts(value, out)),
+            Node::Array(values) => values.iter().for_each(|value| texts(value, out)),
+            Node::Text(text) => out.push((text, matches!(text, Cow::Borrowed(_)))),
+            Node::Literal(_) => {}
+        }
+    }
+
+    #[test]
+    fn text_without_escapes_is_a_part_of_the_input() {
+        let input = r#"["plain","","naïve 東京 😀","tab\there","\u00e9","a\"b","\\","end"]"#;
+        let node = Node::parse(input).unwrap();
+        let mut found = Vec::new();
+        texts(&node, &mut found);
+        let wanted = [
+            ("plain", true),
+            ("", true),
+            ("naïve 東京 😀", true),
+            ("tab\there", false),
+            ("é", false),
+            ("a\"b", false),
+            ("\\", false),
+            ("end", true),
+        ];
+        let range = input.as_bytes().as_ptr_range();
+        for (text, part) in &found {
+            if *part && !text.is_empty() {
+                assert!(range.contains(&text.as_ptr()), "{text} is not in the input");
+            }
+        }
+        // Nothing has to be copied to hold no text at all.
+        let found: Vec<_> = found
+            .into_iter()
+            .map(|(text, part)| (text, part || text.is_empty()))
+            .collect();
+        assert_eq!(found, wanted);
+        // The copy of one text never passes for a part of another input.
+        assert_eq!(lent(input, &String::from("plain")), None);
+        assert_eq!(lent(input, input.get(2..7).unwrap()), Some("plain"));
+    }
+
+    #[test]
+    fn text_reads_the_same_lent_or_copied() {
+        let words = [
+            "a",
+            "é",
+            "\\n",
+            "\\\"",
+            "\\u00e9",
+            "\\ud83d\\ude00",
+            " ",
+            "東",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut input = String::from("[");
+        for item in 0..400 {
+            input += if item == 0 { "\"" } else { ",\"" };
+            for _ in 0..seed % 7 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                input += words[(seed >> 20) as usize % words.len()];
+            }
+            seed = seed.rotate_left(9) ^ item;
+            input += "\"";
+        }
+        input += "]";
+        let node = Node::parse(&input).unwrap();
+        let mut found = Vec::new();
+        texts(&node, &mut found);
+        let wanted: Vec<String> = serde_json::from_str(&input).unwrap();
+        assert_eq!(found.len(), 400);
+        assert!(found.iter().map(|(text, _)| *text).eq(wanted.iter()));
+        assert!(found.iter().any(|(_, lent)| *lent) && found.iter().any(|(_, lent)| !*lent));
+        // What is written again is what a full copy would write.
+        assert_eq!(
+            serde_json::to_string(&node).unwrap(),
+            serde_json::to_string(&wanted).unwrap()
+        );
+    }
+
+    #[test]
+    fn records_share_the_names_of_their_fields() {
+        let input = r#"[{"id":1,"na\u006de":"a"},{"name":"b","id":2},{"id":3,"other":{"id":4}}]"#;
+        let node = Node::parse(input).unwrap();
+        let Node::Array(records) = &node else {
+            panic!("not a list");
+        };
+        let names = |node: &Node<'_>| match node {
+            Node::Object(fields) => fields.0.iter().map(|(name, _)| name.clone()).collect(),
+            _ => Vec::new(),
+        };
+        let all: Vec<Vec<Name>> = records.iter().map(names).collect();
+        let first = &all[0];
+        assert_eq!(first[0].0.as_str(), "id");
+        assert_eq!(first[1].0.as_str(), "name");
+        for record in &all[1..] {
+            assert!(Rc::ptr_eq(&record[0].0, &first[0].0), "id is held twice");
+        }
+        // A name that was written with an escape is the same name.
+        assert!(Rc::ptr_eq(&all[1][1].0, &first[1].0), "name is held twice");
+        let inner = names(records[2].field("other").unwrap());
+        assert!(Rc::ptr_eq(&inner[0].0, &first[0].0));
+    }
+
+    /// More names than there is room to remember, each used by two records,
+    /// with other names in between that take their places.
+    #[test]
+    fn a_name_that_lost_its_place_is_still_the_right_name() {
+        for count in [1, 15, 16, 17, 300, 5000] {
+            let record = |from: usize| {
+                let fields: Vec<_> = (0..3)
+                    .map(|place| format!("\"n{}p{place}\":{from}", (from + place) % count))
+                    .collect();
+                format!("{{{}}}", fields.join(","))
+            };
+            let records: Vec<_> = (0..count * 2).map(|i| record(i * 7)).collect();
+            let input = format!("[{}]", records.join(","));
+            let node = Node::parse(&input).unwrap();
+            let wanted: serde_json::Value = serde_json::from_str(&input).unwrap();
+            assert_eq!(
+                serde_json::to_string(&node).unwrap(),
+                serde_json::to_string(&wanted).unwrap(),
+                "{count}"
+            );
         }
     }
 }
