@@ -130,15 +130,26 @@ fn ended(child: &mut Child) -> Option<ExitStatus> {
     }
 }
 
-/// Lyot, started with one signal ignored (`SIG_IGN`) or left to do what it
-/// usually does (`SIG_DFL`), whatever the caller of these tests ignores.
-fn lyot_with(home: &Home, signal: Signal, how: &str) -> Command {
+/// A program, started with one signal ignored (`SIG_IGN`) or left to do what
+/// it usually does (`SIG_DFL`). Lyot keeps a signal ignored that its caller
+/// ignored, so a test that sends one sets it first. The tests then do not
+/// depend on what their own caller ignores.
+fn with_signal(home: &Home, signal: Signal, how: &str, program: &str) -> Command {
+    let line = setting(signal, how, program);
+    let mut command = home.command(&line[0]);
+    command.args(&line[1..]);
+    command
+}
+
+/// The start of a command line that sets one signal and turns into `program`.
+fn setting(signal: Signal, how: &str, program: &str) -> Vec<String> {
     let set = "import os, signal, sys
 signal.signal(int(sys.argv[2]), getattr(signal, sys.argv[1]))
-os.execv(sys.argv[3], sys.argv[3:])";
-    let mut command = home.command("python3");
-    command.args(["-I", "-c", set, how, &signal.as_raw().to_string(), LYOT]);
-    command
+os.execvp(sys.argv[3], sys.argv[3:])";
+    let number = signal.as_raw().to_string();
+    ["python3", "-I", "-c", set, how, &number, program]
+        .map(String::from)
+        .to_vec()
 }
 
 /// The parent of a process, or nothing if there is no such process.
@@ -250,11 +261,14 @@ fn a_rules_file_opens_without_openat2() {
 
 #[test]
 fn every_signal_that_stops_lyot_stops_the_command() {
-    // The last one is Ctrl+\ on a keyboard.
-    for signal in [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT] {
+    // The last one is Ctrl+\ on a keyboard. Lyot takes it only where it can
+    // tell that its caller did not have it ignored, and only Linux says.
+    let quit = cfg!(target_os = "linux").then_some(Signal::QUIT);
+    let signals = [Signal::INT, Signal::TERM, Signal::HUP];
+    for signal in signals.into_iter().chain(quit) {
         let home = Home::new();
         let list = home.path.join("pids");
-        let started = lyot_with(&home, signal, "SIG_DFL")
+        let started = with_signal(&home, signal, "SIG_DFL", LYOT)
             .args(["--stateless", "run", "--timeout", "30", "--", "sh", "-c"])
             .arg("sleep 600 & echo $$ $! > \"$0\"; wait")
             .arg(&list)
@@ -284,8 +298,7 @@ fn once_the_command_is_over_a_signal_ends_lyot_as_usual() {
             .map(|n| format!(r#"{{"id":{n},"name":"row {n}","state":"waiting"}}"#))
             .collect();
         assert!(fs::write(&data, format!("[{}]", rows.join(","))).is_ok());
-        let started = home
-            .command(LYOT)
+        let started = with_signal(&home, signal, "SIG_DFL", LYOT)
             .args(["--stateless", "run", "--", "sh", "-c"])
             .arg("echo $$ > \"$1\"; exec cat \"$0\"")
             .args([&data, &list])
@@ -336,9 +349,13 @@ fn as_the_first_process_of_a_sandbox_lyot_leaves_by_itself() {
             .collect();
         assert!(fs::write(&data, format!("[{}]", rows.join(","))).is_ok());
         let number = signal.as_raw();
+        // The signal is set inside the sandbox: `unshare` of util-linux
+        // 2.37 starts its program with SIGINT and SIGTERM ignored.
         let started = home
             .command("unshare")
-            .args(["-Urpf", "--mount-proc", LYOT, "--stateless", "run", "--"])
+            .args(["-Urpf", "--mount-proc"])
+            .args(setting(signal, "SIG_DFL", LYOT))
+            .args(["--stateless", "run", "--"])
             .args(["sh", "-c", script])
             .arg(&data)
             .arg(number.to_string())
@@ -387,8 +404,7 @@ fn a_process_that_left_the_group_does_not_outlive_the_command() {
     for stop in ["timeout", "signal"] {
         let home = Home::new();
         let (group, session) = (home.path.join("group"), home.path.join("session"));
-        let started = home
-            .command(LYOT)
+        let started = with_signal(&home, Signal::TERM, "SIG_DFL", LYOT)
             .args(["--stateless", "run", "--timeout"])
             .arg(if stop == "timeout" { "1" } else { "30" })
             .args(["--", "sh", "-c", escape])
@@ -441,8 +457,7 @@ fn a_daemon_that_the_command_started_lives_on() {
     for stop in ["timeout", "signal"] {
         let home = Home::new();
         let list = home.path.join("pids");
-        let started = home
-            .command(LYOT)
+        let started = with_signal(&home, Signal::TERM, "SIG_DFL", LYOT)
             .args(["--stateless", "run", "--timeout"])
             .arg(if stop == "timeout" { "2" } else { "30" })
             .args(["--", "sh", "-c"])
@@ -492,8 +507,7 @@ fn the_jobs_of_a_shell_that_became_lyot_are_left_alone() {
         for stop in ["timeout", "signal"] {
             let home = Home::new();
             let list = home.path.join("pids");
-            let started = home
-                .command(shell)
+            let started = with_signal(&home, Signal::TERM, "SIG_DFL", shell)
                 .args(["-c", &script, LYOT])
                 .arg(&list)
                 .arg(if stop == "timeout" { "3" } else { "30" })
@@ -630,7 +644,7 @@ fn numbers_from_the_proc_of_another_sandbox_stop_nothing() {
 fn a_caller_that_ignores_sigchld_gets_the_result() {
     let home = Home::new();
     let done = finish(
-        lyot_with(&home, Signal::CHILD, "SIG_IGN")
+        with_signal(&home, Signal::CHILD, "SIG_IGN", LYOT)
             .args(["--stateless", "run", "--", "sh", "-c"])
             .arg(r#"echo '{"ok":1}'"#),
         "",
@@ -644,40 +658,43 @@ fn a_caller_that_ignores_sigchld_gets_the_result() {
     );
 }
 
-/// A shell without job control starts `command &` with Ctrl+\ ignored, so
-/// that the key does not reach what runs in the background. Lyot would not
-/// end alone then, so it has no reason to take the signal, and leaves it
-/// ignored as 0.1.4 did. Only Linux tells Lyot what the caller ignored.
+/// `nohup` starts its program with SIGHUP ignored, and a shell without job
+/// control starts `command &` with Ctrl+C and Ctrl+\ ignored, so that the
+/// keys do not reach what runs in the background. A signal that was ignored
+/// when Lyot started stays ignored, and the run goes on. Only Linux tells
+/// Lyot what its caller ignored.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_caller_that_ignores_sigquit_keeps_its_run() {
-    let home = Home::new();
-    let list = home.path.join("pids");
-    let started = lyot_with(&home, Signal::QUIT, "SIG_IGN")
-        .args(["--stateless", "run", "--timeout", "20", "--", "sh", "-c"])
-        .arg(r#"echo $$ > "$0"; sleep 1; echo '{"ok":1}'"#)
-        .arg(&list)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let Ok(lyot) = started else {
-        panic!("cannot start lyot");
-    };
-    // The command runs, so Lyot is there and has made its arrangements.
-    let command = pids(&list, 1);
-    assert!(kill_process(Pid::from_child(&lyot), Signal::QUIT).is_ok());
-    let Ok(done) = lyot.wait_with_output() else {
-        panic!("lyot did not end");
-    };
-    let errors = String::from_utf8_lossy(&done.stderr);
-    assert!(all_gone(&command), "the command still runs");
-    assert!(done.status.success(), "{errors}");
-    assert_eq!(
-        String::from_utf8_lossy(&done.stdout).trim(),
-        r#"{"ok":1}"#,
-        "{errors}"
-    );
+fn a_signal_the_caller_ignored_stays_ignored() {
+    for signal in [Signal::HUP, Signal::INT, Signal::QUIT, Signal::TERM] {
+        let home = Home::new();
+        let list = home.path.join("pids");
+        let started = with_signal(&home, signal, "SIG_IGN", LYOT)
+            .args(["--stateless", "run", "--timeout", "20", "--", "sh", "-c"])
+            .arg(r#"echo $$ > "$0"; sleep 0.5; echo '{"ok":1}'"#)
+            .arg(&list)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let Ok(lyot) = started else {
+            panic!("cannot start lyot");
+        };
+        // The command runs, so Lyot is there and has made its arrangements.
+        let command = pids(&list, 1);
+        assert!(kill_process(Pid::from_child(&lyot), signal).is_ok());
+        let Ok(done) = lyot.wait_with_output() else {
+            panic!("lyot did not end");
+        };
+        let errors = String::from_utf8_lossy(&done.stderr);
+        assert!(all_gone(&command), "{signal:?}: the command still runs");
+        assert!(done.status.success(), "{signal:?}: {errors}");
+        assert_eq!(
+            String::from_utf8_lossy(&done.stdout).trim(),
+            r#"{"ok":1}"#,
+            "{signal:?}: {errors}"
+        );
+    }
 }
 
 /// A command that ends in time may leave a helper running, as before.

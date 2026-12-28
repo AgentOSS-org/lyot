@@ -263,14 +263,15 @@ mod platform {
         // end it, and the attempt ends in a crash. There Lyot leaves by
         // itself, with the status a shell reports for the signal.
         //
-        // A caller that had Ctrl+\ ignored keeps that, as with 0.1.4, which
-        // did not take this signal at all: Lyot does not end alone then.
+        // A signal that was ignored when Lyot started stays ignored: its
+        // caller asked for that, as `nohup` does and a shell for `command &`.
         pub(super) fn new() -> Result<Self, String> {
             let failed = "Could not register cancellation handlers.";
             let asked = Arc::new(AtomicUsize::new(0));
             let over = Arc::new(AtomicBool::new(false));
+            let left = left_alone();
             for signal in [SIGTERM, SIGINT, SIGHUP, SIGQUIT] {
-                if signal == SIGQUIT && quit_is_ignored() {
+                if left & (1 << (signal - 1)) != 0 {
                     continue;
                 }
                 let number = usize::try_from(signal).map_err(|_| failed)?;
@@ -341,21 +342,25 @@ mod platform {
         }
     }
 
-    /// Whether the caller started Lyot with SIGQUIT ignored. Linux says so
-    /// in a file. Other systems only tell code that the compiler cannot
-    /// check, so there the answer is no.
+    /// The signals that Lyot leaves as it finds them, one bit each, the
+    /// lowest for signal 1: those that were ignored when Lyot started. Linux
+    /// says so in a file.
     #[cfg(target_os = "linux")]
-    fn quit_is_ignored() -> bool {
+    fn left_alone() -> u64 {
         let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
         let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
         let ignored = ignored.and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok());
-        // The lowest bit stands for signal 1.
-        ignored.is_some_and(|mask| mask & (1 << (SIGQUIT - 1)) != 0)
+        ignored.unwrap_or(0)
     }
 
+    /// Other systems tell a program what is ignored only through code that
+    /// the compiler cannot check. There Lyot takes the three signals that
+    /// 0.1.4 took, ignored or not, and leaves Ctrl+\ alone as 0.1.4 did:
+    /// taking it would stop the command of a caller that has it ignored.
+    /// The price is that Ctrl+\ there still ends Lyot and not the command.
     #[cfg(not(target_os = "linux"))]
-    fn quit_is_ignored() -> bool {
-        false
+    fn left_alone() -> u64 {
+        1 << (SIGQUIT - 1)
     }
 
     /// A process can leave the group of the command, as the `timeout` of
