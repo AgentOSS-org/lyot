@@ -1,6 +1,7 @@
 //! `lyot skill install`, `uninstall` and `status`. Copies the built-in guide to the folders where
 //! agents look for skills. Nothing is downloaded.
 use clap::{Args, Subcommand, ValueEnum};
+use rand::{RngCore, rngs::OsRng};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -216,7 +217,11 @@ fn inspect(base: &Path, folder: &str, guide: &str, project: bool) -> Result<Stat
 fn write(path: &Path, guide: &str) -> io::Result<()> {
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(dir)?;
-    let temporary = dir.join(format!(".SKILL.md.{:016x}", rand::random::<u64>()));
+    let mut random = [0; 8];
+    OsRng
+        .try_fill_bytes(&mut random)
+        .map_err(|_| io::ErrorKind::Other)?;
+    let temporary = dir.join(format!(".SKILL.md.{:016x}", u64::from_ne_bytes(random)));
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
