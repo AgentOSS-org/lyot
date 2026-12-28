@@ -55,6 +55,13 @@ export PATH="$PWD/target/release:$PATH"
 lyot demo
 ```
 
+In PowerShell, the last two lines are:
+
+```powershell
+$env:Path = "$PWD\target\release;$env:Path"
+lyot demo
+```
+
 </details>
 
 <details>
@@ -147,6 +154,13 @@ curl -fsSL https://get.lyot.dev/examples/build-report.json |
   lyot --stateless --stats --rows /failures --keep job,error --format table
 ```
 
+In PowerShell:
+
+```powershell
+curl.exe -fsSL https://get.lyot.dev/examples/build-report.json |
+  lyot --stateless --stats --rows /failures --keep job,error --format table
+```
+
 Lyot reads the `/failures` list and keeps two fields per job. `--stateless` skips saved profiles and history. `--stats` prints token counts separately from the JSON, shown here with spacing added.
 
 ```json
@@ -164,9 +178,17 @@ Need the logs? Change the selection to `--keep job,error,run` to see the run IDs
 
 ## Use Lyot with your tools
 
-- [Connect an agent](docs/agent.md) to filter tool responses automatically with the OpenCode hook.
+Teach Claude Code, Codex, OpenCode, Cursor, Gemini CLI and others when to filter, with one command:
+
+```sh
+lyot skill install
+```
+
+It copies a short guide that is built into `lyot`, and `lyot skill uninstall` removes it. See [which agents read it](docs/agent.md#add-the-skill).
+
+- [Connect Claude Code](docs/agent.md#connect-claude-code) or [OpenCode](docs/agent.md#connect-opencode) to filter chosen tool results automatically with a hook.
 - [Compare token usage](https://lyot.dev/dashboard-tour) across a team.
 
-Remove secrets before filtering. The OpenCode hook can pass through the original response. See [security](SECURITY.md) and [local storage](docs/storage.md).
+Remove secrets before filtering. The hooks can pass through the original response. See [security](SECURITY.md) and [local storage](docs/storage.md).
 
 [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Apache 2.0](LICENSE) + [CLA](https://github.com/AgentOSS-org/.github/blob/main/CLA.md) · [Notice](NOTICE) · [AgentOSS](https://agentoss.org/)
