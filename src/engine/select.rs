@@ -215,7 +215,7 @@ impl Number {
         if !digits(whole) || !digits(part) || part.is_empty() {
             return None;
         }
-        // Without a digit it is no number: an empty value is not zero.
+        // No digits at all is empty text or a word, as in e5, and never zero.
         if whole.len() > 1 && whole.starts_with('0') || mantissa.is_empty() {
             return None;
         }

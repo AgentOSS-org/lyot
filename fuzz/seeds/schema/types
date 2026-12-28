@@ -1,0 +1,9 @@
+/checks
+run
+id
+---
+{"checks":[{"name":"unit","result":"passed","run":7842},{"name":"lint","result":"failed","run":7843}]}
+---
+{"checks":[{"name":"unit","result":"passed","run":7842},{"name":"lint","extra":null,"result":"failed","run":"7843"}]}
+---
+{"":{"types":["array","null"],"required":false},"/*":{"types":["integer","number","string","boolean"],"required":false}}

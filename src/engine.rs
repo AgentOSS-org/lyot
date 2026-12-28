@@ -37,10 +37,11 @@ pub fn text(mut data: Vec<u8>) -> Option<String> {
             .is_empty()
             .then(|| char::decode_utf16(units).collect::<Result<_, _>>().ok())?;
     }
-    // Windows PowerShell can add the mark more than once.
-    while data.starts_with(b"\xef\xbb\xbf") {
-        data.drain(..3);
-    }
+    // Windows PowerShell can add the mark more than once. Drop them together,
+    // because each removal moves everything after it.
+    let marks = data.as_chunks::<3>().0.iter();
+    let marks = marks.take_while(|c| *c == b"\xef\xbb\xbf").count();
+    data.drain(..marks * 3);
     String::from_utf8(data).ok()
 }
 pub const TOO_LARGE: &str = "Input exceeds 64 MiB. Ask for fewer records.";

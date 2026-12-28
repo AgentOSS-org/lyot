@@ -36,6 +36,7 @@ signal-hook = "0.4"
 lyot-windows = { path = "crates/lyot-windows" }
 [dev-dependencies]
 fancy-regex = "0.19.2"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 regex-syntax = "0.8.12"
 tempfile = "3.27"
 tiktoken-rs = "0.12.1"
