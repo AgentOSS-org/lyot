@@ -23,7 +23,7 @@ serde_urlencoded = "0.7"
 axum = { version = "0.8", default-features = false, features = ["http1","tokio","json","query"] }
 clap = { version = "4.6", features = ["derive"] }
 jiter = { version = "0.21", default-features = false }
-rand = "0.8"
+rand = { version = "0.8", default-features = false, features = ["getrandom"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
