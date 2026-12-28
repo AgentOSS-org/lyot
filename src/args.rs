@@ -1,8 +1,30 @@
 use clap::{
     Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand,
+    builder::{PossibleValue, PossibleValuesParser, TypedValueParser},
     error::{ContextKind, ErrorKind},
 };
 use std::{ffi::OsString, path::PathBuf};
+
+/// People and agents guess json, so it is another name for compact. Only
+/// compact is ever saved, because older clients refuse a profile with json.
+fn canonical(format: String) -> String {
+    if format == "json" {
+        "compact".into()
+    } else {
+        format
+    }
+}
+
+fn formats() -> impl TypedValueParser<Value = String> {
+    PossibleValuesParser::new([
+        PossibleValue::new("auto"),
+        PossibleValue::new("compact").alias("json"),
+        PossibleValue::new("chat"),
+        PossibleValue::new("table"),
+        PossibleValue::new("lines"),
+    ])
+    .map(canonical)
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -57,8 +79,8 @@ pub struct Cli {
     /// Show token counts, source and run ID on stderr.
     #[arg(long, global = true)]
     pub stats: bool,
-    /// Output format. Profile update saves view options for future runs.
-    #[arg(long,global=true,value_parser=["auto","compact","chat","table","lines"])]
+    /// Output format. json means compact. Profile update saves view options for future runs.
+    #[arg(long, global = true, value_parser = formats())]
     pub format: Option<String>,
     /// Tokenizer for local counts.
     #[arg(long,global=true,value_parser=["o200k_base","cl100k_base"])]
@@ -426,6 +448,7 @@ for retained history only. Use lyot usage to see each source."
     /// Set a source output format.
     Format {
         source: String,
+        #[arg(value_parser = |view: &str| Ok::<_, String>(canonical(view.into())))]
         view: String,
         #[command(flatten)]
         attribution: Attribution,
@@ -574,5 +597,29 @@ mod tests {
                 .as_deref(),
             Some("ci")
         );
+    }
+
+    #[test]
+    fn json_is_another_name_for_compact() {
+        for typed in ["auto", "compact", "chat", "table", "lines", "json"] {
+            let saved = if typed == "json" { "compact" } else { typed };
+            for args in [
+                vec!["lyot", "--format", typed],
+                vec!["lyot", "demo", "--format", typed],
+                vec!["lyot", "profile", "update", "ci", "--format", typed],
+                vec!["lyot", "run", "--format", typed, "--", "cat"],
+            ] {
+                let opts = Cli::try_parse_from(args).expect("format");
+                assert_eq!(opts.format.as_deref(), Some(saved));
+            }
+            let opts = Cli::try_parse_from(["lyot", "format", "ci", typed]).expect("format");
+            assert!(matches!(opts.command, Some(Action::Format { view, .. }) if view == saved));
+        }
+        for typed in ["JSON", "yaml", ""] {
+            assert!(Cli::try_parse_from(["lyot", "--format", typed]).is_err());
+        }
+        // What belongs to the wrapped program stays as typed.
+        let run = Cli::try_parse_from(["lyot", "run", "--", "gh", "--format", "json"]);
+        assert!(run.expect("run").format.is_none());
     }
 }
