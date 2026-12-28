@@ -660,3 +660,192 @@ fn marked_text_from_windows_tools_is_read() {
         assert_eq!(text(bad), None);
     }
 }
+
+#[test]
+fn a_schema_tells_every_kind_of_value_apart() {
+    use super::contract::Shape;
+    let shape = |s: &str| Shape::inspect(s).expect("valid shape");
+    let seen = shape(
+        r#"{"a":null,"b":true,"c":false,"d":7,"e":7.5,"f":"x","g":[],"h":{},"i":1e3,"j":1E3}"#,
+    );
+    let text = seen.canonical().expect("serialized");
+    for (path, kind) in [
+        ("/a", "null"),
+        ("/b", "boolean"),
+        ("/c", "boolean"),
+        ("/d", "integer"),
+        ("/e", "number"),
+        ("/f", "string"),
+        ("/g", "array"),
+        ("/h", "object"),
+        ("/i", "number"),
+        ("/j", "number"),
+    ] {
+        let field = format!(r#""{path}":{{"types":["{kind}"],"required":true}}"#);
+        assert!(text.contains(&field), "{path} is not {kind} in {text}");
+    }
+    // A number that turns into null, or a flag into a number, is a change.
+    let before = shape(r#"[{"n":1,"ok":true}]"#);
+    for (sample, changes) in [
+        (r#"[{"n":2,"ok":false}]"#, 0),
+        (r#"[{"n":null,"ok":true}]"#, 1),
+        (r#"[{"n":1,"ok":1.5}]"#, 1),
+        (r#"[{"n":1,"ok":null}]"#, 1),
+    ] {
+        assert_eq!(before.diff(&shape(sample)).count, changes, "{sample}");
+    }
+}
+
+#[test]
+fn schema_limits_sit_exactly_where_they_say() {
+    use super::contract::Shape;
+    const LIMIT: &str = "Schema exceeds inspection limits. Use a smaller, representative input. No partial schema was accepted.";
+    let refused = |input: &str| Shape::inspect(input).err().unwrap_or_default();
+    let fields = |count: usize, width: usize| {
+        let all: Vec<String> = (0..count).map(|n| format!(r#""{n:0width$}":0"#)).collect();
+        format!("{{{}}}", all.join(","))
+    };
+
+    // Work: the path lengths of all values add up to 8 MiB at most. A list
+    // under a key of 2110 bytes costs 2111 and each item 2113, so 3969 items
+    // come to exactly 8 MiB.
+    let list = |items: usize| {
+        format!(
+            r#"{{"{}":[{}]}}"#,
+            "k".repeat(2110),
+            vec!["0"; items].join(",")
+        )
+    };
+    assert_eq!(refused(&list(3969)), "");
+    assert_eq!(refused(&list(3970)), LIMIT);
+
+    // One path: 4096 bytes at most.
+    let nested = |inner: usize| {
+        format!(
+            r#"{{"{}":{{"{}":0}}}}"#,
+            "a".repeat(4000),
+            "b".repeat(inner)
+        )
+    };
+    assert_eq!(refused(&nested(94)), "");
+    assert_eq!(refused(&nested(95)), LIMIT);
+
+    // One key: 4096 bytes at most. At that length its path is a byte too long.
+    assert_eq!(refused(&fields(1, 4096)), LIMIT);
+    assert!(refused(&fields(1, 4097)).starts_with("Unsupported field name"));
+
+    // A long list has one path, however many values it holds.
+    assert_eq!(refused(&format!("[{}]", vec!["0"; 70_000].join(","))), "");
+
+    // The distinct paths: 128 KiB at most, counted as each one is first seen.
+    // 32 paths of 4096 bytes are exactly that, so reading goes on to the
+    // field that no schema may hold. One more path stops it before that.
+    let wide = |count: usize| {
+        format!(
+            "{}{}",
+            fields(count, 4095).trim_end_matches('}'),
+            r#","z\u0001":0}"#
+        )
+    };
+    assert!(refused(&wide(32)).starts_with("Unsupported field name"));
+    assert_eq!(refused(&wide(33)), LIMIT);
+
+    // 2048 paths at most: the document and 2047 fields.
+    assert_eq!(refused(&fields(2047, 4)), "");
+    assert_eq!(refused(&fields(2048, 4)), LIMIT);
+
+    // The written schema: 128 KiB at most, even when its paths are short.
+    assert_eq!(refused(&fields(1000, 30)), "");
+    assert_eq!(refused(&fields(2000, 30)), LIMIT);
+}
+
+#[test]
+fn a_schema_report_with_long_paths_is_cut_short() {
+    use super::contract::Shape;
+    let shape = |s: &str| Shape::inspect(s).expect("valid shape");
+    let before = shape(&format!(
+        r#"{{"{}":1,"{}":1,"{}":1}}"#,
+        "a".repeat(2000),
+        "b".repeat(2000),
+        "c".repeat(2000)
+    ));
+    let after = shape("{}");
+    let delta = before.diff(&after);
+    // Three fields are gone. Two paths fit in the 4096 bytes of a report.
+    assert_eq!(
+        (delta.count, delta.changes.len(), delta.truncated),
+        (3, 2, true)
+    );
+}
+
+#[test]
+fn a_rename_repair_is_refused_unless_every_guard_passes() {
+    use super::contract::Shape;
+    const REJECT: &str = "Unsafe repair. Require one missing selected scalar and one new field of the same type in every row. Inspect schema diff and the saved profile.";
+    let rows =
+        |field: &str| Shape::inspect(&json!([{"id": 1, field: "a"}]).to_string()).expect("shape");
+    let (old, new) = (rows("name"), rows("title"));
+    let saved = profile(r#"{"keep":["id","name"],"format":"table"}"#);
+    let (_, fixed) = old
+        .rename(&new, &saved, "name", "title")
+        .expect("a safe rename");
+    assert_eq!(fixed.keep, ["id", "title"]);
+
+    // Each profile breaks one rule and is fine otherwise.
+    for (why, saved) in [
+        ("no kept fields", r#"{"format":"table"}"#),
+        (
+            "a format without columns",
+            r#"{"keep":["id","name"],"format":"chat"}"#,
+        ),
+        (
+            "the old field is not kept",
+            r#"{"keep":["id"],"format":"table"}"#,
+        ),
+        (
+            "the new field is kept already",
+            r#"{"keep":["id","name","title"],"format":"table"}"#,
+        ),
+        (
+            "the new field is removed",
+            r#"{"keep":["id","name"],"remove":["title"],"format":"table"}"#,
+        ),
+        (
+            "the new field has a new name",
+            r#"{"keep":["id","name"],"rename":{"title":"t"},"format":"table"}"#,
+        ),
+        (
+            "the new field is shortened",
+            r#"{"keep":["id","name"],"transform":{"title":"length"},"format":"table"}"#,
+        ),
+    ] {
+        let result = old.rename(&new, &profile(saved), "name", "title");
+        assert_eq!(result.err().as_deref(), Some(REJECT), "{why}");
+    }
+
+    // So does each name that no profile may hold.
+    let long = "n".repeat(257);
+    let kept = profile(&json!({"keep": ["id", long], "format": "table"}).to_string());
+    for (why, old, new, saved, from, to) in [
+        ("an empty new name", &old, &rows(""), &saved, "name", ""),
+        (
+            "a long new name",
+            &old,
+            &rows(&long),
+            &saved,
+            "name",
+            long.as_str(),
+        ),
+        (
+            "a long old name",
+            &rows(&long),
+            &new,
+            &kept,
+            long.as_str(),
+            "title",
+        ),
+    ] {
+        let result = old.rename(new, saved, from, to);
+        assert_eq!(result.err().as_deref(), Some(REJECT), "{why}");
+    }
+}
