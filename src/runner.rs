@@ -228,7 +228,7 @@ fn read(mut pipe: ChildStdout) -> Result<Receiver<io::Result<Vec<u8>>>, String> 
 mod platform {
     use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
     use signal_hook::{
-        consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTTIN, SIGTTOU},
+        consts::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTTIN, SIGTTOU},
         flag,
         low_level::emulate_default_handler,
     };
@@ -267,6 +267,12 @@ mod platform {
                     .and_then(|_| flag::register_usize(signal, Arc::clone(&asked), number))
                     .map_err(|_| failed)?;
             }
+            // A caller can start Lyot with SIGCHLD ignored. The system then
+            // forgets a child the moment it ends: Lyot could not ask how
+            // the command ended, and the number of the child could go to
+            // another process while Lyot still uses it. A handler turns
+            // that off. It has nothing else to do.
+            flag::register(SIGCHLD, Arc::new(AtomicBool::new(false))).map_err(|_| failed)?;
             let adopted = orphans::adopt();
             Ok(Self {
                 asked,
