@@ -1,10 +1,33 @@
 # Use Lyot with your coding agent
 
-There are two ways to connect an agent. **Start with the skill.** It teaches the agent when to filter JSON and works in any host that supports [agent skills](https://agentskills.io). The [OpenCode hook](#connect-opencode) goes further and filters the commands you choose without the agent asking.
+There are two ways to connect an agent. **Start with the skill.** It teaches the agent when to filter JSON and works in any host that supports [agent skills](https://agentskills.io). A hook for [Claude Code](#connect-claude-code) or [OpenCode](#connect-opencode) goes further and filters the commands you choose without the agent asking.
 
 ## Add the skill
 
-[Install Lyot](../README.md#install), then run this once.
+[Install Lyot](../README.md#install), then run this once. It is the same on macOS, Linux and Windows.
+
+```sh
+lyot skill install
+```
+
+That puts [one short Markdown file](../skills/lyot/SKILL.md) in `~/.claude/skills/lyot` and `~/.agents/skills/lyot`, and in Antigravity's folder if you have `~/.gemini`. The file is built into `lyot`, so nothing is downloaded. Read it first with `lyot skill`. Start a new agent session to use it.
+
+```sh
+lyot skill status      # installed, outdated, customized, absent or blocked
+lyot skill install     # again after lyot update
+lyot skill uninstall
+```
+
+- `--agent claude,codex` picks agents: `claude`, `codex`, `opencode`, `cursor`, `gemini`, `antigravity` or `all`.
+- `--project` uses the current folder, to share the skill with everyone on a project. Commit the `.claude/skills/lyot` and `.agents/skills/lyot` folders it makes.
+- `--dry-run` shows what would change. `--json` is for scripts.
+
+Lyot won't replace or remove a file you edited unless you add `--force`. It never follows a link in place of the skill or its folder. `blocked` means there is one, so move it away first. If any place is refused, none of them change.
+
+<details>
+<summary>Install it by hand</summary>
+
+On macOS and Linux:
 
 ```sh
 mkdir -p ~/.agents/skills/lyot ~/.claude/skills/lyot
@@ -12,9 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/AgentOSS-org/lyot/main/skills/lyot/
 cp ~/.agents/skills/lyot/SKILL.md ~/.claude/skills/lyot/SKILL.md
 ```
 
-The skill is [one short Markdown file](../skills/lyot/SKILL.md). Read it before you install it. From a checkout, copy `skills/lyot/SKILL.md` instead of downloading it. `lyot skill` prints the copy built into your version.
-
-In PowerShell on Windows, `~` in the table below is your profile folder:
+In PowerShell on Windows:
 
 ```powershell
 foreach ($d in '.agents', '.claude') {
@@ -22,6 +43,12 @@ foreach ($d in '.agents', '.claude') {
   irm https://raw.githubusercontent.com/AgentOSS-org/lyot/main/skills/lyot/SKILL.md -OutFile "$HOME\$d\skills\lyot\SKILL.md"
 }
 ```
+
+From a checkout, copy `skills/lyot/SKILL.md` instead of downloading it. For Antigravity, copy the `lyot` folder to `~/.gemini/config/skills/`.
+
+</details>
+
+On Windows, `~` in this table is your profile folder.
 
 | Agent | Reads the skill from | Call it by name | Checked |
 | --- | --- | --- | --- |
@@ -31,8 +58,6 @@ foreach ($d in '.agents', '.claude') {
 | Grok Build | `~/.agents/skills` | `/lyot` | 2.0.21 |
 | Cursor, Gemini CLI | `~/.agents/skills` | `/lyot` in Cursor | From their docs |
 | Antigravity | `~/.gemini/config/skills` | | From its docs |
-
-For Antigravity, copy the `lyot` folder to `~/.gemini/config/skills/`. To share the skill with everyone on a project, commit it to `.agents/skills/lyot/` and `.claude/skills/lyot/`.
 
 Codex 0.176 and later show the model only a skill’s name, so Codex may not think of Lyot by itself. Mention `$lyot` in your request or add the line below to `~/.codex/AGENTS.md`. The same line works for any agent without skills. Put it in that agent’s instructions file.
 
@@ -47,6 +72,8 @@ Save the sample report, start a new session in the same folder and ask a questio
 ```sh
 curl -fsSLO https://get.lyot.dev/examples/build-report.json
 ```
+
+In PowerShell, use `irm https://get.lyot.dev/examples/build-report.json -OutFile build-report.json`.
 
 ```text
 Use lyot to tell me which jobs failed in build-report.json and why.
@@ -77,7 +104,7 @@ The agent runs its usual command. The host hands a completed JSON result to the 
 
 ## Try it without changing your setup
 
-From the extracted client bundle with Node.js installed, run `node examples/agent_demo.mjs ./lyot`. From a built source checkout use `node examples/agent_demo.mjs target/release/lyot`. This runs a synthetic fixture through the actual hook with a temporary workspace and simulated host events. It needs no model, server or credentials.
+From the extracted client bundle with Node.js installed, run `node examples/agent_demo.mjs ./lyot`. From a built source checkout use `node examples/agent_demo.mjs target/release/lyot`. For the Claude Code hook, run `examples/claude_code_demo.mjs` the same way. Each runs a synthetic fixture through the actual hook with a temporary workspace and simulated host events. It needs no model, server or credentials.
 
 The command stays `cat examples/build-report.json` for all three reads. The fixture contains an explicit list of failures. These measurements include everything in the displayed result, using o200k_base.
 
@@ -88,6 +115,63 @@ The command stays `cat examples/build-report.json` for all three reads. The fixt
 | After a local edit | 8,826 | 41 | The run IDs appear, including 7843 |
 
 Lyot measures the entire string after adding the hint. It sends the hint only when the string stays below the original cost and inside the saved budget. Until then, the original stays intact if it fits. A tighter budget can require the smaller view without the hint. The host tries again on a later result. A view that ties or exceeds the original cost passes through the original bytes after validation. These rules apply to `present` only. Counts exclude the host's own message framing, later conversation replays and any extra calls the agent chooses to make. Choose the profile tokenizer that matches your model. Actual provider billing may differ.
+
+## Connect Claude Code
+
+The hook runs after a command or MCP tool you name and gives Claude the filtered result. You need Node.js 18 or newer and the `integrations` folder from a source checkout or the client bundle. Use it only for tools whose complete original output is already allowed in the conversation. It is an optimization, not an access control.
+
+1. Save a filter for the command.
+
+```sh
+lyot profile update ci.release --expected 0 --rows /failures --format table --keep job,error
+```
+
+2. Read `integrations/claude-code.mjs`, because a hook runs with your privileges. Then copy it into your project.
+
+```sh
+mkdir -p .claude/hooks
+cp integrations/claude-code.mjs .claude/hooks/lyot.mjs
+```
+
+3. Add this to `.claude/settings.json`, or to `.claude/settings.local.json` to keep it to yourself. If the file has `env` or `hooks` already, merge them.
+
+```json
+{
+  "env": {
+    "LYOT_ROUTES": "{\"Bash\":{\"cat examples/build-report.json\":\"ci.release\"}}"
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/lyot.mjs"],
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+4. Start a new session and ask Claude to run exactly `cat examples/build-report.json`. The first result should mention `lyot more`. `/hooks` lists the hook. To disconnect, remove it from the settings.
+
+`LYOT_ROUTES` is JSON inside a JSON string. For `Bash` and `PowerShell` it maps exact commands to filter names. For an MCP tool it maps the full tool name, as in `{"mcp__ci__report":"ci.release"}`, and covers every argument combination. Other tools are not supported. Never put secrets in it, and set it only in projects you trust.
+
+You can also set `LYOT_WORKSPACE`, `LYOT_AWARE=1` to never show the hint, `LYOT_CACHE_HOURS`, and `LYOT_BIN` to the full path of `lyot` if the hook can't find it. If you commit the settings, each teammate needs `lyot`, the filter and Node.js. Without them a routed command shows a Lyot error in place of its output.
+
+The hook uses `updatedToolOutput` from the [Claude Code hooks reference](https://code.claude.com/docs/en/hooks). It was tested on 2.1.356 with real sessions against a local stand-in for the model.
+
+- Commands you did not route, failed calls, images, background commands and results with several blocks are left alone. So is a result that has no smaller view.
+- If Lyot can't check a routed result, Claude gets a short error in its place. That includes a command that also prints to stderr, because Claude Code joins the two. The hook never runs a command again. If the hook itself can't start, times out or finds a mistake in `LYOT_ROUTES`, Claude gets the original.
+- Claude Code shortens Bash output over about 30 KB to a preview and saves the rest to a file in its session folder. The hook reads that file, so Claude gets the filtered result of the whole output. The file stays on your disk.
+- An MCP result over Claude Code's token limit reaches the hook only as a note with a file name, so it is left alone. Raise `MAX_MCP_OUTPUT_TOKENS` in `env` to let the hook filter it.
+- The hint appears once per session, and once for each subagent. To remember that, the hook keeps empty files with hashed names in `~/.cache/lyot/claude-code`, or `%LOCALAPPDATA%\lyot\claude-code` on Windows, and removes them after a week.
+- Hooks change what Claude reads. Claude Code's own telemetry can still hold the original.
 
 ## Connect OpenCode
 

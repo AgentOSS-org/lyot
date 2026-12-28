@@ -6,6 +6,7 @@ use lyot::{engine, store};
 mod profiles;
 mod runner;
 mod schema;
+mod skill_install;
 mod team;
 mod terminal;
 mod update;
@@ -485,7 +486,16 @@ fn execute(opts: &Cli) -> Result<String, String> {
     }
     match &opts.command {
         Some(Action::Team { action }) => return team::execute(action, &workspace, machine),
-        Some(Action::Skill { full }) => {
+        Some(Action::Skill {
+            action: Some(action),
+            full,
+        }) => {
+            if *full {
+                return Err("Use --full on its own, as in lyot skill --full.".into());
+            }
+            return skill_install::execute(action, GUIDE, machine);
+        }
+        Some(Action::Skill { action: None, full }) => {
             let guide = if *full {
                 include_str!("../docs/agent-reference.md")
             } else {

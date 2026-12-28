@@ -2,3 +2,5 @@
 install/* text eol=lf
 # Token tables are built into lyot byte for byte.
 *.table binary
+# Lyot compares an installed skill with these exact bytes.
+skills/lyot/SKILL.md text eol=lf
