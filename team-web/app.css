@@ -33,7 +33,7 @@ code{font:12.5px/1.55 var(--mono);font-variant-ligatures:none}
 svg{width:16px;height:16px;flex:none}
 
 /* Controls */
-button,input,select{font:inherit;color:inherit;max-width:100%;background:var(--surface);border:1px solid var(--edge);border-radius:6px;padding:0 11px;min-height:var(--h);line-height:1.3}
+button,input,select,textarea{font:inherit;color:inherit;max-width:100%;background:var(--surface);border:1px solid var(--edge);border-radius:6px;padding:0 11px;min-height:var(--h);line-height:1.3}
 button,select{cursor:pointer}
 button{display:inline-flex;gap:7px;align-items:center;justify-content:center;font-weight:600;font-size:13.5px}
 button:hover{background:var(--hover)}
@@ -44,7 +44,8 @@ button.reject{color:var(--danger)}
 button.reject:hover{background:var(--rose)}
 button.quiet,nav button{border-color:transparent;background:transparent}
 button.quiet:hover{background:var(--subtle)}
-input{width:100%}
+input,textarea{width:100%}
+textarea{display:block;padding:8px 11px;line-height:1.45;resize:vertical}
 input::placeholder{font-weight:400;color:var(--muted);opacity:1}
 select{appearance:none;padding-right:30px;font-size:13.5px;
  background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);
@@ -184,6 +185,7 @@ tbody tr:hover{background:var(--subtle)}
 .card .pager>span{flex:1 1 96px}
 .card .jump{order:3;flex-basis:100%;margin:2px 0 0}
 .mobile-label{display:none}
+.review>.blank{grid-column:1/-1}
 .blank{padding:clamp(20px,3vw,34px)}
 .blank p,.blank .cmd{max-width:68ch}
 .blank>button{margin-top:16px}
@@ -285,7 +287,37 @@ rect.filtered{fill:var(--key)}
 .facts dt{font-size:12px;color:var(--muted)}
 .facts dd{margin:1px 0 0;font-size:13.5px;font-weight:540;line-height:1.4}
 .reason{font-size:15px;line-height:1.5;white-space:pre-wrap;unicode-bidi:isolate;margin:16px 0 0;padding:1px 0 1px 13px;border-left:2px solid var(--edge);color:var(--ink)}
-.by{overflow-wrap:anywhere;color:var(--muted);margin-top:7px;font-size:13px}
+.because{margin-top:16px}
+.by{overflow-wrap:anywhere;font-size:12.5px}
+.by b{color:var(--ink);font-weight:600}
+.because .reason{margin-top:4px}
+/* The rule in plain order. Conditions stand out because they drop whole records. */
+.reads{margin-top:22px;border:1px solid var(--rule);border-radius:6px;overflow:hidden}
+.reads-head{display:flex;align-items:center;justify-content:space-between;gap:4px 16px;flex-wrap:wrap;padding:8px 12px;background:var(--subtle)}
+.saving{font-size:13.5px;color:var(--soft)}
+.saving b{font-weight:650;color:var(--ink)}
+.saving .percent{vertical-align:0;margin-left:4px;color:var(--key)}
+.saving.loss .percent{color:var(--danger);background:var(--rose)}
+.rules{margin:0}
+.rules>div{display:grid;grid-template-columns:96px minmax(0,1fr);gap:12px;padding:8px 12px;border-top:1px solid var(--rule);align-items:baseline}
+.rules dt{font-size:12.5px;color:var(--muted)}
+.rules dd{margin:0}
+.chips{display:flex;flex-wrap:wrap;gap:6px;align-items:baseline}
+.chips small{flex-basis:100%}
+.any{font-size:13.5px;color:var(--soft)}
+.pick{max-width:100%;padding:1px 8px;border:1px solid var(--rule);border-radius:4px;background:var(--subtle);text-decoration:none}
+.pick code{white-space:pre-wrap;unicode-bidi:isolate}
+.where dt{color:var(--ink);font-weight:600}
+.where span.pick{border-color:var(--edge);background:var(--surface)}
+.op{padding-inline:.45ch;color:var(--key);font-weight:700}
+ins.pick{border-color:var(--key);background:var(--tint)}
+del.pick{border-color:var(--danger);background:var(--rose)}
+ins.pick:before,del.pick:before{font:700 12.5px var(--mono);margin-right:.7ch}
+ins.pick:before{content:'+';color:var(--key)}
+del.pick:before{content:'−';color:var(--danger)}
+del.pick code{text-decoration:line-through;text-decoration-color:var(--danger)}
+.item .only{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.only code{font-size:12px;color:var(--soft)}
 .compare,.measure,.preview{margin:22px 0 0}
 .diff-head{display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--rule);border-bottom:0;border-radius:6px 6px 0 0;background:var(--subtle)}
 .diff-head code,.changed{color:var(--muted)}
@@ -294,6 +326,7 @@ rect.filtered{fill:var(--key)}
 .stat{margin-left:auto;font:12.5px var(--mono)}
 .plus,.gain .delta b{color:var(--key)}
 .minus,.loss .delta b{color:var(--danger)}
+.m .delta .more{color:var(--warn)}
 .diff{border:1px solid var(--rule);border-radius:0 0 6px 6px;overflow:hidden;font:12.5px/1.75 var(--mono)}
 .dl{display:grid;grid-template-columns:4.2ch 4.2ch 3ch minmax(0,1fr)}
 .dl .n{color:var(--muted);text-align:right;padding-right:1ch;font-size:11.5px;line-height:inherit;background:var(--subtle);user-select:none}
@@ -333,6 +366,11 @@ rect.filtered{fill:var(--key)}
 .version[aria-current]{background:var(--subtle);box-shadow:inset 3px 0 var(--key)}
 .modes{width:fit-content;margin:20px 0 -8px}
 .decision{display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;margin:22px -24px -24px;padding:12px 24px;border-top:1px solid var(--rule);background:var(--surface);border-radius:0 0 8px 8px}
+/* A long diff scrolls under the decision. Keyboard focus stays clear of it. */
+@media(min-height:560px){
+ .decision{position:sticky;bottom:0;z-index:2}
+ html:has(.decision){scroll-padding-bottom:140px}
+}
 .decision p{flex:1 1 185px;max-width:520px;font-size:13.5px}
 p.decision{font-size:13.5px}
 .actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -340,6 +378,9 @@ p.decision{font-size:13.5px}
 dialog{padding:22px 24px;width:min(460px,92%);border-radius:10px;box-shadow:0 24px 64px -16px #0b122366}
 dialog::backdrop{background:#0b1223a8}
 dialog p{margin-block:10px 22px}
+#why{margin-bottom:20px}
+#why label{margin-bottom:6px}
+#why p{margin:6px 0 0;font-size:12.5px}
 dialog .actions{justify-content:flex-end}
 #confirm.reject{background:var(--danger);color:var(--surface);border-color:var(--danger)}
 
@@ -356,6 +397,7 @@ dialog .actions{justify-content:flex-end}
  .m .delta{grid-column:1/-1}
  .m .delta:empty,.meter{display:none}
  .facts{display:grid;grid-template-columns:1fr 1fr}
+ .facts>div:last-child:nth-child(odd){grid-column:1/-1}
 }
 @media(max-width:1100px){
  .wrap{padding-inline:20px}
@@ -412,13 +454,15 @@ dialog .actions{justify-content:flex-end}
  .decision{margin:20px -16px -20px;padding:12px 16px}
  .decision p{max-width:none}
  #login{margin-top:28px}
- input,select,.jump input{font-size:16px}
+ input,select,textarea,.find input,.jump input,.tools select{font-size:16px}
  .pager button,.pager select,.jump input{min-height:40px}
  .link,.fold{min-height:36px}
 }
 @media(max-width:560px){
  .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
  .metrics>div{padding:10px 14px 12px}
+ .metrics>div:last-child:nth-child(even){grid-column:1/-1}
+ .rules>div{grid-template-columns:1fr;gap:3px}
  .metrics>.lead{padding-bottom:24px;background-position:14px calc(100% - 11px);background-size:calc(100% - 28px) 4px}
  .metrics dd{font-size:17px}
  .lead dd{font-size:24px}
@@ -432,12 +476,12 @@ dialog .actions{justify-content:flex-end}
  .brand span{display:none}
  .refresh svg{display:none}
  .heading .link{margin-left:-8px}
- .heading{align-items:flex-start}
+ .heading{align-items:center}
  .decision p{flex-basis:100%}
  .decision .actions{width:100%}
  .decision button{flex:1}
  dialog{padding:20px}
- dialog .actions button{flex:1}
+ dialog .actions button{flex:1 1 auto}
  .version{flex-wrap:wrap;gap:2px 10px;padding-block:8px}
  .version .why{flex-basis:100%;order:5;white-space:normal}
  .dl{grid-template-columns:3ch 3ch 2.4ch minmax(0,1fr);font-size:12px}
@@ -469,6 +513,7 @@ dialog .actions{justify-content:flex-end}
  rect.original{fill:GrayText}
  .rate-line,.mark-line{stroke:CanvasText}
  .stem{background:CanvasText}
+ .op{color:CanvasText}
  .dl.add,.dl.del{outline:1px solid CanvasText;outline-offset:-1px}
  .flag.on{outline:2px solid Highlight}
 }

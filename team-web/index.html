@@ -51,6 +51,11 @@
 <dialog aria-labelledby="question" aria-describedby="summary">
   <h2 id="question"></h2>
   <p id="summary"></p>
+  <div id="why" hidden>
+    <label for="reason">Reason (optional)</label>
+    <textarea id="reason" rows="3" autocomplete="off" aria-describedby="shared"></textarea>
+    <p id="shared">Everyone in the project can read it beside the decision.</p>
+  </div>
   <div class="actions"><button id="cancel" autofocus>Cancel</button><button id="confirm"></button></div>
 </dialog>
 </body>

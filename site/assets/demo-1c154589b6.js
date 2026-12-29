@@ -84,6 +84,46 @@ if (answer) {
   }
 }
 
+// Follow the modelled cost call by call. The slider and the chart move the same marker.
+const curve = document.querySelector('.curve')
+if (curve) {
+  const data = JSON.parse(curve.dataset.curve)
+  const top = Number(curve.dataset.top)
+  const slider = curve.querySelector('#calls')
+  const plot = curve.querySelector('.plot')
+  const count = data.raw.tokens.length
+  const usd = n => '$'+n.toFixed(n<.095 ? 3 : 2)
+  const show = n => {
+    const x = 100*(n-1)/(count-1)+'%'
+    curve.querySelector('.now').style.setProperty('--x',x)
+    for (const key of ['raw','lyot']) {
+      const cost = data[key].usd[n-1], tokens = data[key].tokens[n-1].toLocaleString('en-US')
+      const dot = curve.querySelector('.dot.'+key)
+      dot.style.setProperty('--x',x)
+      dot.style.setProperty('--y',100*cost/top+'%')
+      curve.querySelector('#'+key+'-usd').textContent = usd(cost)
+      curve.querySelector('#'+key+'-tokens').textContent = tokens+' tokens'
+    }
+    const ratio = data.raw.tokens[n-1]/data.lyot.tokens[n-1]
+    curve.querySelector('#fewer').textContent = Math.round(ratio)+'×'
+    curve.querySelector('#calls-now').textContent = n
+    curve.querySelector('label').lastChild.textContent = n===1 ? ' call' : ' calls'
+    slider.setAttribute('aria-valuetext',n+(n===1?' call. ':' calls. ')+'Unfiltered '+usd(data.raw.usd[n-1])+', Lyot '+usd(data.lyot.usd[n-1])+', '+Math.round(ratio)+' times fewer tokens')
+  }
+  slider.addEventListener('input',()=>show(Number(slider.value)))
+  const point = event => {
+    if (event.type==='pointermove' && event.pointerType!=='mouse' && !event.buttons) return
+    const box = plot.getBoundingClientRect()
+    slider.value = 1+Math.round((count-1)*(event.clientX-box.left)/box.width)
+    show(Number(slider.value))
+  }
+  plot.addEventListener('pointermove',point)
+  plot.addEventListener('pointerdown',point)
+  slider.hidden = curve.querySelector('label').hidden = false
+  curve.classList.add('live')
+  show(count)
+}
+
 // This local simulation has no connection to a team service.
 const decision = document.querySelector('.decision')
 if (decision) {

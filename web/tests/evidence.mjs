@@ -36,7 +36,7 @@ const above=(page,pane,names)=>page.locator(pane).evaluate((panel,names)=>{
   })
 },names)
 // A shell word that fits on a line is never split. Returns the words drawn on more than one line.
-const split=page=>page.locator('pre .word, .cmd .word').evaluateAll(words=>words
+const split=page=>page.locator('pre .word, code .word, .cmd .word').evaluateAll(words=>words
   .filter(word=>word.getClientRects().length>1 || word.getBoundingClientRect().height>1.9*parseFloat(getComputedStyle(word).lineHeight))
   .filter(word=>word.scrollWidth<word.parentElement.clientWidth-40)
   .map(word=>word.textContent))
