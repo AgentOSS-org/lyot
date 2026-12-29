@@ -274,7 +274,7 @@ fn did_you_mean(names: &[String]) -> String {
     format!(" Did you mean {}?", names.join(" or "))
 }
 
-fn rows(doc: &Node<'_>, pointer: &str) -> String {
+pub(super) fn rows(doc: &Node<'_>, pointer: &str) -> String {
     let mut out = format!("Nothing is at {}.", quote(pointer));
     // Name the step that failed, using the deepest part that does resolve.
     let mut parent = pointer;

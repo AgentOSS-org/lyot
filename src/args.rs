@@ -178,6 +178,7 @@ fn scoped_help(cmd: Command) -> Command {
                         | "rollback"
                         | "preview"
                 ),
+                "rows" if name == "try" => true,
                 "stateless" => matches!(name, "run" | "resolve" | "benchmark"),
                 "cache_hours" => matches!(name, "run" | "present"),
                 "stats" => matches!(name, "run" | "demo" | "replay"),
@@ -528,7 +529,8 @@ Nothing is sent. Only s and --save write a file."
     #[command(after_help = "Try docker inspect web | lyot try
 or lyot try report.json for a file.
 It prints field names, never values, and saves nothing. The filter it suggests
-is picked by size and common names. You decide which fields matter.")]
+is picked by size and common names. You decide which fields matter.
+Add --rows /orders to measure another list in the same document.")]
     Try {
         /// A JSON file to read instead of stdin. A single - also means stdin.
         file: Option<PathBuf>,

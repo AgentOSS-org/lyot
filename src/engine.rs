@@ -12,7 +12,7 @@ mod schema;
 mod select;
 mod tokens;
 
-pub use costs::{Costs, Field, costs, shorten};
+pub use costs::{Costs, Field, costs, costs_at, shorten};
 use document::Node;
 pub use guide::{guide, nearest, shell};
 pub use profile::{NO_SLASH, Profile, unsafe_char, validate};

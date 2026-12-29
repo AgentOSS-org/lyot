@@ -628,6 +628,171 @@ fn a_warning_from_a_command_that_works_stays_off_stdout() {
     assert_eq!(err.matches("noise").count(), 20);
 }
 
+/// Three lists and two keys beside them. Every value is a canary.
+fn shop() -> String {
+    let words = "canary words ".repeat(12);
+    let list = |n: usize| {
+        let rows = (0..n).map(|i| format!(r#"{{"id":{i},"note":"{words}"}}"#));
+        rows.collect::<Vec<_>>().join(",")
+    };
+    format!(
+        r#"{{"meta":{{"page":"canary"}},"next_cursor":"canary","customers":[{}],"orders":[{}],"warnings":[{}],"deep":{{"x/y":[{}]}}}}"#,
+        list(90),
+        list(50),
+        list(5),
+        list(2)
+    )
+}
+
+#[test]
+fn try_names_what_is_outside_the_list_it_measured() {
+    let lab = Lab::new();
+    let text = lab.ok(&["try"], &shop());
+    let said = "\nOther lists: /orders (50), /warnings (5), /deep/x~1y (2)\nTop-level keys for --retain: deep, meta, next_cursor\n";
+    assert!(text.contains(said), "{text}");
+    assert!(text.find("(outside this list)").unwrap() < text.find(said).unwrap());
+    let found = lab.ok(&["--json", "try"], &shop());
+    assert!(!text.contains("canary") && !found.contains("canary"));
+    let found = json(&found);
+    assert_eq!(found["rows"], "/customers");
+    assert_eq!(
+        found["other_lists"][0],
+        serde_json::json!({"rows":"/orders","records":50})
+    );
+    assert_eq!(found["other_lists"].as_array().unwrap().len(), 3);
+    let keys = ["deep", "meta", "next_cursor", "orders", "warnings"];
+    assert_eq!(found["outside_keys"], serde_json::json!(keys));
+    // Each name that it prints works where it says.
+    for list in found["other_lists"].as_array().unwrap() {
+        let rows = list["rows"].as_str().unwrap();
+        lab.ok(&["--stateless", "--rows", rows, "--keep", "id"], &shop());
+    }
+    let retain = ["--stateless", "--rows", "/orders", "--keep", "id"];
+    lab.ok(&[&retain[..], &["--retain", "meta"]].concat(), &shop());
+    // Nothing else is there.
+    let found = json(&lab.ok(&["--json", "try"], TINY));
+    assert!(found.get("other_lists").is_none() && found.get("outside_keys").is_none());
+}
+
+#[test]
+fn try_measures_the_list_you_point_at() {
+    let lab = Lab::new();
+    fs::write(lab.root.join("shop.json"), shop()).unwrap();
+    for args in [
+        &["--json", "try", "--rows", "/orders"][..],
+        &["--json", "try", "shop.json", "--rows", "/orders"],
+        &["--json", "--rows", "/orders", "try", "shop.json"],
+    ] {
+        let found = json(&lab.ok(args, &shop()));
+        assert_eq!(
+            (&found["rows"], &found["records"]),
+            (&"/orders".into(), &50.into())
+        );
+        let total = found["fields"].as_array().unwrap().iter();
+        let total: u64 = total.map(|f| f["tokens"].as_u64().unwrap()).sum();
+        assert_eq!(
+            total + found["outside_tokens"].as_u64().unwrap(),
+            found["input_tokens"].as_u64().unwrap()
+        );
+        let argv: Vec<_> = found["suggestion"]["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .collect();
+        assert!(argv.iter().any(|a| *a == "/orders"), "{argv:?}");
+    }
+    // One entry of a list, and a list inside it.
+    let nested = r#"{"a":[{"id":1},{"id":2,"b":[{"c":1,"d":2},{"c":3,"d":4}]}]}"#;
+    let found = json(&lab.ok(&["--json", "try", "--rows", "/a/1/b"], nested));
+    assert_eq!(
+        (&found["records"], &found["field_count"]),
+        (&2.into(), &2.into())
+    );
+    let found = json(&lab.ok(&["--json", "try", "--rows", "/a/1"], nested));
+    assert_eq!(
+        (&found["records"], &found["field_count"]),
+        (&1.into(), &2.into())
+    );
+
+    let error = lab.refused(&["try", "--rows", "/order"], &shop(), 2);
+    assert!(error.contains("Did you mean \"/orders\"?"), "{error}");
+    let error = lab.refused(&["try", "--rows", "orders"], &shop(), 2);
+    assert!(error.contains("Use --rows /orders"), "{error}");
+    let error = lab.refused(&["try", "--keep", "id"], &shop(), 2);
+    assert!(error.contains("--rows is the only view option"), "{error}");
+    assert!(lab.ok(&["try", "--help"], "").contains("--rows <"));
+}
+
+#[test]
+fn try_suggests_a_command_that_saved_state_cannot_change() {
+    let lab = Lab::new();
+    let filter = |lab: &Lab| {
+        let found = json(&lab.ok(&["--json", "try"], &shop()));
+        let command = found["suggestion"]["command"].as_str().unwrap().to_owned();
+        assert!(command.starts_with("lyot --st"), "{command}");
+        assert_eq!(
+            command.contains(" --stateless "),
+            found["suggestion"]["argv"][1] == "--stateless"
+        );
+        command.contains(" --stateless ")
+    };
+    assert!(!filter(&lab));
+    assert!(!lab.root.join("state").exists());
+    // A filter with another name does not touch plain stdin.
+    lab.ok(&["profile", "update", "ci", "--keep", "id"], "");
+    assert!(!filter(&lab));
+    lab.ok(&["profile", "update", "stdin", "--exclude", "note?"], "");
+    assert!(filter(&lab));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unusable_data_directory_says_how_to_go_on_without_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let lab = Lab::new();
+    let state = lab.root.join("state");
+    let mode = |path: &PathBuf, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let filter = |home: &PathBuf| {
+        let mut command = lab.command();
+        command.env("LYOT_HOME", home).args(["--json", "try"]);
+        let (code, out, err) = Lab::finish(&mut command, &shop());
+        assert_eq!(code, 0, "{err}");
+        json(&out)["suggestion"]["command"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    fs::create_dir(&state).unwrap();
+    for bits in [0o755, 0o500] {
+        mode(&state, bits);
+        let error = lab.run(&["--keep", "id"], TINY).2;
+        let said = "Or add --stateless to run without saving.";
+        assert!(
+            error.contains("chmod 700") && error.contains(said),
+            "{error}"
+        );
+        assert!(filter(&state).starts_with("lyot --stateless "), "{bits:o}");
+        lab.ok(&["--stateless", "--keep", "id"], TINY);
+    }
+    mode(&state, 0o700);
+    assert!(!filter(&state).contains("--stateless"));
+    // It would have to be made where nothing can be.
+    let shut = lab.root.join("shut");
+    fs::create_dir(&shut).unwrap();
+    mode(&shut, 0o500);
+    if fs::write(shut.join("x"), "").is_ok() {
+        return; // An administrator can write anywhere.
+    }
+    let inside = shut.join("deeper/state");
+    assert!(filter(&inside).starts_with("lyot --stateless "));
+    let mut command = lab.command();
+    command.env("LYOT_HOME", &inside).args(["--keep", "id"]);
+    let error = Lab::finish(&mut command, TINY).2;
+    assert!(error.contains("--stateless"), "{error}");
+}
+
 #[test]
 fn a_limit_out_of_range_is_refused_before_asking_to_confirm_it() {
     let lab = Lab::new();

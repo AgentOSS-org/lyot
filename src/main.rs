@@ -725,7 +725,17 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         || opts.rules.is_some()
         || opts.tokenizer.is_some()
         || opts.max_tokens.is_some();
+    let measuring = matches!(&opts.command, Some(Action::Try { .. }));
+    let more = opts.keep.is_some()
+        || opts.exclude.is_some()
+        || opts.retain.is_some()
+        || opts.wheres.is_some()
+        || overriding && !opts.selects();
+    if measuring && more {
+        return Err("lyot try measures every field, so --rows is the only view option it takes. Use the others on the filter it suggests.".into());
+    }
     if overriding
+        && !measuring
         && !matches!(
             &opts.command,
             None | Some(
@@ -829,6 +839,8 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         Some(Action::Try { file }) => {
             // A bare - means stdin, as in other tools. A file with that name is ./-
             let file = file.as_deref().filter(|path| path.as_os_str() != "-");
+            let rows = opts.rows.as_deref();
+            rows.map_or(Ok(()), profiles::check_rows)?;
             let input = match file {
                 Some(path) => read_file(path)?,
                 None if io::stdin().is_terminal() => {
@@ -838,7 +850,12 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 }
                 None => read_input()?,
             };
-            let mut costs = engine::costs(&input)?;
+            let mut costs = engine::costs_at(&input, rows)?;
+            if let Some(filter) = &mut costs.suggestion
+                && (opts.stateless || !Store::untouched(&workspace, "stdin"))
+            {
+                filter.without_state();
+            }
             if let (Some(path), Some(filter)) = (file, &mut costs.suggestion) {
                 filter.command = reading(&filter.command, path);
             }
