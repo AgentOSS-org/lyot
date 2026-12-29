@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 mod agent;
 mod args;
+mod hello;
+mod moment;
 use lyot::{engine, store};
 mod profiles;
 mod runner;
@@ -495,6 +497,7 @@ fn execute(opts: &Cli) -> Result<String, String> {
                     | Action::Resolve { .. }
                     | Action::Benchmark { id: None }
                     | Action::Demo
+                    | Action::Hello { .. }
                     | Action::Try { .. }
                     | Action::Doctor
                     | Action::Skill { .. }
@@ -502,7 +505,7 @@ fn execute(opts: &Cli) -> Result<String, String> {
         )
     {
         return Err(
-            "Stateless mode supports only filters, run, resolve, demo, try, doctor, skill and stdin benchmarks."
+            "Stateless mode supports only filters, run, resolve, demo, hello, try, doctor, skill and stdin benchmarks."
                 .into(),
         );
     }
@@ -539,6 +542,10 @@ fn execute(opts: &Cli) -> Result<String, String> {
                 engine::render(INBOX, &profiles::apply(opts, Profile::default())?)?,
                 None,
             );
+        }
+        Some(Action::Hello { installed_at, save }) => {
+            // Empty when a person gets the card itself, which main then plays.
+            return hello::text(*installed_at, save.as_deref(), machine);
         }
         Some(Action::Try { file }) => {
             // A bare - means stdin, as in other tools. A file with that name is ./-
@@ -910,6 +917,14 @@ fn main() -> ExitCode {
             };
         }
     };
+    if let Some(Action::Hello { installed_at, .. }) = opts.command
+        && text.is_empty()
+    {
+        return hello::play(installed_at).map_or_else(
+            |_| report("Unable to show the card. Try lyot demo.", false, None),
+            ExitCode::from,
+        );
+    }
     if !text.ends_with('\n')
         && !matches!(
             opts.command,

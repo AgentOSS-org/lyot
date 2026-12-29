@@ -41,10 +41,17 @@ class Release:
         signers.write_text('release@agentoss.org namespaces="agentoss-release" '
                            + self.key.with_suffix(".pub").read_text())
         self.tool("ssh-keygen", f'test "$1 $2 $3" = "-Y verify -f"\nshift 4\nexec {real} -Y verify -f {signers} "$@"')
-        self.tool("curl", f'''while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done
-echo "$1" >> {self.log}
-[ -e {root}/offline ] && {{ echo "curl: (6) Could not resolve host" >&2; exit 6; }}
-exec cp "{self.site}/${{1#https://get.lyot.dev/}}" "$out"''')
+        self.tool("curl", f'''while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out=$2; shift ;;
+        https://*)
+            echo "$1" >> {self.log}
+            echo "$1"
+            [ -e {root}/offline ] && {{ echo "curl: (6) Could not resolve host" >&2; exit 6; }}
+            cp "{self.site}/${{1#https://get.lyot.dev/}}" "$out" ;;
+    esac
+    shift
+done''')
 
     def tool(self, name, body):
         path = self.tools / name

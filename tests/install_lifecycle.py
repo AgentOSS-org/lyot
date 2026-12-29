@@ -36,6 +36,12 @@ def program(payload, name):
     return b"#!/bin/sh\n# " + payload + name.encode() + b"\n"
 
 
+# The start of a database: the name of SQLite, and at byte 68 the application_id that Lyot sets.
+# tests/installer_real.py does the same with databases that Lyot itself made.
+def database(mark):
+    return b"SQLite format 3\0" + bytes(52) + mark + bytes(28)
+
+
 def function(name, before, call):
     """The exit status of one of the installer's functions, with its helpers replaced."""
     body = re.search(r"(?ms)^" + name + r"\(\) \{$.*?^\}$", INSTALLER.read_text()).group()
@@ -88,7 +94,7 @@ def purge(root, env, script, dest):
     def fill(data):
         (data / "teams").mkdir(parents=True)
         for name in ("default.sqlite3", "default.sqlite3-wal", "default.sqlite3-shm", "teams/builds.sqlite3"):
-            (data / name).write_text("rows")
+            (data / name).write_bytes(database(b"FK01") if name.endswith("3") else b"rows")
 
     def put(works=True):
         """Programs with a receipt. The first one writes down how it was called."""
@@ -138,7 +144,7 @@ def purge(root, env, script, dest):
     # The hook uses ~/.cache whatever XDG_CACHE_HOME says. A link in there is not followed.
     for cache in (home / ".cache", home / "cache"):
         (cache / "lyot/claude-code").mkdir(parents=True)
-        (cache / "lyot/claude-code/mark").touch()
+        (cache / "lyot/claude-code" / ("0123456789abcdef" * 2)).touch()
     (home / "cache/lyot/mine").write_text("mine")
     text = run("purge", "--uninstall", "--purge", XDG_CACHE_HOME=str(home / "cache"))
     assert f"Removed saved filters and history: {default}\n" in text and not default.exists(), text
@@ -157,7 +163,63 @@ def purge(root, env, script, dest):
     text = run("purge a folder with other files", "--uninstall", "--purge", LYOT_HOME=f"{data}/")
     assert sorted(os.listdir(data)) == ["linked.sqlite3", "notes.txt"] and f"are still in {data}\n" in text, text
     assert log.read_text() == "skill uninstall\n" and (home / ".cache/lyot/claude-code").is_symlink()
-    assert len(tree(real)) == 6 and (real / "lyot/default.sqlite3").read_text() == "rows"
+    assert len(tree(real)) == 6 and (real / "lyot/default.sqlite3").read_bytes() == database(b"FK01")
+
+    # Somebody else's databases stay with everything beside them, and so do files that only look like one.
+    put()
+    data = home / "shared"
+    fill(data)
+    mine = {"customers.sqlite3": database(bytes(4)), "customers.sqlite3-wal": b"rows", "customers.sqlite3-shm": b"rows",
+            "other.sqlite3": database(b"FKP1"), "other.sqlite3-journal": b"rows", "fake.sqlite3": b"not a database",
+            "marked.sqlite3": b"x" * 68 + b"FK01", "short.sqlite3": database(b"FK01")[:71], "empty.sqlite3": b"",
+            "gone.sqlite3-wal": b"rows", "line\nbreak.sqlite3": b"mine"}
+    for folder in (data, data / "teams"):
+        for name, body in mine.items():
+            (folder / name).write_bytes(body)
+    (data / "folder.sqlite3").mkdir()
+    text = run("purge beside databases of other programs", "--uninstall", "--purge", LYOT_HOME=str(data))
+    assert f"are still in {data}\n" in text, text
+    for folder in (data, data / "teams"):
+        assert {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()} == mine, folder
+    assert (data / "folder.sqlite3").is_dir()
+
+    # Only the marks of the hook go, and nothing behind a link does.
+    shutil.rmtree(home / ".cache")
+    hint = "0123456789abcdef" * 2
+    kept = (hint[1:], hint + "0", hint.upper(), "notes")
+    for label, link, target in (("a linked ~/.cache", ".cache", "elsewhere"), ("a linked lyot", ".cache/lyot", "elsewhere/lyot")):
+        (home / "elsewhere/lyot/claude-code").mkdir(parents=True)
+        (home / "elsewhere/lyot/claude-code" / hint).touch()
+        (home / link).parent.mkdir(exist_ok=True)
+        (home / link).symlink_to(home / target)
+        run("purge beside " + label, "--uninstall", "--purge")
+        assert (home / "elsewhere/lyot/claude-code" / hint).is_file(), label
+        (home / link).unlink()
+        shutil.rmtree(home / "elsewhere")
+    marks = home / ".cache/lyot/claude-code"
+    marks.mkdir(parents=True)
+    for name in (hint, *kept):
+        (marks / name).touch()
+    (marks / hint[::-1]).symlink_to(home / "file")
+    run("purge the marks of the hook alone", "--uninstall", "--purge")
+    assert sorted(os.listdir(marks)) == sorted((*kept, hint[::-1]))
+    shutil.rmtree(home / ".cache")
+    # The home folder itself may be a link.
+    marks.mkdir(parents=True)
+    (marks / hint).touch()
+    (root / "linked home").symlink_to(home)
+    run("purge with a linked home", "--uninstall", "--purge", HOME=str(root / "linked home"), LYOT_HOME=str(home / "none"))
+    assert not (home / ".cache/lyot").exists()
+    (root / "linked home").unlink()
+
+    # Without --purge it names the folder that Lyot really uses.
+    base = home / "base"
+    (base / "fieldkeep").mkdir(parents=True)
+    for label, says, more in (("LYOT_HOME", f"stay in {data}\n", dict(LYOT_HOME=str(data))),
+                              ("no data", f"no saved filters or history in {home}/.local/share/lyot\n", {}),
+                              ("the folder of an older name", f"stay in {base}/fieldkeep\n", dict(XDG_DATA_HOME=str(base)))):
+        text = run("plain uninstall names " + label, "--uninstall", **more)
+        assert text.startswith("Lyot uninstalled. ") and says in text, text
 
     # A changed program is not ours to run or remove, so nothing at all is purged.
     put()
@@ -198,29 +260,43 @@ def exercise(root):
     curl = root / "curl"
     curl.write_text("""#!/bin/sh
 set -eu
-origin=https://get.lyot.dev
-if [ "$2" = --config ]; then
-    test "$1" = -q
-    test "$3" = "$CURL_HOME/.curlrc"
-    grep -qx 'header = "X-Fixture: staging"' "$3"
-    origin=https://staging-get.lyot.dev
-    shift 3
-    set -- -q "$@"
-fi
-test "$1 $2 $3 $4 $5 $6" = "-q -fsS --proto =https --tlsv1.2 -o"
-test "$8 $9 ${10}" = "--connect-timeout 20 --max-time"
-test "${12} ${13} ${14} ${15} ${16}" = "--speed-time 30 --speed-limit 100 --max-filesize"
-# Seconds and bytes: generous for the archive, small for the lists and signatures.
-case "${18}" in
-    *.tar.gz) test "${11} ${17}" = "1800 268435456" ;;
-    *) test "${11} ${17}" = "120 4194304" ;;
-esac
-# The shell's own limit on the size of the file, in blocks of 512 bytes or of 1024.
-case "$(ulimit -f)" in "$((${17} / 512))" | "$((${17} / 1024))") ;; *) exit 1 ;; esac
-case "${18}" in
-    "$origin"/*) cp "$HOME/site/${18#"$origin"/}" "$7" ;;
-    *) exit 1 ;;
-esac
+test "$1 $2" = "-q --fail-early"
+shift 2
+most=0 files=0
+# The shell's own limit on the size of a file, in blocks of 512 bytes or of 1024.
+blocks=$(ulimit -f)
+while :; do
+    origin=https://get.lyot.dev
+    if [ "$1" = --config ]; then
+        test "$2" = "$CURL_HOME/.curlrc"
+        grep -qx 'header = "X-Fixture: staging"' "$2"
+        origin=https://staging-get.lyot.dev
+        shift 2
+    fi
+    # Every file names all of its limits, because --next forgets those of the file before it.
+    test "$1 $2 $3 $4 $5" = "-fsS --proto =https --tlsv1.2 -o"
+    test "$7 $8 $9" = "--connect-timeout 10 --max-time"
+    test "${11} ${12} ${13} ${14} ${15}" = "--speed-time 30 --speed-limit 100 --max-filesize"
+    test "${17} ${18}" = "-w %{url_effective}\\n"
+    # Seconds and bytes: small for the lists and signatures, the signed size and a little for the archive.
+    case "${19}" in
+        *.tar.gz) test "${10}" = 1800; test "${16}" -gt 4194304; test "${16}" -lt 5000000 ;;
+        *) test "${10} ${16}" = "120 4194304" ;;
+    esac
+    [ "${16}" -le "$most" ] || most=${16}
+    echo "${19}"
+    case "${19}" in
+        "$origin"/*) cp "$HOME/site/${19#"$origin"/}" "$6" ;;
+        *) exit 1 ;;
+    esac
+    files=$((files + 1))
+    shift 19
+    [ $# -gt 0 ] || break
+    test "$1" = --next
+    shift
+done
+test "$files" = 2 || test "$files" = 3
+case "$blocks" in "$(((most + 511) / 512))" | "$(((most + 511) / 1024))" | "$(((most + 1023) / 1024))") ;; *) exit 1 ;; esac
 """)
     curl.chmod(0o700)
     dest = root / "private bin"

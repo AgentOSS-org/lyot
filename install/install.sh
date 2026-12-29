@@ -2,6 +2,18 @@
 # Installs signed Lyot programs on Linux x86_64 (glibc) and macOS.
 # Needs curl, tar, gzip and OpenSSH ssh-keygen -Y verify. Run with --help for the options.
 set -eu
+# Unix time in milliseconds. A Mac may not show parts of a second. Without date there is no time to show.
+now_ms() {
+    now=$(date +%s%N 2>/dev/null) || now=""
+    case "$now" in
+        "" | *[!0-9]*) printf '%s000' "$(date +%s 2>/dev/null || echo 0)" ;;
+        *) printf '%s' "$((now / 1000000))" ;;
+    esac
+}
+# First, because the card says how long everything took.
+STARTED=$(now_ms)
+# The card belongs to the person, so it gets their language and file modes back.
+their_umask=$(umask) their_locale=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
 umask 077
 LC_ALL=C
 export LC_ALL
@@ -14,7 +26,7 @@ RECEIPT=".lyot-install.json"
 # Seconds without progress before a download counts as stuck, and seconds to wait for another run.
 STALL=30
 LOCK_WAIT=120
-work="" stage="" changed=""
+work="" stage="" changed="" first=0 carded=0
 
 usage() {
     cat <<'EOF'
@@ -26,7 +38,7 @@ Install signed Lyot programs on Linux x86_64 (glibc) or macOS.
   --bin-dir DIR      where to put lyot and lyot-server (default: ~/.local/bin)
   --version VERSION  latest or a listed vX.Y.Z tag (default: latest)
   --print-latest     print the newest signed version without installing it
-  --no-run-demo      omit demo hint
+  --no-run-demo      show no card and no demo hint
   --uninstall        remove only unchanged managed programs
   --purge            with --uninstall: also remove saved filters, history and
                      the agent guides that you did not edit
@@ -119,37 +131,51 @@ has_glibc() {
     [ -e /lib64/ld-linux-x86-64.so.2 ]
 }
 
-# Downloads $1 into $work. Gives up after $2 seconds, after $STALL seconds without progress,
-# and when the file would grow past $3 bytes.
+# Downloads files into $work over one connection, which saves a slow link several trips. Each
+# argument is "PATH SECONDS BYTES". A file fails after so many seconds, after $STALL seconds
+# without progress, and when it would grow past so many bytes. The first failure ends it all.
 fetch() {
-    path=$1 blocks=$(($3 / 512))
-    file="$work/${path##*/}"
-    set -- -fsS --proto =https --tlsv1.2 -o "$file" --connect-timeout 20 --max-time "$2" \
-        --speed-time "$STALL" --speed-limit 100 --max-filesize "$3" "$HOST/$path"
-    # The staging verifier rewrites HOST only in its disposable copy.
-    if [ "$HOST" = "https://staging-get.lyot.dev" ]; then
-        facts "$HOME/.curlrc"
-        case "${CURL_HOME:-} $owner $mode" in
-            "$HOME $(id -u) -rw-------" | "$HOME $(id -u) -rw-------"[.@]) ;;
-            *) die "expected private staging config" ;;
-        esac
-        set -- --config "$HOME/.curlrc" "$@"
-    fi
+    wanted=$# most=0 begin="-q --fail-early" reached=${1%% *}
+    for want in "$@"; do
+        path=${want%% *} limits=${want#* }
+        seconds=${limits% *} bytes=${limits#* }
+        [ "$bytes" -le "$most" ] || most=$bytes
+        # shellcheck disable=SC2086 # Two options at the start, then one.
+        set -- "$@" $begin
+        # The staging verifier rewrites HOST only in its disposable copy.
+        if [ "$HOST" = "https://staging-get.lyot.dev" ]; then
+            facts "$HOME/.curlrc"
+            case "${CURL_HOME:-} $owner $mode" in
+                "$HOME $(id -u) -rw-------" | "$HOME $(id -u) -rw-------"[.@]) ;;
+                *) die "expected private staging config" ;;
+            esac
+            set -- "$@" --config "$HOME/.curlrc"
+        fi
+        # Options after --next count only for the next file, so each file names all of its own.
+        set -- "$@" -fsS --proto =https --tlsv1.2 -o "$work/${path##*/}" --connect-timeout 10 \
+            --max-time "$seconds" --speed-time "$STALL" --speed-limit 100 --max-filesize "$bytes" \
+            -w '%{url_effective}\n' "$HOST/$path"
+        begin=--next
+    done
+    shift "$wanted"
     # An older curl only counts the bytes when the server states the length. The limit of the
     # shell holds for every curl. Without the trap, the system would end curl with a core dump.
     (
         command trap '' XFSZ 2>/dev/null || :
-        ulimit -f "$blocks" 2>/dev/null || :
-        exec curl -q "$@"
-    ) || die "cannot download $path from ${HOST#https://}. Nothing changed. Check your connection, then try again."
+        ulimit -f "$(((most + 511) / 512))" 2>/dev/null || :
+        exec curl "$@"
+    ) > "$work/reached" || {
+        # curl names each file when it is done with it, so the last one is the one that failed.
+        while IFS= read -r url; do reached=${url#"$HOST/"}; done < "$work/reached"
+        die "cannot download $reached from ${HOST#https://}. Nothing changed. Check your connection, then try again."
+    }
 }
 
 # The lists and their signatures are small. Four megabytes is room for thousands of releases.
-verified() {
-    fetch "$1" 120 4194304
-    fetch "$1.sig" 120 4194304
+SMALL=4194304
+verify() {
     ssh-keygen -Y verify -f "$work/signers" -I release@agentoss.org -n agentoss-release \
-        -s "$file" < "${file%.sig}" >/dev/null ||
+        -s "$work/${1##*/}.sig" < "$work/${1##*/}" >/dev/null ||
         die "the signature on $1 is not valid. Nothing changed. Try again later. If it keeps happening, report it to security@lyot.dev."
 }
 
@@ -182,7 +208,8 @@ newest() {
     command -v ssh-keygen >/dev/null 2>&1 || die "needs ssh-keygen to check the release signature. Install openssh-client (Debian, Ubuntu) or openssh-clients (Fedora), then run this again."
     work=$(mktemp -d "${TMPDIR:-/tmp}/lyot.XXXXXX") || die "cannot create a temporary folder"
     printf '%s\n' "$ALLOWED_SIGNERS_CONTENT" > "$work/signers"
-    verified releases.json
+    fetch "releases.json 120 $SMALL" "releases.json.sig 120 $SMALL"
+    verify releases.json
     tr -d ' \t\r\n' < "$work/releases.json" | tr '{}' '\n\n' > "$work/index"
     grep -Eq '"schema":1(,|$)' "$work/index" && grep -Fq '"slug":"lyot"' "$work/index" &&
         grep -Fq '"domain":"lyot.dev"' "$work/index" &&
@@ -206,14 +233,22 @@ download() {
         die "there is no Lyot $version in the release list. Nothing changed."
     entry=$(grep -F "\"path\":\"$version/$archive\"" "$work/index" | grep -F "\"name\":\"$archive\"") ||
         die "Lyot $version has no $archive. Nothing changed."
-    verified "$version/SHA256SUMS"
+    size=$(printf '%s\n' "$entry" | sed -n 's/.*"bytes":\([0-9]*\).*/\1/p')
+    case "$size" in "" | 0* | ??????????*) die "wrong archive size in the release list" ;; esac
+    [ "$size" -le 268435456 ] || die "wrong archive size in the release list"
+    [ "$person" = 0 ] || printf 'Downloading Lyot %s, %d.%d MB\n' "${version#v}" "$((size / 1000000))" "$((size / 100000 % 10))"
+    # The room beyond the signed size is for the lists. The size itself is checked below.
+    file="$work/$archive"
+    fetch "$version/SHA256SUMS 120 $SMALL" "$version/SHA256SUMS.sig 120 $SMALL" \
+        "$version/$archive 1800 $((size + SMALL))"
+    # Nothing looks into the archive before both signatures and its digest are checked.
+    verify "$version/SHA256SUMS"
     expected=$(sed -n "s/^\([a-f0-9]\{64\}\) [ *]$(printf '%s' "$archive" | sed 's/\./\\./g')\$/\1/p" "$work/SHA256SUMS")
     [ "${#expected}" = 64 ] &&
         [ "$(printf '%s\n' "$entry" | sed -n 's/.*"sha256":"\([^"]*\)".*/\1/p')" = "$expected" ] ||
         die "signed digests disagree"
-    fetch "$version/$archive" 1800 268435456
     [ "$(digest "$file")" = "$expected" ] &&
-        [ "$(($(wc -c < "$file")))" = "$(printf '%s\n' "$entry" | sed -n 's/.*"bytes":\([0-9]*\).*/\1/p')" ] ||
+        [ "$(($(wc -c < "$file")))" = "$size" ] ||
         die "archive SHA-256 or size mismatch"
 }
 
@@ -363,6 +398,7 @@ update() {
         esac
         present="$present${present:+, }\"$name\": \"$sha\""
     done
+    [ -n "$present" ] || first=1
     # Left by a run that was killed. Nobody else uses them while this one has the lock.
     for name in "$bin_dir"/.lyot-stage.??????; do
         [ ! -d "$name" ] || [ -L "$name" ] || rm -rf "${name:?}"
@@ -391,6 +427,34 @@ update() {
     changed=""
 }
 
+# Whether somebody looks at a terminal that can show the card. Scripts and pipes get plain lines.
+person_is_here() {
+    [ "$demo" = 1 ] && [ -t 1 ] && [ -z "${CI:-}" ] && [ -z "${NO_COLOR:-}" ] || return 1
+    case "${TERM:-dumb}" in dumb | linux) return 1 ;; esac
+    case "$their_locale:$(uname -s)" in
+        *[Uu][Tt][Ff]8* | *[Uu][Tt][Ff]-8* | :Darwin) ;;
+        *) return 1 ;;
+    esac
+    (: < /dev/tty) 2>/dev/null
+}
+
+# Only after a first install, and only if this release has a card. Whatever happens in it, Lyot
+# is installed, so its exit code does not count.
+show_card() {
+    [ "$person" = 1 ] && [ "$first" = 1 ] || return 0
+    "$bin_dir/lyot" --help 2>/dev/null </dev/null | grep -q '^  hello ' || return 0
+    # Another run need not wait until the person is done with the card.
+    exec 9<&-
+    rm -rf "${stage:?}" "${work:?}"
+    stage="" work=""
+    (
+        umask "$their_umask"
+        LC_ALL=$their_locale
+        exec "$bin_dir/lyot" hello --installed-at "$STARTED" </dev/tty
+    ) || :
+    carded=1
+}
+
 next_steps() {
     found=$(command -v lyot) || found=""
     if [ -n "$found" ] && same "$found" "$bin_dir/lyot"; then
@@ -404,7 +468,11 @@ next_steps() {
         fi
         printf '  export PATH=%s:"$PATH"\n' "$(quoted "$bin_dir")"
     fi
-    [ "$demo" = 0 ] || printf 'Try: %s demo\n' "$call"
+    if [ "$carded" = 1 ]; then
+        printf 'Try your own JSON: your-command | %s try\nSee the card again: %s hello\n' "$call" "$call"
+    elif [ "$demo" = 1 ]; then
+        printf 'Try: %s demo\n' "$call"
+    fi
 }
 
 # Process numbers of Lyot programs that still run from this folder.
@@ -425,6 +493,8 @@ running() {
 # Sets data to the folder with saved filters and history, or to nothing if there is none.
 # Stops at a folder that is not safe to empty, before anything has changed.
 find_data() {
+    user_home=$(cd "$HOME" 2>/dev/null && pwd -P) || user_home=$HOME
+    need od
     data=$(printf '%s\n' "${LYOT_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/lyot}" | tr -s /)
     case "$data/" in
         */../* | */./* | [!/]*) die "the data folder $data must be a full path without . or .. in it. Nothing changed." ;;
@@ -445,16 +515,44 @@ find_data() {
     # Lyot itself never uses a path through a link.
     [ "$real" = "$data" ] || die "the path to the data folder $data goes through a link, so --purge leaves it alone. Nothing changed."
     # Also a folder that holds the home folder, such as /home.
-    user_home=$(cd "$HOME" 2>/dev/null && pwd -P) || user_home=$HOME
     case "$user_home/" in "${real%/}/"*) die "refusing to purge $data. Nothing changed." ;; esac
 }
 
-# Removes the databases that Lyot made in folder $1. The person may keep other files there.
+# Whether Lyot made this database. SQLite starts each one with its own name, and Lyot marks its own
+# with an application_id, FK01, at byte 68.
+made_by_lyot() {
+    head=$(od -An -v -tx1 -N 72 "$1" 2>/dev/null | tr -d ' \t\n') || return 1
+    [ "${#head}" = 144 ] || return 1
+    case "$head" in 53514c69746520666f726d6174203300*464b3031) return 0 ;; *) return 1 ;; esac
+}
+
+# Removes the databases that Lyot made in folder $1, each with the files that SQLite keeps beside
+# it. The person may keep other files there, databases too.
 remove_databases() {
     [ -d "$1" ] && [ ! -L "$1" ] || return 0
-    for item in "$1"/*.sqlite3 "$1"/*.sqlite3-wal "$1"/*.sqlite3-shm "$1"/*.sqlite3-journal; do
-        [ ! -f "$item" ] || [ -L "$item" ] || rm -f "$item" || :
+    for item in "$1"/*.sqlite3; do
+        [ -f "$item" ] && [ ! -L "$item" ] && made_by_lyot "$item" || continue
+        rm -f "$item" || continue
+        for beside in "$item-wal" "$item-shm" "$item-journal"; do
+            [ ! -f "$beside" ] || [ -L "$beside" ] || rm -f "$beside" || :
+        done
     done
+}
+
+# Removes the marks of the Claude Code hook from the cache folder $1, whose real path has to be $2.
+remove_hints() {
+    [ -d "$1/lyot" ] && [ "$(cd "$1/lyot" 2>/dev/null && pwd -P)" = "$2/lyot" ] || return 0
+    hints="$2/lyot/claude-code"
+    if [ -d "$hints" ] && [ ! -L "$hints" ]; then
+        for hint in "$hints"/*; do
+            name=${hint##*/}
+            case "$name" in *[!0-9a-f]*) continue ;; esac
+            [ "${#name}" = 32 ] && [ -f "$hint" ] && [ ! -L "$hint" ] || continue
+            rm -f "$hint" || :
+        done
+        rmdir "$hints" 2>/dev/null || :
+    fi
+    rmdir "$2/lyot" 2>/dev/null || :
 }
 
 remove_data() {
@@ -468,12 +566,30 @@ remove_data() {
             printf 'Files that Lyot did not make, or could not remove, are still in %s\n' "$data"
         fi
     fi
-    # The Claude Code hook remembers there where it gave its hint. It uses ~/.cache.
-    for cache in "$HOME/.cache/lyot" "${XDG_CACHE_HOME:-$HOME/.cache}/lyot"; do
-        [ -d "$cache" ] && [ ! -L "$cache" ] || continue
-        [ ! -d "$cache/claude-code" ] || [ -L "$cache/claude-code" ] || rm -rf "${cache:?}/claude-code" || :
-        rmdir "$cache" 2>/dev/null || :
-    done
+    # The Claude Code hook remembers there where it gave its hint. It uses ~/.cache. The home
+    # folder itself may be behind a link, but nothing below it.
+    remove_hints "$HOME/.cache" "$user_home/.cache"
+    cache=$(printf '%s\n' "${XDG_CACHE_HOME:-}" | tr -s /)
+    cache=${cache%/}
+    case "$cache" in
+        "$HOME"/*) remove_hints "$cache" "$user_home/${cache#"$HOME"/}" ;;
+        /*) remove_hints "$cache" "$cache" ;;
+    esac
+}
+
+# Says where the saved data is, with the same choice of folder as in src/store/files.rs.
+data_stays() {
+    data=${LYOT_HOME:-${FIELDKEEP_HOME:-}}
+    if [ -z "$data" ]; then
+        base=${XDG_DATA_HOME:-$HOME/.local/share}
+        data="$base/lyot"
+        [ -e "$data" ] || [ -L "$data" ] || [ ! -e "$base/fieldkeep" ] || data="$base/fieldkeep"
+    fi
+    if [ -e "$data" ] || [ -L "$data" ]; then
+        printf 'Lyot uninstalled. Saved filters and history stay in %s\n' "$data"
+    else
+        printf 'Lyot uninstalled. There are no saved filters or history in %s\n' "$data"
+    fi
 }
 
 # What uninstalling does not touch, but someone may expect to be gone.
@@ -539,12 +655,14 @@ main() {
             echo "Lyot uninstalled."
             remove_data
         else
-            echo "Lyot uninstalled. Saved filters and history stay in ~/.local/share/lyot, or in LYOT_HOME if you set it."
+            data_stays
         fi
         left_behind
         return 0
     fi
     platform
+    person=0
+    if [ "$action" = install ] && person_is_here; then person=1; fi
     if [ "$action" = print ]; then
         newest
         printf '%s\n' "$latest"
@@ -553,6 +671,7 @@ main() {
     download "$requested"
     update install
     printf 'Installed verified Lyot %s in %s\n' "$version" "$bin_dir"
+    show_card
     next_steps
 }
 
