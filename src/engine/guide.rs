@@ -19,13 +19,36 @@ const DEPTH: usize = 5;
 
 /// Return nothing when every row and field in the selection resolves.
 pub fn guide(input: &str, p: &Profile) -> Option<String> {
+    look(input, p).map(|found| found.text)
+}
+
+/// The same, but only for what the whole input lacks.
+pub fn absent(input: &str, p: &Profile) -> Option<String> {
+    look(input, p).filter(|f| !f.partly).map(|f| f.text)
+}
+
+struct Found {
+    text: String,
+    /// Some records have it.
+    partly: bool,
+}
+impl From<String> for Found {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            partly: false,
+        }
+    }
+}
+
+fn look(input: &str, p: &Profile) -> Option<Found> {
     let doc = Node::parse(input).ok()?;
     let Some(target) = doc.at(&p.rows) else {
-        return Some(rows(&doc, &p.rows));
+        return Some(rows(&doc, &p.rows).into());
     };
     let absent = |key: &&String| bare(key) == key.as_str() && doc.field(key).is_none();
     if let Some(key) = p.retain.iter().find(absent) {
-        return Some(unknown(key, std::slice::from_ref(&doc), "retain"));
+        return Some(unknown(key, std::slice::from_ref(&doc), "retain").into());
     }
     let records = match target {
         Node::Array(items) => items.as_slice(),
@@ -35,25 +58,39 @@ pub fn guide(input: &str, p: &Profile) -> Option<String> {
     let selection = Selection::new(p, records);
     let conditions = Condition::all(p, records);
     let gone = |c: &&Column<'_>| c.optional && !c.seen(records);
-    let tested = conditions.iter().map(|c| &c.column);
+    let needed = conditions.iter().filter(|c| !c.marked);
+    let tested = needed.clone().map(|c| &c.column);
     let every = selection.columns.iter().all(|c| gone(&c));
     let kept = selection.columns.first().filter(|_| every);
     if !records.is_empty()
         && let Some(column) = tested.clone().find(gone).or(kept)
     {
-        return Some(first(&doc, p, unknown(column.path, records, "keep")));
+        return Some(first(&doc, p, unknown(column.path, records, "keep")).into());
     }
-    for column in tested.chain(&selection.columns) {
+    let tested = needed.map(|c| (&c.column, Some(c.allowing())));
+    let kept = selection.columns.iter().map(|c| (c, None));
+    for (column, condition) in tested.chain(kept) {
         if records.iter().any(|r| column.get(r).is_none()) {
             let found = records.iter().filter(|r| column.reaches(r)).count();
-            let mark = format!("{}?", column.path);
-            let fix = format!("Use {} to show null where it is missing.", quote(&mark));
-            return Some(match found {
-                0 => first(&doc, p, unknown(column.path, records, "keep")),
-                n if n == records.len() => format!(
-                    "{} is missing from some entries of a list. {fix}",
-                    quote(column.path)
+            let fix = match condition {
+                Some(text) => format!(
+                    "Use --where {} to treat missing records as null.",
+                    shell(&super::escape_controls(&text))
                 ),
+                None => {
+                    let mark = format!("{}?", column.path);
+                    format!("Use {} to show null where it is missing.", quote(&mark))
+                }
+            };
+            return Some(match found {
+                0 => first(&doc, p, unknown(column.path, records, "keep")).into(),
+                n if n == records.len() => Found {
+                    text: format!(
+                        "{} is missing from some entries of a list. {fix}",
+                        quote(column.path)
+                    ),
+                    partly: true,
+                },
                 _ => partial(column.path, found, records.len(), &fix),
             });
         }
@@ -73,7 +110,7 @@ pub fn guide(input: &str, p: &Profile) -> Option<String> {
                 false => "Every record needs it.".into(),
             };
             return Some(match found {
-                0 => first(&doc, p, unknown(key, records, "exclude")),
+                0 => first(&doc, p, unknown(key, records, "exclude")).into(),
                 _ => partial(key, found, records.len(), &fix),
             });
         }
@@ -84,14 +121,15 @@ pub fn guide(input: &str, p: &Profile) -> Option<String> {
 /// Name optional fields that nothing in this input has. A typo looks the same.
 pub(super) fn unseen(doc: &Node<'_>, p: &Profile) -> Vec<String> {
     let mut out = Vec::new();
-    let mut note = |place: &str, key: &str, like: &[Node<'_>]| {
-        let mut text = format!("No {place} has {}, so it shows null.", quote(key));
+    let mut note = |place: &str, key: &str, so: &str, like: &[Node<'_>]| {
+        let mut text = format!("No {place} has {}, so {so}.", quote(key));
         text.push_str(&did_you_mean(&similar(key, like)));
         out.push(text);
     };
     for key in p.retain.iter().filter(|k| bare(k) != k.as_str()) {
         if doc.field(key).is_none() && doc.field(bare(key)).is_none() {
-            note("top-level field", bare(key), std::slice::from_ref(doc));
+            let like = std::slice::from_ref(doc);
+            note("top-level field", bare(key), "it shows null", like);
         }
     }
     let records = match doc.at(&p.rows) {
@@ -104,14 +142,24 @@ pub(super) fn unseen(doc: &Node<'_>, p: &Profile) -> Vec<String> {
     }
     for column in Selection::new(p, records).columns {
         if column.optional && !column.seen(records) {
-            note("record here", column.path, records);
+            note("record here", column.path, "it shows null", records);
+        }
+    }
+    for condition in Condition::all(p, records) {
+        let column = condition.column;
+        if condition.marked && !column.seen(records) {
+            let so = "the condition reads it as null";
+            note("record here", column.path, so, records);
         }
     }
     out
 }
 
-fn partial(key: &str, found: usize, total: usize, fix: &str) -> String {
-    format!("{} is in {found} of {total} records. {fix}", quote(key))
+fn partial(key: &str, found: usize, total: usize, fix: &str) -> Found {
+    Found {
+        text: format!("{} is in {found} of {total} records. {fix}", quote(key)),
+        partly: true,
+    }
 }
 
 /// Point at record lists too when the whole document was taken as one record.
@@ -265,7 +313,7 @@ fn did_you_mean(names: &[String]) -> String {
     format!(" Did you mean {}?", names.join(" or "))
 }
 
-fn rows(doc: &Node<'_>, pointer: &str) -> String {
+pub(super) fn rows(doc: &Node<'_>, pointer: &str) -> String {
     let mut out = format!("Nothing is at {}.", quote(pointer));
     // Name the step that failed, using the deepest part that does resolve.
     let mut parent = pointer;

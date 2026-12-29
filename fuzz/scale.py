@@ -57,6 +57,7 @@ def message(i):
 SHAPES = {
     "records": lambda n: [record(i) for i in range(n)],
     "records-unique-key": lambda n: [dict(record(i), **{f"k{i}": 1}) for i in range(n)],
+    "records-unique-object": lambda n: [dict(record(i), **{f"k{i}": {"x": 1}}) for i in range(n)],
     "wide-scalars": lambda n: {f"k{i}": i for i in range(5 * n)},
     "wide-objects-distinct": lambda n: {f"k{i}": {f"u{i}": 1} for i in range(3 * n)},
     "wide-objects-alike": lambda n: {f"k{i}": {"a": i, "b": "text"} for i in range(3 * n)},

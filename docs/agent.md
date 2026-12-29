@@ -20,7 +20,7 @@ lyot skill uninstall
 
 - `--agent claude,codex` picks agents: `claude`, `codex`, `opencode`, `cursor`, `gemini`, `antigravity` or `all`.
 - `--project` uses the current folder, to share the skill with everyone on a project. Commit the `.claude/skills/lyot` and `.agents/skills/lyot` folders it makes.
-- `--dry-run` shows what would change. `--json` is for scripts.
+- `--dry-run` shows what would change. `--json` is for scripts. There a dry run says `would_install`, `would_update` or `would_keep`.
 
 Lyot won't replace or remove a file you edited unless you add `--force`. It never follows a link in place of the skill or its folder. `blocked` means there is one, so move it away first. If any place is refused, none of them change.
 
@@ -84,7 +84,7 @@ The agent should run a `lyot` command and read three rows. That is 30 tokens ins
 ### If it does not work
 
 - **`lyot: command not found`.** The agent’s shell needs `~/.local/bin` on its PATH. Add it to your shell profile and restart the agent. On Windows the installer adds its folder for you, and programs that were already open need a restart to see it.
-- **`Other accounts can write to a parent of the Lyot data directory`.** Lyot will not save data under a folder that other accounts can write to. The message names the folders and the `chmod go-w` command that fixes them.
+- **`Other accounts can write to a parent of the Lyot data directory`.** Lyot will not save data under a folder that other accounts can write to. The message names the folders and the `chmod go-w` command that fixes them. Or add `--stateless` to run without saving.
 - **`Lyot can't confirm who owns the path to its saved data`.** The Codex sandbox on Linux hides folder owners, so saved filters and history do not work there. Use `--stateless`, which the skill does by default.
 
 ## When to use jq or gh instead
@@ -93,7 +93,7 @@ Lyot is not a replacement for `jq`. On the sample report, `jq -c '[.failures[]|{
 
 - Use `gh --json number,title` or a similar option when the source can send fewer fields.
 - Use `jq` to calculate, sort or compare sizes, and for a one-off question about JSON you already know.
-- Use `lyot try` when you don't know the JSON yet. It shows where the tokens are before you read any of it.
+- Use `lyot try report.json`, or pipe into `lyot try`, when you don't know the JSON yet. It shows where the tokens are before you read any of it.
 - Use a Lyot filter when a wrong answer would be easy to miss. If `error` is renamed to `message`, that `jq` command prints nulls and exits 0. Lyot names the fields that exist and exits 2. It also saves filters by name, tracks who changed them and why, and counts tokens.
 
 The skill uses `--stateless`, so those calls do not appear in `lyot usage`.
@@ -201,7 +201,7 @@ cp -n integrations/lyot.mjs .opencode/plugins/lyot.js
 The [OpenCode server hook](https://opencode.ai/docs/build/plugins/server) was tested on v2.6.3 with the `shell` tool. Match the host's tool name exactly. Use `bash` for a compatible host that emits that name. Use an exact command string for either shell tool. An explicitly named JSON-only tool can use a direct mapping such as `{"release_status":"ci.release"}`. A direct mapping covers every argument combination for that tool. Choose a separate source for different response shapes. Never put secrets in command labels or routes.
 
 - Unconfigured calls, unsuccessful shell exits, truncated results and multi-part output are left alone. Configure only tools that return one complete JSON text block on success. Pipelines run to completion before the display hook. The hook cannot change what the command wrote to files.
-- A matched response that fails validation, a schema check, a warning or pagination check, a budget check or a client invocation produces a short error in place of the output. The error tells the agent how to read the full result if the command only reads. The hook never re-executes a command. Check upstream state before retrying anything that consumes or changes data. A failed plugin load or unmatched route can still expose the original, so never rely on this as an access control.
+- A matched response that fails validation, a schema check, a warning or pagination check, a budget check or a client invocation produces a short error in place of the output. The error names the filter and tells the agent how to see the field names, or the full result, if the command only reads. It never repeats anything from the result. The hook never re-executes a command. Check upstream state before retrying anything that consumes or changes data. A failed plugin load or unmatched route can still expose the original, so never rely on this as an access control.
 - The hook remembers an introduction per session in memory. Reloading the plugin or evicting an old entry after 4,096 sessions can reset this. If your agent already knows the short skill, set `LYOT_AWARE=1` in the host environment to suppress all hints.
 - Lyot stores run metadata locally. Automatic raw caching is off even if ordinary CLI caching is on. Opt in only for suitable data with `LYOT_CACHE_HOURS=1` on the host. The host may have separate logging or retention. A workspace with team reporting enabled includes these calls in reported usage.
 
@@ -217,7 +217,7 @@ If the command takes from a queue or changes something, do not repeat it. Use it
 
 With the hook, the first filtered result mentions `lyot more`. That lists the last five workspace entries with public source names, run IDs, token counts and cache availability. Verify the right source and run, especially when multiple agents share a workspace.
 
-- **`metadata only`** is the default. Lyot kept no values, so `lyot more ID` and `lyot show ID` cannot bring the field back. Pipe the same read-only command into `lyot --stateless --format compact` to see every field. The hook matches exact commands, so it leaves the piped version alone.
+- **`metadata only`** is the default. Lyot kept no values, so `lyot more ID` and `lyot show ID` cannot bring the field back. Pipe the same read-only command into `lyot --stateless --format compact` to see every field. `--format json` means the same. The hook matches exact commands, so it leaves the piped version alone.
 - **`cached`** means the run was saved with `--cache-hours` or `LYOT_CACHE_HOURS`. `lyot more ID` samples up to eight omitted paths of at most 120 bytes each. The full inventory is in `lyot inspect ID`. Read one value with a concrete array index, as in `lyot show ID --field /failures/2/run`.
 
 To keep the field in future calls, inspect `lyot profile show ci.release`. An authorized agent can then run `lyot add ci.release run --agent triage --reason "Locate the failed build logs"`. Other workspaces receive the rule only through a reviewed team proposal and sync. See `lyot skill --full` for tuning, schema repairs and sharing.

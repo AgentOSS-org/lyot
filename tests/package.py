@@ -91,7 +91,7 @@ def inventory(src, package):
         docs/commands.md docs/storage.md docs/team.md docs/deploy.md docs/release-review.md docs/migration.md
         web/README.md skills/lyot/SKILL.md deploy/serve.py examples/checks.json
         examples/inbox.json examples/build-report.json examples/replay.py examples/schema_demo.py docs/schema.md examples/team.py examples/team_demo.py examples/tour.py brand/fonts/OFL.txt
-        licenses/tiktoken-rs.txt licenses/tiktoken.txt"""
+        licenses/tiktoken-rs.txt licenses/tiktoken.txt licenses/OFL-MartianMono.txt"""
     source = """Cargo.toml Cargo.lock rust-toolchain.toml build.rs src/main.rs
         web/package.json web/package-lock.json src/store/usage.rs src/store/trend.rs src/store/trend.sql src/store/guards.rs src/engine/contract.rs src/schema.rs tests/schema.py team-web/index.html
         src/compat.rs tests/migration.py team-web/app.js site/index.html site/interest.template scripts/notices.py tests/acceptance.py

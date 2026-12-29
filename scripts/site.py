@@ -47,7 +47,7 @@ def page(route,title,desc,body):
     nav=''.join(links)
     # Wrap commands between shell words. Browsers may otherwise break after a hyphen
     # and show --keep as two fragments. The text content, and so any copy, is unchanged.
-    body=re.sub(r'(?<=<pre>)[^<]+(?=</pre>)',lambda block:re.sub(r'[^\s<>]*-[^\s<>]*',lambda word:f'<span class="word">{word[0]}</span>',block[0]),body)
+    body=re.sub(r'(<pre(?: data-copy="[^"]*")?>|<code>)([^<]+)(?=</(?:pre|code)>)',lambda block:block[1]+re.sub(r'[^\s<>]*-[^\s<>]*',lambda word:f'<span class="word">{word[0]}</span>',block[2]),body)
     if '<article>' in body and route!='/404':
         headings=[]
         def heading(match):
@@ -116,6 +116,8 @@ assert json.loads(compact['text'])==report
 for view,fields in [(summary,['job','error']),(logs,['job','error','run'])]:
     assert json.loads(view['text'])==dict(columns=fields,rows=[[r[k] for k in fields] for r in failures])
     assert len(view['fields'])-len(view['omitted'])==len(fields)
+filtered=measure(args+" --where job!=search")
+assert [r[0] for r in json.loads(filtered['text'])['rows']]==['checkout','deploy']
 # The CLI reports every field path it found and the ones this view leaves out.
 available=len(summary['fields'])
 
@@ -184,8 +186,66 @@ def answer():
     <details class="extra"><summary>With run IDs · {extended} tokens</summary><p>The deployment failed in run <strong>{failures[-1]['run']}</strong>. Now you know which log to request. The three IDs add {delta} tokens.</p>{table(True)}<pre class="result">{escape(logs['text'])}</pre></details>
     </div>'''
 
+
+# Measured once and stored with the site. The page never states a figure this file does not hold.
+bench=json.loads((site/'benchmark.json').read_text())
+live,curve=bench['live'],bench['curve']
+assert all(arm['correct']==30 for arm in live.values())
+money=lambda n:f'${n:.2f}'
+def times(a,b): return f'{a/b:.1f}×'
+cheaper=times(live['raw']['usd'],live['lyot']['usd'])
+smaller=times(live['raw']['context'],live['lyot']['context'])
+under_jq=f"{1-live['lyot']['usd']/live['jq']['usd']:.0%}"
+calls=len(curve['raw']['tokens'])
+fewer=f"{curve['raw']['tokens'][-1]/curve['lyot']['tokens'][-1]:.0f}×"
+TOP=7
+arms=[('raw','Unfiltered'),('jq','jq'),('hook','Lyot hook'),('lyot','Lyot')]
+
+def trials():
+    rows=[]
+    for key,name in arms:
+        arm=live[key]
+        width=100*arm['usd']/live['raw']['usd']
+        rows.append(f'<tr class="{key}"><th scope="row">{name}</th><td class="usd"><strong>{money(arm["usd"])}</strong> <small>{money(arm["low"])}–{money(arm["high"])}</small></td><td class="share"><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><rect width="{width:.1f}" height="10"/></svg></td><td><span class="cell">Largest context</span>{arm["context"]:,}</td><td><span class="cell">Command output</span>{arm["output"]:,}</td></tr>')
+    return '<table class="trials"><caption>Median of three runs per tool, with the lowest and highest cost</caption><thead><tr><th scope="col">Tool</th><th scope="col">API cost</th><th scope="col" class="share"><span class="sr">Cost compared with unfiltered</span></th><th scope="col">Largest context, tokens</th><th scope="col">Command output, tokens</th></tr></thead><tbody>'+''.join(rows)+'</tbody></table>'
+
+def path(key):
+    return 'M'+' L'.join(f'{100*i/(calls-1):.2f} {100-100*usd/TOP:.2f}' for i,usd in enumerate(curve[key]['usd']))
+
+def amortized():
+    steps=''.join(f'<tr><th scope="row">{n}</th>'+''.join(f'<td>{curve[k]["tokens"][n-1]:,}<small>${curve[k]["usd"][n-1]:.3f}</small></td>' for k,_ in arms)+'</tr>' for n in (1,3,5,10,25,50))
+    heads=''.join(f'<th scope="col">{name}</th>' for _,name in arms)
+    data=escape(json.dumps({k:curve[k] for k in ('raw','lyot')},separators=(',',':')))
+    return f"""<div class="curve" data-top="{TOP}" data-curve="{data}">
+<div class="curve-head"><h3>Every call adds to the bill.</h3><p>A conversation carries what it has read into each new request. Unfiltered JSON is paid for again and again. A saved filter keeps each call small.</p></div>
+<div class="chart"><div class="scale" aria-hidden="true"><span>$7</span><span>$3.50</span><span>$0</span></div>
+<div class="plot"><svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Modelled API cost over {calls} calls. Unfiltered climbs to {money(curve['raw']['usd'][-1])}. Lyot stays near zero and ends at {money(curve['lyot']['usd'][-1])}."><path class="grid" d="M0 0H100M0 50H100M0 100H100"/><path class="area" d="{path('raw')} L100 100 L0 100Z"/><path class="line raw" d="{path('raw')}"/><path class="line lyot" d="{path('lyot')}"/></svg><i class="now" aria-hidden="true"></i><i class="dot raw" aria-hidden="true"></i><i class="dot lyot" aria-hidden="true"></i></div>
+<div class="axis" aria-hidden="true"><span>1 call</span><span>25</span><span>50 calls</span></div></div>
+<div class="after"><label for="calls" hidden>After <output id="calls-now" for="calls">{calls}</output> calls</label><p class="after-static">After {calls} calls</p><input id="calls" type="range" aria-label="Calls" min="1" max="{calls}" value="{calls}" hidden>
+<dl><div class="raw"><dt>Unfiltered</dt><dd><strong id="raw-usd">{money(curve['raw']['usd'][-1])}</strong><span id="raw-tokens">{curve['raw']['tokens'][-1]:,} tokens</span></dd></div>
+<div class="lyot"><dt>Lyot</dt><dd><strong id="lyot-usd">{money(curve['lyot']['usd'][-1])}</strong><span id="lyot-tokens">{curve['lyot']['tokens'][-1]:,} tokens</span></dd></div></dl>
+<p class="fewer"><strong id="fewer">{fewer}</strong> fewer tokens to read</p>
+<p class="modelled">Token counts are measured. Cost is modelled from them at list price, not billed.</p></div>
+<details class="points"><summary>Compare all four at 1 to 50 calls</summary><div class="scroll" tabindex="0" role="region" aria-label="Tokens and cost by number of calls"><table><caption>Total tokens read, with modelled cost below</caption><thead><tr><th scope="col">Calls</th>{heads}</tr></thead><tbody>{steps}</tbody></table></div>
+<p>This <code>jq</code> filter was right on the first try, so it prints fewer tokens than Lyot. It also prints nothing on call 7, where a field was renamed. Noticing and repairing that would add 582 tokens. The hook jumps at call 7, when it asks for the original after the rename, and at call 10, which had no filter.</p></details></div>"""
+
+def benchmark():
+    return f"""<section class="bench" id="cost"><div class="bench-head"><h2>Ten API calls cost {money(live['raw']['usd'])}. <span>With Lyot, {money(live['lyot']['usd'])}.</span></h2>
+<p>Claude Opus 5.6 read ten API responses to find failed builds, crashing pods and refunds. It got all ten right with every tool. What changed was how much it had to read.</p></div>
+<ul class="gains"><li><strong>{cheaper}</strong> <span>cheaper than unfiltered JSON</span></li><li><strong>{smaller}</strong> <span>smaller peak context</span></li><li><strong>{under_jq}</strong> <span>less than the same work with <code>jq</code></span></li></ul>
+{trials()}
+{amortized()}
+<details class="method"><summary>How this was measured, and what could change it</summary><div>
+<ul><li><strong>The work.</strong> Ten synthetic API responses of 37 to 48 KB: seven CI feeds, two pod lists and one refund feed. On call 7, <code>status</code> was renamed to <code>state</code>. We wrote the task ourselves, so try Lyot on your own JSON too.</li>
+<li><strong>The runs.</strong> Three runs per tool, in containers without network access. The table shows medians. Three runs is a small sample. All twelve noticed the rename and answered everything correctly.</li>
+<li><strong>The price.</strong> Public API list price for Claude Opus 5.6 in December 2026, per million tokens: $4 input, $20 output, $5 to write the 5-minute cache and $0.20 to read it. Other models, caches and subscriptions will differ.</li>
+<li><strong>Unfiltered is a worst case.</strong> It assumes the agent sees every byte. Some agents shorten long command output. Claude Code shows a preview of anything over about 30 KB, and all ten responses are larger than that.</li>
+<li><strong>The tools.</strong> Lyot was a 0.1.6 development build and its count includes the 380-token skill. Every agent could also use Python. The hook’s filters were set up beforehand.</li>
+<li><strong>The curve.</strong> Tokens are counted with <code>o200k_base</code>. Calls 11 to 50 repeat the routine responses, without another rename. If the rename and the unfiltered feed came back every ten calls, Lyot would read 6,801 tokens over 50 calls. The hook would read 134,618.</li></ul></div></details></section>"""
+
 install_command='curl -fsSL https://get.lyot.dev/install.sh | sh'
 install_from_source='cargo install --locked --path . --bin lyot'
+remove_command='curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --uninstall'
 install_example=f'<pre data-copy="Copy install command">{install_command}</pre>'
 
 page('/','Filter JSON before it reaches your AI agent',f'Lyot filters tool output on your machine. See how three errors from a sample build report fit in {cost} tokens instead of {original:,}.',f'''
@@ -222,6 +282,7 @@ page('/','Filter JSON before it reaches your AI agent',f'Lyot filters tool outpu
 <div class="steps"><h3>How the saved filter changed</h3>{history()}
 <h3>How many tokens did that save?</h3><p>Running the same report twice used {2*original:,} tokens before filtering. The two filtered results used {cost+extended} in total.</p><p class="totals">{escape(totals)}</p><a href="/features#usage">Check your own totals →</a>
 <h3>Share the filter with your team</h3><p>The agent can propose the extra column for the whole team. A second person reviews the change before other agents can sync it.</p><a href="/teams">Review the run ID change →</a></div></section>
+{benchmark()}
 <!--local-only--><section class="notice" id="notice" aria-labelledby="notice-title"><div><h2 id="notice-title">Test a hosting notice</h2><p id="purpose">Use only <strong>demo@example.test</strong> to try confirming and withdrawing one hosting notice. This local test sends no email.</p></div>
 <form data-hosting-interest method="post" action="/api/interest"><label for="email">Test email address</label><input type="email" id="email" name="email" required autocomplete="off" pattern="demo@example[.]test" placeholder="demo@example.test" title="Use only demo@example.test" aria-describedby="purpose email-error"><button type="submit">Test the request</button>
 <span class="error" id="email-error">Use the sample address demo@example.test.</span>
@@ -231,6 +292,7 @@ page('/agents','Agent workflows','Teach a shell agent to extract failed jobs fro
 <div><h1>Find the logs for a failed build.</h1>
 <p>Your agent can see that the deployment failed its health check. Which run should it open? Add the run IDs to find out.</p>
 <p>The <a href="/#compare">{original:,}-token report</a> already groups failed jobs under <code>/failures</code>. The filter selects that array. It doesn’t infer which jobs failed.</p>
+<p>The same habit took ten API calls from {money(live['raw']['usd'])} to {money(live['lyot']['usd'])} in a live test. <a href="/#cost">See the measurements →</a></p>
 <p><a href="/docs#agents">Give your agent the CLI instructions →</a></p></div>
 {answer()}</section>
 <section class="walk" id="practice"><div><h2>Make the change yourself.</h2>
@@ -247,6 +309,11 @@ lyot usage</pre>
 <pre class="result">{escape(totals)}</pre>
 <details><summary>Inspect and undo the edit</summary><pre>lyot profile changes ci.release
 lyot undo ci.release --agent triage --reason "Resume summary view"</pre></details></div></section>
+<section class="walk" id="setup"><div><h2>Teach your agent once.</h2><p>One command puts a short skill where your agents look for it. It covers Claude Code, Codex, OpenCode, Cursor, Gemini CLI and Antigravity.</p><p>The skill is 416 tokens. It shows your agent how to look at a new response, save a filter and reuse it.</p></div>
+<div class="steps"><h3>Install the skill</h3><pre data-copy="Copy agent setup command">lyot skill install</pre>
+<p>Run it again after an update. It leaves a copy you edited alone. To share the skill with a repository, add <code>--project</code> and commit the files.</p>
+<h3>See what it writes first</h3><pre>lyot skill install --dry-run
+lyot skill status</pre><p><code>--dry-run</code> lists the files it would write. <code>lyot skill uninstall</code> removes them.</p></div></section>
 <section class="walk"><div><h2>Let the agent use its usual commands.</h2><p>Connect a trusted JSON command once with the optional OpenCode hook. The agent sees the smaller result and a one-time hint when the savings cover it. It can ask <code>lyot more</code> about missing fields or tune future results. No background service is required.</p><a href="/teams">Share a reviewed change →</a></div>
 <div class="steps"><h3>Try three views of the same command</h3>
 <p>Run the offline hook demo with Node.js from a built checkout. It uses a temporary workspace and a simulated host. No model or credentials are needed.</p>
@@ -277,7 +344,9 @@ lyot team usage --developer alice --sort saved</pre><p>Use a joined workspace. S
 lyot team usage --trend ci.checks --days 30</pre></div></section>
 <section class="walk"><div><h2>Keep control after approval.</h2><p>Pin a known version while investigating a change. A reviewer can publish an older rule as a new revision. Teammates get it on their next sync unless a pin or local edit protects their copy.</p></div>
 <div class="steps"><h3>Check the source before you sync</h3><pre>lyot team state
-lyot profile show ci.release</pre><p>Compare the published version with the local one. A reviewer should check the exact fields and try representative data before deciding. The account identifies the submitter. The agent label is self-reported.</p><a href="/security">Review security boundaries →</a></div></section>''')
+lyot profile show ci.release</pre><p>Compare the published version with the local one. A reviewer should check the exact fields and try representative data before deciding. The account identifies the submitter. The agent label is self-reported.</p>
+<h3>Say why a proposal was rejected</h3><pre>lyot team diff 12
+lyot team reject 12 --reason "Keep passing jobs until the flaky suite is fixed"</pre><p>The console asks for the same reason when you choose <strong>Reject</strong>. Everyone in the project can read it beside the decision, so leave out secrets.</p><a href="/security">Review security boundaries →</a></div></section>''')
 
 page('/features','JSON views and usage counters','Compare compact JSON, tables and chat. Save rules and inspect local token totals.',f'''<article>
 <h1>Choose what your agent reads.</h1>
@@ -286,6 +355,15 @@ page('/features','JSON views and usage counters','Compare compact JSON, tables a
 <p>Compact JSON preserves all fields by default. The build report drops from {original:,} to {minimum:,} tokens. Selecting the job and error from each failure costs {cost} tokens as a table. Step logs and artifact details stay out of the agent’s view.</p>
 <pre>lyot --stateless --stats --format compact &lt; examples/build-report.json
 {cli()}</pre>
+<p>If a tool needs plain JSON, ask for <code>--format json</code>. It is another name for <code>compact</code>.</p>
+<h2 id="try">See what each field costs</h2><p>Name a file, or pipe in a command that prints JSON. Lyot ranks the fields by tokens and gives you a filter to start from. It prints field names, never values, and saves nothing.</p>
+<pre>lyot try examples/build-report.json
+your-command | lyot try -</pre>
+<h2 id="records">Keep only the records that matter</h2><p>A condition drops whole records. This one leaves out the <code>search</code> job and brings the report from {cost} to {filtered['output_tokens']} tokens.</p>
+<pre>{cli(" --where 'job!=search'")}</pre>
+<p>Save it with the filter and it applies on every call. Reviewers see each condition before a team shares it. If the field disappears, Lyot stops and names the fields that exist.</p>
+<pre>lyot profile update ci.failed --rows /failures --keep job,error --where 'job!=search'
+lyot profile update ci.failed --clear-where</pre><p>The second command removes the saved conditions and keeps the fields.</p>
 <h2>Match the right source</h2><p>A build list and a build detail response may come from the same program. Give each shape a separate source name. Use resolve to check the match without running the command.</p>
 <pre>lyot resolve -- gh pr list --json title,state
 lyot run --source ci.release -- cat examples/build-report.json</pre>
@@ -333,10 +411,20 @@ lyot demo</pre></details>
 <p>Save the <a href="https://get.lyot.dev/examples/build-report.json">full report</a> as <code>examples/build-report.json</code> or use the copy in your checkout. Extract the three failures, then add the run IDs. Look for {original:,} input tokens, {cost} in the first table and {extended} in the second.</p>
 <pre>{cli()}
 {cli(',run')}</pre>
+<h2 id="try">Try your own JSON</h2>
+<p>Name a file, or pipe in any command that prints JSON, up to 64 MiB. A single <code>-</code> also means standard input.</p>
+<pre>lyot try report.json
+your-command | lyot try -</pre>
+<p>Lyot shows what each field costs and prints a filter to start from. You decide which fields matter.</p>
+<h2 id="where">Keep only some records</h2>
+<p>Add <code>--where</code> to choose records by value. Use <code>=</code> to match and <code>!=</code> to leave out. Repeat it to add conditions. All of them must match.</p>
+<pre>lyot profile update ci.failed --rows /failures --keep job,error --where 'job!=search'
+lyot ci.failed &lt; examples/build-report.json</pre>
+<p>The saved filter keeps the condition. Conditions you add to one command narrow it further. Remove the saved ones with <code>--clear-where</code>.</p>
 <h2>Choose the right view</h2>
 <p>Try <code>lyot resolve -- gh pr list --json title,state</code>. It shows the matching rule without running anything. Give each JSON shape its own name. For example, use <code>lyot run --source ci.release -- cat examples/build-report.json</code> and edit the <code>ci.release</code> profile. Agents can share this name across machines.</p>
 <h2>Compare token counts</h2>
-<p>Pipe JSON into Lyot before sending the output to a model. Use <code>--stateless</code> to skip storage.</p>
+<p>Pipe JSON into Lyot before sending the output to a model. Use <code>--stateless</code> to skip storage. For plain JSON with every field, add <code>--format json</code>.</p>
 <pre>lyot --stateless &lt; examples/inbox.json
 lyot --stateless benchmark &lt; examples/inbox.json</pre>
 <p>With <code>o200k_base</code>, look for 137 input tokens, 77 in compact JSON and 23 in chat. Chat omits IDs, ages and token metadata. Counts exclude the final output newline and any enclosing tool protocol.</p>
@@ -351,7 +439,9 @@ lyot checks &lt; examples/checks.json</pre>
 <pre>lyot --stateless --format compact &lt; examples/checks.json
 lyot undo checks</pre>
 <h2 id="agents">Give an agent control of its view</h2>
-<p><a href="/docs#build">Install Lyot</a> and check that your shell agent can find <code>lyot</code> on its PATH. For automatic views, see <code>docs/agent.md</code> in the source or client bundle. The optional OpenCode hook filters only the commands you select. A brief hint points to <code>lyot more</code> when fields are hidden. For manual use, load the short skill once with the command below.</p>
+<p><a href="/docs#build">Install Lyot</a>, then put its skill where your agents look for it. Add <code>--agent claude,codex</code> to choose, or <code>--project</code> to use the current folder.</p>
+<pre data-copy="Copy agent setup command">lyot skill install</pre>
+<p>Check that your shell agent can find <code>lyot</code> on its PATH. For automatic views, see <code>docs/agent.md</code> in the source or client bundle. The optional OpenCode hook filters only the commands you select. A brief hint points to <code>lyot more</code> when fields are hidden. To hand over the short skill yourself, print it with the command below.</p>
 <pre>lyot skill</pre>
 <p>Give the agent shell access and let it pipe JSON through Lyot before reading the result. It can use <code>benchmark</code> to compare views, set a token budget and change the rule when its task changes. No service is needed for solo use. Try this in a disposable workspace.</p>
 <pre>export LYOT_WORKSPACE="agent-$(date +%s)"
@@ -371,21 +461,26 @@ lyot team propose ci.checks --agent triage --reason "Identify failed runs" --mea
 <p><strong>On your computer</strong>, the sample JSON, command output and replay history stay local. <a href="/privacy">Review privacy and storage</a> before using real data.</p>
 <p><a href="/teams#team-demo">Review a rule for the larger release report in your browser</a> without starting a service.</p>
 <h3>Explore the dashboard with five test accounts</h3>
-<p>After the full build, use Python 3.11+ to try the website and one project dashboard with 10,000 synthetic command sources. Sign in with the printed reviewer token. Choose <strong>Developers</strong>, select Bob, then open <strong>Review queue</strong> to see Alice’s proposal. Approve and confirm. Press Enter in the terminal to sync Bob’s CLI. Type <code>q</code> to discard the tour.</p>
+<p>After the full build, use Python 3.11+ to try the website and one project dashboard with 10,000 synthetic command sources. Sign in with the handle and password it prints for Riley. Choose <strong>Developers</strong>, select Bob, then open <strong>Review queue</strong> to see Alice’s proposal. Approve and confirm. Press Enter in the terminal to sync Bob’s CLI. Type <code>q</code> to discard the tour.</p>
 <pre>python3 examples/tour.py ./target/release/lyot</pre>
 <h3>Run a local team with three test accounts</h3>
 <p>Use Python 3.11+ after <a href="/docs">setting up Lyot</a>. The demo starts a temporary local team with a synthetic build report.</p>
 <pre>python3 examples/team_demo.py</pre>
-<ol><li>Open the printed link and sign in with the disposable reviewer token.</li>
+<ol><li>Open the printed link and sign in with the handle and password it prints for Riley.</li>
 <li>Open <strong>Review queue</strong>. Review Alice’s proposal to add <code>run</code> alongside <code>name</code> and <code>result</code>. Approve the change.</li>
 <li>Press Enter in the terminal to sync Bob’s copy. Look for <strong>7843</strong> beside the failed lint check.</li></ol>
-<p>Rejecting the proposal leaves Bob’s view unchanged. The demo stops the service and removes its temporary data when it exits.</p>
+<p>Rejecting the proposal leaves Bob’s view unchanged. Add a reason in the console or with <code>lyot team reject ID --reason</code> so the author knows what to change. The demo stops the service and removes its temporary data when it exits.</p>
 <details><summary>Run the same review automatically</summary>
 <pre>python3 examples/team_demo.py --check</pre></details>
 <h3>For an ongoing project</h3>
 <p>Review and sync rules through the optional self-hosted team service. Each developer filters JSON locally. Check <code>docs/team.md</code> in your checkout for account setup and private access before starting the service.</p>
 <h2 id="reporting">Report usage to your team</h2><p>Use <code>lyot usage</code> to inspect local counts. Only successful stateful calls made while joined can be reported. Use <code>lyot team join --help</code> for the project and token file options, then check <code>lyot team state</code> and confirm the project and account. With permission, submit source names, calls and token totals once using <code>lyot team report</code>. For ongoing reporting after each successful sync, run <code>lyot team watch --report</code> until you stop it. Both commands cover <strong>every source under the current enrollment</strong>, even when watching one profile. Reports include daily totals for the current UTC day and the previous 89 days. Per-call timestamps, command arguments, history and payloads stay local.</p>
-<p>The operator starts the team dashboard with <code>lyot-server team serve</code> on 127.0.0.1:17731 by default. Use <code>lyot team usage --group developer</code> for a terminal breakdown.</p>
+<p>The operator starts the team dashboard with <code>lyot-server team start</code>, on 127.0.0.1:17731 by default. Members sign in with a handle and a password. Use <code>lyot team usage --group developer</code> for a terminal breakdown.</p>
+<h2 id="remove">Remove Lyot</h2>
+<p>This removes the programs and keeps your saved filters and history.</p>
+<pre data-copy="Copy uninstall command">{remove_command}</pre>
+<p>Add <code>--purge</code> to also remove your filters, history and agent skills. This cannot be undone. If you edited a skill, all of them stay. On Windows, run this in PowerShell and add <code>-Purge</code> to do the same.</p>
+<pre data-copy="Copy Windows uninstall command">&amp; ([scriptblock]::Create((irm https://get.lyot.dev/install.ps1))) -Uninstall</pre>
 <p><a href="/security">Review the local security boundaries</a></p></article>''')
 page('/security','Security boundaries','Review input handling, command execution, local credentials and source isolation.','''<article><h1>Check what your agent can see.</h1><p>Filtering makes a response smaller. A field you keep can still contain a secret or an instruction from an untrusted source. Review the original before you act on the result.</p>
 <h2>Commands run with your privileges</h2><p>Use <code>lyot run --</code> only with trusted programs. Arguments are passed directly to the executable. State changes upstream can succeed even if filtering fails. Check the original source before retrying.</p>
@@ -417,7 +512,8 @@ page('/downloads','Lyot example files','Download the original build report and t
 <ul>{"".join(sample_links)}</ul>
 <p>These files use synthetic data. Token counts use <code>o200k_base</code> and exclude the final newline of the filtered output.</p>
 <h2>Run the example yourself</h2>
-<p><a href="/docs#build">Install Lyot</a> to filter the report in your terminal, or <a href="/#compare">try it in your browser</a>.</p></section>''')
+<p><a href="/docs#build">Install Lyot</a> to filter the report in your terminal, or <a href="/#compare">try it in your browser</a>. Once you save the full report, this shows what each of its fields costs.</p>
+<pre>lyot try build-report.json</pre></section>''')
 page('/404','Page unavailable','Return to Lyot.','<article><h1>This page is missing.</h1><a href="/">Return to Lyot</a></article>')
 (site/'robots.txt').write_text(f'User-agent: *\nDisallow: /\nSitemap: {url}/sitemap.xml\n')
 (site/'sitemap.xml').write_text('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'+''.join(f'<url><loc>{url}{p}</loc></url>' for p in ['/','/features','/agents','/teams','/docs','/security','/privacy'])+'</urlset>')
@@ -432,8 +528,14 @@ The CLI filters JSON offline. Download the sample report from https://get.lyot.d
 
 - [Command line]({url}/docs#build) — On a Mac or x86-64 Linux, install with `{install_command}`. On Windows, use `irm https://get.lyot.dev/install.ps1 | iex` in PowerShell. Then run `~/.local/bin/lyot demo`. Pipe your own JSON into `lyot try` to see what each field costs. Save the report under `examples/build-report.json` to reproduce the browser example.
 - [Build report]({url}/#compare) — On the synthetic examples/build-report.json, o200k_base measures {original} original tokens, {minimum} minified, {cost} for job and error or {extended} with run IDs. Try `lyot --stateless --stats {args} < examples/build-report.json`. The input already groups failures.
-- [Field selection]({url}/features) — Use `lyot resolve` to check the source before editing. Preserve errors and pagination. Use stateless compact JSON when every field matters.
+- [Field selection]({url}/features) — Run `lyot try FILE` to see what each field costs. Add `--where 'state!=success'` to keep only some records. A saved filter keeps its conditions. `--format json` returns plain JSON. Use `lyot resolve` to check the source before editing. Preserve errors and pagination. Use stateless compact JSON when every field matters.
+- [Agent setup]({url}/docs#agents) — `lyot skill install` puts a 416-token skill where Claude Code, Codex, OpenCode, Cursor, Gemini CLI and Antigravity look for it.
+- [Measured cost]({url}/#cost) — Ten API calls with Claude Opus 5.6, medians of three runs at list price: {money(live['raw']['usd'])} unfiltered, {money(live['jq']['usd'])} with jq and {money(live['lyot']['usd'])} with Lyot. All answers were correct. The data is synthetic.
 - [Add run IDs]({url}/agents#replay) — Agents can save a field with `lyot add`. For automatic views the optional OpenCode hook filters configured commands. `lyot more` lists recent runs. Replay requires an explicitly cached original. Avoid repeating a consuming command.
+
+## Remove
+
+- [Uninstall]({url}/docs#remove) — `{remove_command}` keeps saved filters and history. Add `--purge` to remove those too.
 
 ## Shared rules and limits
 

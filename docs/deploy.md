@@ -43,11 +43,15 @@ Use the full private address from the terminal, including the part starting with
 
 If you see sign-in instructions or a stale link, run `./deploy-app.sh --no-build --restart` from the same directory with the original port, workspace and state options. Open the new link within five minutes. Existing sessions end when the service restarts. With a direct `lyot-server ui` session, stop it with Ctrl+C and run it again. Keep a tab with unsaved work open until you recover the draft. A process launched on a different port has a separate session.
 
-Allow JavaScript and cookies for 127.0.0.1. Avoid posting the private URL in chat or screenshots. The team console uses a separate member token.
+Allow JavaScript and cookies for 127.0.0.1. Avoid posting the private URL in chat or screenshots. The team console has its own sign-in, with a member's handle and password.
 
 ## Team service
 
-First set up [project credentials](team.md) on the host. The team launcher has independent state, process tracking and authentication. Every member opens the same root address and signs in using their own token.
+To run a team server in the background you need no launcher. On the host, `lyot-server team user add HANDLE --role admin` adds the first administrator, and `lyot-server team start`, `status`, `logs` and `stop` manage the service on macOS, Linux and Windows. See [the three steps](team.md#set-up-a-team-server-in-three-steps).
+
+Use the launcher below on Linux if you also want a staged copy of the program and a rollback to the previous one. Use one or the other for a project, not both. `team stop` does not stop a service that the launcher started.
+
+First add an administrator on the host, as above. The launcher has independent state, process tracking and authentication. Every member opens the same root address and signs in with their own handle and password. A member who has only a CLI token can sign in with that instead.
 
 ```sh
 export LYOT_PROJECT=builds
@@ -57,7 +61,7 @@ export LYOT_PROJECT=builds
 ./deploy-team.sh --stop
 ```
 
-Use `--project` or `LYOT_PROJECT` consistently. An explicitly different project or dashboard workspace cannot stop the active instance. For the team daemon use `LYOT_TEAM_HOST`, `LYOT_TEAM_PORT` and `LYOT_TEAM_STATE_DIR` to configure the launcher. Give each extra project a distinct port and state directory. The team launcher's default state path ends in `lyot/team`. Process state is separate from the project database under the data home. The launcher neither creates accounts nor distributes tokens.
+Use `--project` or `LYOT_PROJECT` consistently. An explicitly different project or dashboard workspace cannot stop the active instance. For the team daemon use `LYOT_TEAM_HOST`, `LYOT_TEAM_PORT` and `LYOT_TEAM_STATE_DIR` to configure the launcher. Give each extra project a distinct port and state directory. The team launcher's default state path ends in `lyot/team`. Process state is separate from the project database under the data home. The launcher neither creates accounts nor hands out passwords or tokens.
 
 Keep the same absolute `LYOT_HOME` for each running app or team instance, including status checks and shutdown. To change data directories, stop the service using its original settings first. To run both at once, give the additional instance its own state directory and port.
 
@@ -75,7 +79,14 @@ sudo systemctl status lyot-team.service
 curl --noproxy '*' -fsS http://127.0.0.1:17731/healthz
 ```
 
-Expect a healthy `lyot-team` response. Systemd maintains the private state directory. The unit selects project `builds` and data home `/var/lib/lyot/data`. Use these settings for every grant and revoke. To issue a reader token to Alice, run the following in a private operator terminal. Repeating the grant invalidates her prior token.
+Expect a healthy `lyot-team` response. Systemd maintains the private state directory. The unit selects project `builds` and data home `/var/lib/lyot/data`. Use these settings for every `team user`, `team grant` and `team revoke` command. Add the first administrator in a private operator terminal. The command asks for a password.
+
+```sh
+sudo -u lyot env LYOT_HOME=/var/lib/lyot/data LYOT_PROJECT=builds \
+  /usr/local/bin/lyot-server team user add casey --role admin
+```
+
+Casey signs in to the console, adds everyone else under **Members** and issues their CLI tokens there. You can also issue a token on the host. This one gives Alice the reader role. Repeating it replaces her earlier token.
 
 ```sh
 umask 077
@@ -84,11 +95,11 @@ sudo -u lyot env LYOT_HOME=/var/lib/lyot/data LYOT_PROJECT=builds \
   /usr/local/bin/lyot-server team grant alice reader > "$keys/alice"
 ```
 
-Deliver the file privately and remove your copy. Use the same command ending in `team revoke alice` without redirection to remove access. Members should verify the SSH host key and use a [private forward](team.md#connect-privately). Keep the port off public interfaces. Review failures with `sudo journalctl -u lyot-team.service`. Stop with `sudo systemctl stop lyot-team.service`. For upgrades keep the old executable, stop, back up, install the compatible replacement, start and check health and membership. The launcher's rollback slot does not apply to systemd.
+Deliver the file privately and remove your copy. Use the same command ending in `team revoke alice` without redirection to end her password, token and sessions. Members should verify the SSH host key and use a [private forward](team.md#connect-privately). Keep the port off public interfaces. Review failures with `sudo journalctl -u lyot-team.service`. Stop with `sudo systemctl stop lyot-team.service`. For upgrades keep the old executable, stop, back up, install the compatible replacement, start and check health and membership. The launcher's rollback slot does not apply to systemd.
 
 ## Offline team backup and restore
 
-This procedure covers one project, including its members, token hashes, rules, proposals and any stored project identity. Back up personal workspaces separately. Use Python 3.11+ with SQLite and FTS5 on Linux with `renameat2`. Work as the data owner on a local filesystem. Select fresh absolute destinations with existing owner-only parents (0700). Avoid symlinks. Keep the trusted server bundle accessible to the service user.
+This procedure covers one project, including its members, password and token hashes, rules, proposals and any stored project identity. Back up personal workspaces separately. Use Python 3.11+ with SQLite and FTS5 on Linux with `renameat2`. Work as the data owner on a local filesystem. Select fresh absolute destinations with existing owner-only parents (0700). Avoid symlinks. Keep the trusted server bundle accessible to the service user.
 
 **Stop the team service and all writers first**, including grants and revocations. Check for other supervisors and direct processes. An idle service can have no database handle open. A successful snapshot does not prove the service was stopped.
 
@@ -109,7 +120,7 @@ sudo -u lyot python3 -I deploy/recovery.py restore \
   --home /var/lib/lyot/recovered
 ```
 
-Review access before restarting. A snapshot can revive revoked tokens and undo later reviews. Repeat revocations or rotate grants using the recovered home before accepting connections. For a rehearsal, leave the unit unchanged and start the original service. For cutover, use `sudo systemctl edit lyot-team.service` with this override.
+Review access before restarting. A snapshot can revive revoked tokens and old passwords, and undo later reviews. Repeat revocations or rotate grants using the recovered home before accepting connections. For a rehearsal, leave the unit unchanged and start the original service. For cutover, use `sudo systemctl edit lyot-team.service` with this override.
 
 ```ini
 [Service]
@@ -145,7 +156,7 @@ If a foreign listener occupies the port, choose a free port. If state identity c
 
 ## Shutdown and cleanup
 
-Stop all managed instances before removing a checkout or bundle. For each one, use the original data home, project or workspace, and deployment state directory. Run the matching launcher with `--stop`. Stop any foreground sessions or watchers with Ctrl+C.
+Stop all managed instances before removing a checkout or bundle. For each one, use the original data home, project or workspace, and deployment state directory. Run the matching launcher with `--stop`. If `team start` runs the server, use `lyot-server team stop`. Stop any foreground sessions or watchers with Ctrl+C.
 
 The launchers copy executables into the service state directories. After confirming shutdown, remove only the unused staged executables from those directories. Deleting the extracted bundle alone leaves staged copies behind. Keep the separate data home if you plan to reinstall. It holds personal profiles, history and team databases. Back up any data you intend to keep before removing it.
 

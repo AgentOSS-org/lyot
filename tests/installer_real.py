@@ -8,6 +8,7 @@ For Linux, macOS and Windows. A throwaway key signs the release and this compute
 the real keys. Everything goes into a temporary home. Windows has only one user PATH, so there the
 script changes the real one, puts it back at the end, and runs only on a CI machine.
 """
+import contextlib
 import functools
 import hashlib
 import http.server
@@ -18,6 +19,7 @@ from pathlib import Path, PurePosixPath
 import platform
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -116,8 +118,13 @@ class Computer:
             tools.mkdir()
             curl = tools / "curl"
             curl.write_text(f"""#!/bin/sh
-while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done
-exec cp "{self.site}/${{1#https://get.lyot.dev/}}" "$out"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out=$2; shift ;;
+        https://get.lyot.dev/*) echo "$1"; cp "{self.site}/${{1#https://get.lyot.dev/}}" "$out" || exit 22 ;;
+    esac
+    shift
+done
 """)
             curl.chmod(0o755)
             self.bin, self.data = self.home / ".local/bin", self.home / ".local/share/lyot"
@@ -235,23 +242,34 @@ def journey(pc, shell, path, live):
 
     text = pc.install(shell)
     receipt = json.loads((pc.bin / RECEIPT).read_bytes())
-    say(f"Installed verified Lyot {OLD} in {pc.bin}\n" in text and all(b.is_file() for b in pc.bins()), "installed", text)
+    say(f"Installed verified Lyot {OLD} in {pc.bin} (lyot and lyot-server)\n" in text and all(b.is_file() for b in pc.bins()), "installed", text)
     say(receipt["version"] == OLD and receipt["hashes"] == {b.name: digest(b) for b in pc.bins()}, "receipt", receipt)
     say(pc.leftovers() == [], "nothing else is in the folder", pc.leftovers())
     if WINDOWS:
         say(path.entries() == [e for e in path.mine[0].split(";") if e] + [str(pc.bin)] and path.read()[1] == path.mine[1],
             "the folder is on the user PATH, and the rest of it is as it was", path.read())
-        say("Try: lyot demo\n" in text, "it names the next command", text)
-        ready = ""
+        ready, call = "", "lyot"
     else:
         say(all(stat.S_IMODE(b.stat().st_mode) == 0o755 for b in pc.bins()), "modes")
         ready = re.search(r"(?m)^  (export PATH=.*)$", text)[1] + "; "
-        say(text.endswith(f"Try: {pc.bin}/lyot demo\n"), "it names the next command", text)
+        call = f"{pc.bin}/lyot"
+    say(f"| {call} try\n" in text and f" {call} skill install\n" in text and f" {call} demo\n" in text,
+        "it names the next commands", text)
+    say(f" {call}-server team user add <handle> --role admin" in text and f" {call}-server team start " in text
+        and "ssh -N -L 17731:127.0.0.1:17731 user@server\n" in text, "and how to set up a team server", text)
     version = pc.run(ready + "lyot --version", shell).split()[-1]
     say(version == pc.run(ready + "lyot-server --version", shell).split()[-1], f"a new window finds both programs, {version}")
     say(len(pc.run(ready + "lyot demo", shell)) > 200, "the demo runs")
 
     lyot, server = pc.bins()
+    team = functools.partial(subprocess.run, env=pc.env, cwd=pc.home, check=True, capture_output=True, timeout=30)
+    begun = json.loads(team([server, "--json", "team", "start", "--port", "0"]).stdout)
+    try:
+        now = json.loads(team([server, "--json", "team", "status"]).stdout)
+        say(now["running"] and now["pid"] == begun["pid"], "the team server runs in the background", now)
+    finally:
+        ended = json.loads(team([server, "--json", "team", "stop"]).stdout)
+    say(ended["stopped"] and (pc.data / "run").is_dir(), "and stops", ended)
     for options in (["profile", "update", "ci.checks", "--rows", "/checks", "--keep", "name,result"],
                     ["ci.checks", "--cache-hours", "1"]):
         subprocess.run([lyot, *options], input=CHECKS, env=pc.env, cwd=pc.home, check=True, capture_output=True)
@@ -390,6 +408,38 @@ def journey(pc, shell, path, live):
     else:
         say(not any(pc.bin.iterdir()), "its folder is empty")
     purge(pc, shell, uninstall, refused)
+    if not WINDOWS:
+        shared_folder(pc, shell)
+
+
+def shared_folder(pc, shell):
+    """LYOT_HOME may name a folder where other programs keep databases too. Lyot made its own here."""
+    print("purge a folder that others use too", flush=True)
+    pc.install(shell)
+    folder = pc.home / "shared data"
+    pc.env["LYOT_HOME"] = str(folder)
+    try:
+        lyot, server = pc.bins()
+        for command in ([lyot, "--source", "ci.checks", "--cache-hours", "1"], [lyot, "--source", "ci.checks", "--workspace", "second"],
+                        [server, "team", "grant", "ana", "admin"]):
+            subprocess.run(command, input=CHECKS, env=pc.env, cwd=pc.home, check=True, capture_output=True)
+        ours = sorted(str(p.relative_to(folder)) for p in folder.rglob("*.sqlite3"))
+        check(len(ours) == 3 and "teams/default.sqlite3" in ours, "Lyot made two workspaces and a team", ours)
+        for place in (folder, folder / "teams"):
+            with contextlib.closing(sqlite3.connect(place / "customers.sqlite3")) as db:
+                db.executescript("CREATE TABLE customers(name); INSERT INTO customers VALUES('Ana');")
+            (place / "customers.sqlite3-wal").write_bytes(b"")
+            (place / "fake.sqlite3").write_text("not a database")
+        others = {p: p.read_bytes() for p in folder.rglob("*") if p.name.startswith(("customers", "fake"))}
+        text = pc.install(shell, "--uninstall")
+        check(f"stay in {folder}\n" in text and all((folder / name).is_file() for name in ours), "without --purge it names the folder", text)
+        pc.install(shell)
+        text = pc.install(shell, "--uninstall", "--purge")
+        check({p: p.read_bytes() for p in folder.rglob("*") if p.is_file()} == others and len(others) == 6
+              and f"are still in {folder}\n" in text, "only the databases that Lyot made are gone", text)
+    finally:
+        del pc.env["LYOT_HOME"]
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def purge(pc, shell, uninstall, refused):
@@ -423,6 +473,14 @@ def purge(pc, shell, uninstall, refused):
           and cache.is_dir(), "nothing behind the link changed")
     pc.data.rmdir() if WINDOWS else pc.data.unlink()
     aside.rename(pc.data)
+    if WINDOWS:
+        kept = pc.env.get("LYOT_HOME")
+        for start in ("\\\\?\\", "\\\\.\\", "//?/"):
+            pc.env["LYOT_HOME"] = start + str(pc.home)
+            refused("must be a full path", "the home folder is refused when its path starts with " + start, uninstall, option)
+        pc.env.pop("LYOT_HOME")
+        if kept is not None:
+            pc.env["LYOT_HOME"] = kept
 
     text = pc.install(shell, uninstall)
     check("stay in" in text and any(pc.data.glob("*.sqlite3")) and cache.is_dir() and all(g.is_file() for g in guides),
@@ -443,6 +501,20 @@ def purge(pc, shell, uninstall, refused):
     check(not pc.data.exists() and not cache.parent.exists() and "Agents still have" not in text, "nothing is left", text)
     text = pc.install(shell, uninstall, option)
     check("Lyot uninstalled." in text, "a second time is fine", text)
+    if WINDOWS:
+        done = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ROOT / "tests/purge.ps1"],
+                              env=pc.env, capture_output=True, text=True)
+        check(done.returncode == 0, "only databases that Lyot made are removed", done.stdout + done.stderr)
+        prepare()
+        ours = {p.name for p in pc.data.glob("*.sqlite3")}
+        header = b"SQLite format 3\0" + bytes(4096 - 16)
+        foreign = {"customers.sqlite3": header, "customers.sqlite3-wal": b"rows", "fake.sqlite3": b"not a database"}
+        for name, body in foreign.items():
+            (pc.data / name).write_bytes(body)
+        text = pc.install(shell, uninstall, option)
+        check(ours and {p.name: p.read_bytes() for p in pc.data.iterdir()} == foreign and "are still in" in text,
+              "databases of other programs stay", text)
+        shutil.rmtree(pc.data.parent)
     for folder in (".claude", ".agents"):
         shutil.rmtree(pc.home / folder, ignore_errors=True)
 
@@ -457,7 +529,7 @@ def inside_powershell_7(pc):
         # Not a check of Lyot. It says whether this machine still has the problem.
         print("     Get-Acl", pc.run("try { [void](Get-Acl . -ErrorAction Stop); 'loads here' } catch { 'cannot load here' }", "powershell", ok=None).strip(), flush=True)
         text = pc.install("powershell")
-        check(f"Installed verified Lyot {OLD} in {pc.bin}\n" in text and all(b.is_file() for b in pc.bins()), "installed", text)
+        check(f"Installed verified Lyot {OLD} in {pc.bin} (lyot and lyot-server)\n" in text and all(b.is_file() for b in pc.bins()), "installed", text)
         text = pc.install("powershell", "-Uninstall")
         check("Lyot uninstalled." in text and not pc.bin.exists(), "removed", text)
     finally:

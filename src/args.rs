@@ -1,8 +1,30 @@
 use clap::{
     Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand,
+    builder::{PossibleValue, PossibleValuesParser, TypedValueParser},
     error::{ContextKind, ErrorKind},
 };
 use std::{ffi::OsString, path::PathBuf};
+
+/// People and agents guess json, so it is another name for compact. Only
+/// compact is ever saved, because older clients refuse a profile with json.
+fn canonical(format: String) -> String {
+    if format == "json" {
+        "compact".into()
+    } else {
+        format
+    }
+}
+
+fn formats() -> impl TypedValueParser<Value = String> {
+    PossibleValuesParser::new([
+        PossibleValue::new("auto"),
+        PossibleValue::new("compact").alias("json"),
+        PossibleValue::new("chat"),
+        PossibleValue::new("table"),
+        PossibleValue::new("lines"),
+    ])
+    .map(canonical)
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -18,8 +40,8 @@ New to your JSON? your-command | lyot try shows what each field costs.",
   lyot run -- gh pr list --json number,title
 A wrong name in --rows or --keep lists the names that exist.
 
-Save a filter as pods, use it, then undo it
-  lyot profile update pods --rows /items --keep metadata,status
+Save a filter as pods once it works, use it, then undo it
+  kubectl get pods -o json | lyot --rows /items --keep metadata,status --save pods
   kubectl get pods -o json | lyot pods
   lyot undo pods
 
@@ -34,6 +56,14 @@ pub struct Cli {
     /// Source for a stdin filter. Defaults to stdin.
     #[arg(value_name = "SOURCE")]
     pub name: Option<String>,
+    /// Save this filter under a name once it has worked on this input. Use it later as
+    /// lyot NAME.
+    #[arg(long = "save", id = "save_as", value_name = "NAME")]
+    pub save: Option<String>,
+    /// Whether that name follows an option that selects data, where it may be a
+    /// field after a space.
+    #[arg(skip)]
+    pub trailing: bool,
     /// Name the input source or filter history, search or suggestions.
     #[arg(
         long = "source",
@@ -57,8 +87,8 @@ pub struct Cli {
     /// Show token counts, source and run ID on stderr.
     #[arg(long, global = true)]
     pub stats: bool,
-    /// Output format. Profile update saves view options for future runs.
-    #[arg(long,global=true,value_parser=["auto","compact","chat","table","lines"])]
+    /// Output format. json means compact. Profile update saves view options for future runs.
+    #[arg(long, global = true, value_parser = formats())]
     pub format: Option<String>,
     /// Tokenizer for local counts.
     #[arg(long,global=true,value_parser=["o200k_base","cl100k_base"])]
@@ -86,6 +116,17 @@ pub struct Cli {
     /// Preserve top-level keys alongside selected records. Use next? for one that can be absent.
     #[arg(long, global = true, value_delimiter = ',')]
     pub retain: Option<Vec<String>>,
+}
+
+impl Cli {
+    /// Whether an option chooses which data to show, and not only how.
+    pub fn selects(&self) -> bool {
+        self.rows.is_some()
+            || self.keep.is_some()
+            || self.exclude.is_some()
+            || self.retain.is_some()
+            || self.wheres.is_some()
+    }
 }
 
 // Clap propagates globals before calling deferred builders. Keep flags usable
@@ -117,6 +158,7 @@ fn scoped_help(cmd: Command) -> Command {
                 "workspace" => !matches!(
                     name,
                     "demo"
+                        | "hello"
                         | "try"
                         | "site"
                         | "doctor"
@@ -136,6 +178,7 @@ fn scoped_help(cmd: Command) -> Command {
                         | "rollback"
                         | "preview"
                 ),
+                "rows" if name == "try" => true,
                 "stateless" => matches!(name, "run" | "resolve" | "benchmark"),
                 "cache_hours" => matches!(name, "run" | "present"),
                 "stats" => matches!(name, "run" | "demo" | "replay"),
@@ -153,35 +196,190 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, clap::Erro
     let mut matches = Cli::command()
         .mut_subcommands(|sub| sub.defer(scoped_help))
         .try_get_matches_from(args)?;
-    Cli::from_arg_matches_mut(&mut matches)
+    let trailing = matches.index_of("name").is_some_and(|name| {
+        ["rows", "keep", "exclude", "retain", "wheres"]
+            .into_iter()
+            .filter_map(|id| matches.index_of(id))
+            .any(|option| option < name)
+    });
+    let mut cli = Cli::from_arg_matches_mut(&mut matches)?;
+    cli.trailing = trailing;
+    Ok(cli)
+}
+
+/// Whether a filter with this name could never be used by its name, because
+/// Lyot reads the word as a command of its own.
+pub fn is_command(name: &str) -> bool {
+    // The last two moved to lyot-server and still say so.
+    ["help", "version", "ui", "site"].contains(&name)
+        || Cli::command().find_subcommand(name).is_some()
 }
 
 /// Command names, for suggesting one.
 pub fn commands() -> Vec<String> {
     let cli = Cli::command();
     let shown = cli.get_subcommands().filter(|c| !c.is_hide_set());
-    shown.map(|c| c.get_name().to_owned()).collect()
+    let words = ["help", "version"].map(str::to_owned);
+    shown
+        .map(|c| c.get_name().to_owned())
+        .chain(words)
+        .collect()
 }
 
-/// Whether the help of the command being typed lists this option. View options
+/// Read `lyot help [COMMAND]...` and `lyot version` as --help and --version.
+/// Fails with a hint for a command that does not exist.
+pub fn spelled_out(argv: &mut Vec<OsString>) -> Result<(), String> {
+    match argv.get(1).and_then(|word| word.to_str()) {
+        Some("version") if argv[2..].iter().all(|word| word == "--json") => {
+            argv.splice(1.., ["--version".into()]);
+        }
+        Some("help") => {
+            let root = Cli::command();
+            let mut cmd = &root;
+            for word in argv[2..]
+                .iter()
+                .take_while(|w| !w.to_string_lossy().starts_with('-'))
+            {
+                let word = word.to_string_lossy();
+                let Some(next) = cmd.find_subcommand(word.as_ref()) else {
+                    let names: Vec<_> = cmd
+                        .get_subcommands()
+                        .map(|c| c.get_name().to_owned())
+                        .collect();
+                    let near = lyot::engine::nearest(&word, names.iter());
+                    let near = near.map(|name| format!("Did you mean {name}? "));
+                    return Err(format!(
+                        "{}See all of them with lyot --help.",
+                        near.unwrap_or_default()
+                    ));
+                };
+                cmd = next;
+            }
+            argv.remove(1);
+            argv.push("--help".into());
+        }
+        _ => (),
+    }
+    Ok(())
+}
+
+/// The command being typed and the options that its help lists. View options
 /// parse everywhere, so the parser would suggest them for any command.
-fn listed(option: &str, unknown: &str, argv: &[OsString]) -> bool {
+fn typed(unknown: &str, argv: &[OsString]) -> (String, Vec<String>) {
     let mut root = Cli::command().mut_subcommands(|sub| sub.defer(scoped_help));
     root.build();
     let mut cmd = &root;
+    let mut name = "lyot".to_owned();
     for word in argv.iter().skip(1).filter_map(|w| w.to_str()) {
         if word == "--" || word.split('=').next() == Some(unknown) {
             break;
         }
-        cmd = cmd.find_subcommand(word).unwrap_or(cmd);
+        if let Some(next) = cmd.find_subcommand(word) {
+            cmd = next;
+            name.push(' ');
+            name.push_str(cmd.get_name());
+        }
     }
-    cmd.get_arguments()
-        .any(|a| !a.is_hide_set() && a.get_long() == option.strip_prefix("--"))
+    let shown = cmd.get_arguments().filter(|a| !a.is_hide_set());
+    let shown = shown.filter_map(|a| a.get_long().map(|long| format!("--{long}")));
+    (name, shown.collect())
+}
+
+/// What people and agents type from habit, the options that do the same here,
+/// and how. A guess only helps in a command that takes one of those options.
+const GUESSES: [(&[&str], &[&str], &str); 8] = [
+    (
+        &["--select", "--fields", "--columns"],
+        &["--keep"],
+        "Use --keep a,b (commas, no spaces).",
+    ),
+    (
+        &["--filter", "--query"],
+        &["--where"],
+        "Use --where 'field=value' (repeat --where for AND).",
+    ),
+    (&["--path"], &["--rows"], "Use --rows /pointer."),
+    (&["--drop"], &["--exclude"], "Use --exclude field."),
+    (
+        &["-o", "--output", "-f"],
+        &["--format"],
+        "Use --format compact|table|lines|json.",
+    ),
+    (
+        &["--limit"],
+        &["--where"],
+        "Lyot does not limit rows; use --where, or pipe --format lines into head.",
+    ),
+    (
+        &["--file"],
+        &["--keep", "--rows"],
+        "Redirect files with < FILE, or use lyot try FILE.",
+    ),
+    (
+        &["--save"],
+        &["--timeout"],
+        "To save a filter, pipe into it: your-command | lyot --keep a,b --save NAME.",
+    ),
+];
+
+/// An unknown option that is safe to repeat. Only a short, plain name is, never
+/// a value or anything that could be a secret or change the screen.
+fn repeatable(option: &str) -> bool {
+    let word = |s: &str| s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+    match option.strip_prefix("--") {
+        Some(name) => {
+            option.len() <= 32 && name.starts_with(|c: char| c.is_ascii_lowercase()) && word(name)
+        }
+        None => {
+            let letter = option.strip_prefix('-').unwrap_or_default();
+            letter.len() == 1 && letter.bytes().all(|b| b.is_ascii_alphabetic())
+        }
+    }
+}
+
+/// Name an option that Lyot does not have, and the nearest thing that it does.
+/// Nothing in the second place means that the message says it all.
+fn unknown_option(option: &str, near: &str, argv: &[OsString]) -> (String, bool) {
+    let (command, shown) = typed(option, argv);
+    let named = if repeatable(option) {
+        format!("Unknown option \"{option}\".")
+    } else {
+        "Unknown option.".into()
+    };
+    let guess = GUESSES.iter().find(|(words, instead, _)| {
+        words.contains(&option) && instead.iter().any(|o| shown.iter().any(|s| s == o))
+    });
+    if let Some((_, _, hint)) = guess {
+        return (format!("{named} {hint}"), true);
+    }
+    if shown.iter().any(|s| s == near) {
+        return (format!("{named} Did you mean {near}?"), false);
+    }
+    (
+        format!("{named} Run {command} --help to see options."),
+        false,
+    )
+}
+
+/// The number options that accept 0. For --expected and --base it means that no
+/// version exists yet.
+const ZERO: [&str; 5] = [
+    "--base",
+    "--cache-hours",
+    "--retention-hours",
+    "--offset",
+    "--expected",
+];
+
+fn positive(arg: &str) -> String {
+    format!("Supply a positive integer (1 or greater) for {arg}.")
 }
 
 // Never print the raw parser diagnostic. Unknown arguments and rejected
-// values can include credentials, private paths or the wrapped command.
-pub fn usage_error(error: &clap::Error, argv: &[OsString]) -> (String, String) {
+// values can include credentials, private paths or the wrapped command. The
+// name of an unknown option is shown only if it is short and plain.
+pub fn usage_error(error: &clap::Error, argv: &[OsString]) -> (String, Option<String>) {
+    let mut complete = false;
     let context = |kind| error.get(kind).map(ToString::to_string).unwrap_or_default();
     let message = match error.kind() {
         ErrorKind::MissingRequiredArgument => {
@@ -218,25 +416,46 @@ pub fn usage_error(error: &clap::Error, argv: &[OsString]) -> (String, String) {
             } else if context(ContextKind::InvalidValue).is_empty() {
                 format!("Missing value for {arg}.")
             } else {
-                format!("Supply an integer for {arg}.")
+                let typed = context(ContextKind::InvalidValue);
+                let digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+                let zero = ZERO.iter().any(|flag| arg.split(' ').next() == Some(flag));
+                match typed.strip_prefix('-') {
+                    Some(rest) if digits(rest) && zero => {
+                        format!("Supply a non-negative integer (0 or greater) for {arg}.")
+                    }
+                    Some(rest) if digits(rest) => positive(&arg),
+                    None if typed.bytes().all(|b| b == b'0') => positive(&arg),
+                    None if digits(&typed) => format!("Supply a smaller integer for {arg}."),
+                    _ => format!("Supply an integer for {arg}."),
+                }
             }
         }
-        // Only ever repeats an option that Lyot has, never what was typed.
-        _ => match context(ContextKind::SuggestedArg) {
-            near if near.is_empty() => "Unexpected argument or option.".into(),
-            near if !listed(&near, &context(ContextKind::InvalidArg), argv) => {
-                "Unexpected option.".into()
+        _ => {
+            let option = context(ContextKind::InvalidArg);
+            let near = context(ContextKind::SuggestedArg);
+            let number = option[1.min(option.len())..].starts_with(|c: char| c.is_ascii_digit());
+            if option.starts_with('-') && !number {
+                let (message, answered) = unknown_option(&option, &near, argv);
+                complete = answered;
+                message
+            } else {
+                "Unexpected argument or option.".into()
             }
-            near => format!("Unexpected option. Did you mean {near}?"),
-        },
+        }
     };
+    // The parser cannot require --agent, because LYOT_AGENT can stand in.
     let usage = context(ContextKind::Usage);
+    let usage = if usage.contains(" schema repair ") && usage.contains("--apply") {
+        usage.replace("--reason <REASON>", "--agent <AGENT> --reason <REASON>")
+    } else {
+        usage
+    };
     let hint = if usage.is_empty() {
         "Run lyot --help or append --help to the command.".into()
     } else {
         usage
     };
-    (message, hint)
+    (message, (!complete).then_some(hint))
 }
 
 #[derive(Debug, Subcommand)]
@@ -289,14 +508,33 @@ Clients set LYOT_TEAM_TOKEN_FILE to an absolute, private token file.
     },
     /// See a sample build report before and after filtering. Nothing is saved.
     #[command(
-        after_help = "With --json, --stats or view options it filters a small sample inbox instead."
+        after_help = "With --stats or view options it filters a small sample inbox instead. With --json
+you get both: the build report under report, the inbox under output."
     )]
     Demo,
+    /// See Lyot shrink a sample report, choose its fields and get a card to share.
+    #[command(
+        after_help = "Keys: 1 to 4 choose fields, s saves the card as a picture, c copies it as text,
+Enter or q leaves. In a pipe or a small window it prints the text instead.
+Nothing is sent. Only s and --save write a file."
+    )]
+    Hello {
+        #[arg(long, value_name = "UNIX_MILLISECONDS", hide = true)]
+        installed_at: Option<u64>,
+        /// Write the card as a PNG and leave without a show.
+        #[arg(long, value_name = "FILE")]
+        save: Option<PathBuf>,
+    },
     /// See which fields of your JSON cost the most, and get a filter to start from.
     #[command(after_help = "Try docker inspect web | lyot try
+or lyot try report.json for a file.
 It prints field names, never values, and saves nothing. The filter it suggests
-is picked by size and common names. You decide which fields matter.")]
-    Try,
+is picked by size and common names. You decide which fields matter.
+Add --rows /orders to measure another list in the same document.")]
+    Try {
+        /// A JSON file to read instead of stdin. A single - also means stdin.
+        file: Option<PathBuf>,
+    },
     /// Explain which local rule would apply without executing a command or reading stdin.
     #[command(after_help = "Try lyot resolve -- gh pr list --json title,state
 Use lyot resolve --source ci.checks to check a named pipe.
@@ -309,9 +547,14 @@ A broad source with a saved rule requires an explicit --source before running.")
     #[command(
         after_help = "Put Lyot options before -- and the program and its arguments after it.
   lyot run --source ci.checks -- cat examples/checks.json
-The program runs once with your privileges. Check upstream state before retrying."
+The program runs once with your privileges. Check upstream state before retrying.
+If it fails, Lyot exits 1 and --json gives its own exit code as child_exit."
     )]
     Run {
+        /// Also print the last lines of the program's stderr, up to 20 lines or 2 KiB. They can
+        /// hold private data.
+        #[arg(long)]
+        show_stderr: bool,
         /// Stop the foreground command after 1 to 3600 seconds.
         #[arg(long, default_value_t = 60)]
         timeout: u64,
@@ -322,7 +565,12 @@ The program runs once with your privileges. Check upstream state before retrying
     #[command(
         after_help = "Use --source or --stateless only with stdin. A retained ID supplies its own source."
     )]
-    Benchmark { id: Option<String> },
+    Benchmark {
+        id: Option<String>,
+        /// Add every view in full to --json, which can cost more than the input itself.
+        #[arg(long)]
+        include_text: bool,
+    },
     /// List recent runs, newest first.
     History {
         #[arg(long, default_value_t = 50)]
@@ -343,8 +591,11 @@ The program runs once with your privileges. Check upstream state before retrying
     /// Retrieve one field by JSON Pointer from a retained input.
     Show {
         id: String,
-        #[arg(long)]
-        field: String,
+        /// The field, as in /checks/0/name. Also accepted as --field.
+        #[arg(value_name = "FIELD", conflicts_with = "field")]
+        pointer: Option<String>,
+        #[arg(long, required_unless_present = "pointer")]
+        field: Option<String>,
     },
     /// Print the original JSON for a retained run.
     Raw { id: String },
@@ -426,6 +677,7 @@ for retained history only. Use lyot usage to see each source."
     /// Set a source output format.
     Format {
         source: String,
+        #[arg(value_parser = |view: &str| Ok::<_, String>(canonical(view.into())))]
         view: String,
         #[command(flatten)]
         attribution: Attribution,
@@ -444,11 +696,14 @@ for retained history only. Use lyot usage to see each source."
     },
     /// Read or change local retention and maximum history size.
     Settings {
-        #[arg(long)]
+        /// Hours to keep inputs and results, from 0 to 720. 0 keeps metadata only and deletes
+        /// saved inputs.
+        #[arg(long, value_name = "HOURS")]
         retention_hours: Option<u32>,
-        #[arg(long)]
+        /// Runs to keep in history, from 1 to 10000. The oldest go first.
+        #[arg(long, value_name = "RUNS")]
         max_entries: Option<usize>,
-        /// Acknowledge possible deletion when changing limits.
+        /// Confirm a lower limit, which can delete saved runs or inputs.
         #[arg(long)]
         yes: bool,
     },
@@ -574,5 +829,29 @@ mod tests {
                 .as_deref(),
             Some("ci")
         );
+    }
+
+    #[test]
+    fn json_is_another_name_for_compact() {
+        for typed in ["auto", "compact", "chat", "table", "lines", "json"] {
+            let saved = if typed == "json" { "compact" } else { typed };
+            for args in [
+                vec!["lyot", "--format", typed],
+                vec!["lyot", "demo", "--format", typed],
+                vec!["lyot", "profile", "update", "ci", "--format", typed],
+                vec!["lyot", "run", "--format", typed, "--", "cat"],
+            ] {
+                let opts = Cli::try_parse_from(args).expect("format");
+                assert_eq!(opts.format.as_deref(), Some(saved));
+            }
+            let opts = Cli::try_parse_from(["lyot", "format", "ci", typed]).expect("format");
+            assert!(matches!(opts.command, Some(Action::Format { view, .. }) if view == saved));
+        }
+        for typed in ["JSON", "yaml", ""] {
+            assert!(Cli::try_parse_from(["lyot", "--format", typed]).is_err());
+        }
+        // What belongs to the wrapped program stays as typed.
+        let run = Cli::try_parse_from(["lyot", "run", "--", "gh", "--format", "json"]);
+        assert!(run.expect("run").format.is_none());
     }
 }

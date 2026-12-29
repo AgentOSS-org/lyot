@@ -88,7 +88,7 @@ class Fidelity(unittest.TestCase):
         source = exact(data)
         columns = ["flag", "id", "text"]
         expected = [{k: row[k] for k in columns} for row in source["items"]]
-        views = self.cli("benchmark", "--stateless", "--rows", "/items", "--keep",
+        views = self.cli("benchmark", "--include-text", "--stateless", "--rows", "/items", "--keep",
                          ",".join(columns), "--retain", "page", data=data)
         self.assertEqual({v["format"] for v in views}, {"compact", "lines", "table"})
         for view in views:
@@ -135,7 +135,7 @@ class Fidelity(unittest.TestCase):
                    "transform": {"a,b": "upper"}, "retain": ["next/~", "alerts"]}
         rules = self.root / "rules.json"
         rules.write_bytes(encode(profile))
-        views = self.cli("benchmark", "--stateless", "--rules", str(rules), data=data)
+        views = self.cli("benchmark", "--include-text", "--stateless", "--rules", str(rules), data=data)
         self.assertEqual({v["format"] for v in views}, {"compact", "lines", "table"})
         selected = source["a/b"][0][""]["~1"]["*"]
         expected = [{"π/~": r["π/~"], "label": r["a,b"].upper()} for r in selected]
@@ -194,7 +194,7 @@ class Fidelity(unittest.TestCase):
         data = encode([{"id": 1, PRIVATE: None}, {"id": 2, PRIVATE: False}])
         args = ("--keep", "id," + PRIVATE, "--format", "compact")
         missing = encode([{"id": 1, "note": PRIVATE}, {"id": 2}])
-        for command in [(), ("benchmark",)]:
+        for command in [(), ("benchmark", "--include-text")]:
             error = self.cli(*command, "--keep", "id,note", "--format", "compact", data=missing, status=2)
             self.assertIn("row 2", error)
             # Only the ? says that a record may lack it, and null says which one did.

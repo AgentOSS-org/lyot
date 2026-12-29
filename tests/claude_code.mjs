@@ -106,10 +106,21 @@ try {
   const unsafe = JSON.stringify({ warnings: ['private-value'], ...JSON.parse(large) })
   for (const data of [unsafe, '{"private-value":', '{"a":1,"a":2}']) {
     const { stdout } = await replaced(event(bash(data)))
-    assert.match(stdout, /^Lyot E_INVALID.+only reads.+lyot --stateless --format compact/)
+    assert.match(stdout, /^Lyot E_INVALID for ci\.release\..+only reads.+`lyot try`.+without reading values.+lyot --stateless --format compact/)
     assert.ok(!stdout.includes('private-value'))
     assert.match((await replaced(event([{ type: 'text', text: data }], tool)))[0].text, /^Lyot E_INVALID.+Do not repeat the call\.$/)
   }
+  // A changed shape says no more than its code. The first command it names shows no value.
+  client('profile', 'update', 'guarded', '--format', 'table', '--rows', '/failures', '--keep', 'job,error')
+  const learned = spawnSync(bin, ['schema', 'learn', 'guarded'], { env, input: large, encoding: 'utf8', timeout: 15000 })
+  assert.equal(learned.status, 0, learned.stderr)
+  const drifted = JSON.stringify({ private_name: 'private-value', ...JSON.parse(large) })
+  const notice = (await replaced(event(bash(drifted)), { LYOT_ROUTES: JSON.stringify({ Bash: { [command]: 'guarded' } }) })).stdout
+  assert.match(notice, /^Lyot E_DRIFT for guarded\..+`lyot try`/)
+  assert.ok(!notice.includes('private') && notice.length < 320, notice)
+  const look = spawnSync(bin, ['try'], { env, input: drifted, encoding: 'utf8', timeout: 15000 })
+  assert.equal(look.status, 0, look.stderr)
+  assert.ok(!look.stdout.includes('private-value'))
   assert.match((await replaced(event(bash(large)), { LYOT_BIN: join(root, 'missing') })).stdout, /^Lyot E_RUNTIME/)
   // A failed call does not use up the hint.
   const fresh = { session_id: 'fresh' }

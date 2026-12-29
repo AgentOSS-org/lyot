@@ -12,16 +12,15 @@ mod schema;
 mod select;
 mod tokens;
 
-pub use costs::{Costs, Field, costs};
+pub use costs::{Costs, Field, costs, costs_at, shorten};
 use document::Node;
-pub use guide::{guide, nearest, shell};
-pub use profile::unsafe_char;
-pub use profile::{Profile, validate};
+pub use guide::{absent, guide, nearest, shell};
+pub use profile::{NO_CONDITION, NO_SLASH, Profile, unsafe_char, validate};
 use rows::Records;
 use schema::Schema;
-pub use select::bare;
+pub use select::{bare, compares};
 use serde::{Deserialize, Serialize};
-use std::{fmt::Write, io};
+use std::{collections::BTreeSet, fmt::Write, io};
 use tokens::Tokenizer;
 
 /// The caller should enforce this limit before buffering a stream.
@@ -102,6 +101,15 @@ pub fn extract(input: &str, pointer: &str) -> Result<String, String> {
     encode(item)
 }
 
+/// Whether a field anywhere in this input has this name, with or without a
+/// trailing ?. Input that Lyot refuses has none.
+pub fn mentions(input: &str, name: &str) -> bool {
+    check_size(input).is_ok()
+        && Node::parse(input).is_ok_and(|doc| {
+            select::mentions(&doc, name) || select::mentions(&doc, select::bare(name))
+        })
+}
+
 /// Render the configured view, returning no text if it cannot fit the budget.
 pub fn render(input: &str, profile: &Profile) -> Result<Output, String> {
     guarded(input, profile, None)
@@ -131,6 +139,53 @@ pub fn guarded_unmeasured(
     request.render_for(profile, baseline.is_some())
 }
 
+pub const HIDES: &str = "Guarded view could hide warnings, errors or pagination";
+const REVIEW: &str = ". Review --retain and the selection.";
+
+/// Name the fields that a guarded view may not leave out, and the options that
+/// keep them.
+fn hides(paths: &BTreeSet<String>, p: &Profile) -> String {
+    let (mut names, mut top, mut inside) = (Vec::new(), Vec::new(), false);
+    for path in paths {
+        let steps: Vec<_> = path.split('/').skip(1).collect();
+        names.push(match steps.as_slice() {
+            [key] => format!("top-level \"{key}\""),
+            // Only its own name is known to be safe to print.
+            _ => contract::dotted(path).unwrap_or_else(|| {
+                format!("a nested \"{}\"", steps.last().copied().unwrap_or_default())
+            }),
+        });
+        let here = path
+            .strip_prefix(&p.rows)
+            .is_some_and(|r| r.starts_with('/'));
+        if steps.len() > 1 && here {
+            inside = true;
+        } else if let Some(key) = steps.first() {
+            let key = key.replace("~2", "*").replace("~1", "/").replace("~0", "~");
+            if guide::printable(&key) && !key.contains(',') && !top.contains(&key) {
+                top.push(key);
+            }
+        }
+    }
+    let mut fixes = Vec::new();
+    if !top.is_empty() {
+        // The option replaces a saved list, so repeat what is on it.
+        let mut keys = p.retain.clone();
+        keys.extend(top);
+        let keys = guide::shell(&keys.join(","));
+        fixes.push(format!(
+            "Add --retain {keys} to the filter: lyot profile update NAME --retain {keys}"
+        ));
+    }
+    if inside {
+        fixes.push("Select what is inside a record with --keep.".into());
+    }
+    if fixes.is_empty() {
+        fixes.push("Review --retain and the selection.".into());
+    }
+    format!("{HIDES}: {}.\n{}", names.join(", "), fixes.join("\n"))
+}
+
 const DRIFT: &str = "Schema drift detected";
 
 /// The caller knows the source, so it adds the command that shows the rest.
@@ -143,14 +198,18 @@ fn verify_shape(
         let shape = contract::Shape::of(&request.doc)?;
         let drift = known.diff(&shape);
         if drift.count != 0 {
-            let names = if named { drift.names() } else { String::new() };
+            let names = if named {
+                drift.names(known, &shape, &request.doc)
+            } else {
+                ".".into()
+            };
             let changes = if drift.count == 1 {
                 "change"
             } else {
                 "changes"
             };
             return Err(format!(
-                "{DRIFT} ({} {changes}){names}. Output withheld.",
+                "{DRIFT} ({} {changes}){names} Output withheld.",
                 drift.count
             ));
         }
@@ -177,7 +236,14 @@ pub fn present(
     const NOTICE: &str = "\n[Lyot may hide fields. Use `lyot more` to inspect or tune.]";
     let request = Request::parse(input, profile)?;
     verify_shape(&request, baseline, false)?;
-    let mut view = request.render_for(profile, true)?;
+    // The host shows errors to people who may not see the names of fields.
+    let mut view = request.render_for(profile, true).map_err(|e| {
+        if e.starts_with(HIDES) {
+            format!("{HIDES}{REVIEW}")
+        } else {
+            e
+        }
+    })?;
     let needs_hint = introduce
         && (!view.omitted.is_empty()
             || !profile.transform.is_empty()
@@ -359,8 +425,11 @@ impl<'a> Request<'a> {
             ));
         }
         let schema = Schema::inspect(&self.doc, p, format == "chat");
-        if guarded && (schema.hidden_signal || schema.limited) {
-            return Err("Guarded view could hide warnings, errors or pagination. Review --retain and the selection.".into());
+        if guarded && !schema.hidden.is_empty() {
+            return Err(hides(&schema.hidden, p));
+        }
+        if guarded && schema.limited {
+            return Err(format!("{HIDES}{REVIEW}"));
         }
         if format == "chat" {
             notes.push("Chat keeps thread boundaries, senders, bodies and the remaining count. Unselected message metadata is hidden.".into());
@@ -378,6 +447,9 @@ impl<'a> Request<'a> {
         if let Some(records) = &projected {
             if let Some((some, all)) = records.matched {
                 warnings.push(format!("{some} of {all} records match."));
+            }
+            if records.joined {
+                warnings.push("Hint: repeat --where for multiple conditions.".into());
             }
             warnings.extend(guide::unseen(&self.doc, p));
         }

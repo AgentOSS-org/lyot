@@ -54,6 +54,10 @@ try {
   other.setDefaultTimeout(7000)
   await other.goto(link)
   await signedOut(other)
+  // Another try cannot revive a spent link. Say so and show the command for a new one.
+  await other.getByText('This one-time link has already been used or expired. Run lyot-server ui again to generate a fresh link.',{exact:true}).waitFor()
+  assert.equal(await other.getByRole('button',{name:'Try again'}).isVisible(),false)
+  assert.equal(await other.locator('#fresh code').innerText(),'lyot-server ui')
   clean(other)
   assert.equal((await other.context().cookies()).length,0)
   await page.goto(link)

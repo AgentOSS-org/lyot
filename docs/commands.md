@@ -12,9 +12,10 @@ If you don't know the fields yet, start with `lyot try`.
 
 ```sh
 kubectl get pods -o json | lyot try
+lyot try pods.json
 ```
 
-It finds the main list, shows what each field costs in tokens and ends with a filter you can paste. The counts for that filter are measured, not estimated. Lyot picks its fields by size and common names, so check them against what you need. `try` prints field names but never values, and saves nothing. An indented name such as `head.repo` is part of the field above it, and `--keep` accepts it as written. A `*` marks a field that some records lack. On a terminal the list of smaller fields stops at two lines. Captured output names up to 60 of them, and `lyot --json try` gives up to 200 with their token counts. Filter an existing stdin source called try with `--source try`.
+It finds the main list, shows what each field costs in tokens and ends with a filter you can paste. The counts for that filter are measured, not estimated. Lyot picks its fields by size and common names, so check them against what you need. `try` prints field names but never values, and saves nothing. An indented name such as `head.repo` is part of the field above it, and `--keep` accepts it as written. A `*` marks a field that some records lack. On a terminal the list of smaller fields stops at two lines. Captured output names up to 60 of them, and `lyot --json try` gives up to 200 with their token counts. `Other lists` names the other lists of records with their sizes, and `Top-level keys for --retain` what else sits beside them. With `--json` these are `other_lists` and `outside_keys`. Use `lyot try --rows /orders pods.json` to measure another list. With a file name, the suggested filter reads the same file. It has `--stateless` if a filter saved for `stdin` would change it, or if Lyot cannot use its data directory. The 64 MiB limit and the accepted encodings are the same as on stdin. Filter an existing stdin source called try with `--source try`.
 
 `try` never picks a field whose name looks secret, such as `password`, `apiKey` or `session`, or a field with such a name inside it. That checks names only. It cannot tell what a value holds, so check the fields yourself before you share a result.
 
@@ -54,7 +55,7 @@ lyot --rows /items --keep 'metadata.name,status.phase,status.reason?' --where 's
 
 An exact field name always wins over a path or a `?`, so a field that is really called `a.b` keeps working. `?` also works in `--exclude` and `--retain`. Only `--keep` and `--where` accept dots. Quote names that contain `?`, because some shells treat it as a file pattern.
 
-`--where` compares numbers by value, so `23` matches `23.0`, and never rounds long IDs. Text must match exactly, and `code=7` finds both the number and the text. Put double quotes inside the single quotes for text only, as in `'code="7"'`. A list matches if any of its entries does. Lyot prints how many records matched on stderr. `note!=null` finds the records that have a `note`, and `note=null` the others. An empty list counts as having one. Any other comparison stops if a record lacks the field, unless you add `?`. If no record has it, Lyot always stops, so a renamed field never looks like zero matches. For larger, smaller, sorting or arithmetic use `jq`.
+`--where` compares numbers by value, so `23` matches `23.0`, and never rounds long IDs. Text must match exactly, and `code=7` finds both the number and the text. Put double quotes inside the single quotes for text only, as in `'code="7"'`. A list matches if any of its entries does. Lyot prints how many records matched on stderr. `note!=null` finds the records that have a `note`, and `note=null` the others. An empty list counts as having one. Any other comparison stops if a record lacks the field, unless you add `?`. The error shows how to write that. If no record has the field, Lyot stops, so a renamed field never looks like zero matches. With `?` it reads the field as null instead and says so on stderr, as in `'status.reason?=Evicted'` when nothing was evicted. For larger, smaller, sorting or arithmetic use `jq`. Lyot refuses `>=`, `<=` and `~=`. Write one condition per `--where`. If nothing matches and a comma seems to join two, a hint on stderr says so.
 
 A saved filter can hold conditions too. Conditions you add when you use it come on top of the saved ones, up to 16 in total, and are not saved.
 
@@ -68,15 +69,19 @@ A new `--where` on `profile update` replaces the saved conditions, as `--keep` r
 
 ### Save a filter
 
-Save the version you like, then use it by name.
+Add `--save NAME` to a filter that works, then use it by name.
 
 ```sh
-lyot profile update pods --rows /items --keep metadata,status
+lyot --rows /items --keep metadata,status --save pods < pods.json
 kubectl get pods -o json | lyot pods
 lyot undo pods
 ```
 
-If no filter has the name you type, Lyot stops with exit code 4 and suggests the closest one. To label input that has no filter, use `--source NAME`.
+`--save` filters first and saves only if that works. Stdout is the filtered JSON, and one line on stderr names the version. If the name is taken, the new filter replaces it and `lyot undo` brings the old one back. It cannot be combined with `--stateless`. To save without any input or to change part of a filter, use `lyot profile update pods --keep metadata`.
+
+A filter cannot take the name of a command, such as `stats`. One that an older version saved under such a name still works with `--source stats`.
+
+If no filter has the name you type, Lyot stops with exit code 4 and suggests the closest one. After `--rows`, `--keep` or another option that selects data it stops with exit code 2, because `--keep name result` with a space would otherwise leave `result` out. To label input that has no filter, use `--source NAME`. In `--keep id status`, where `status` is both a field and a saved filter, Lyot asks which one you mean.
 
 Errors name fields but never values. They reach captured stderr and `--json` too, so that a script or an agent can correct itself. If your field names are private, keep stderr out of shared logs. The [host hook](agent.md#automatic-views) keeps its shorter errors.
 
@@ -94,7 +99,7 @@ For a simple stdin filter use `lyot [SOURCE] [OPTIONS]`. Place Lyot options befo
 
 | Goal | Use |
 | --- | --- |
-| See what each field costs before choosing any | `lyot try` on stdin |
+| See what each field costs before choosing any | `lyot try` on stdin, or `lyot try FILE` |
 | Update Lyot itself | `lyot update`, or `lyot update --check` to only look |
 | Filter without reading profiles or writing history | `--stateless` on stdin, `run` or a stdin benchmark |
 | Retain input and output for recovery | `--cache-hours 1` on stdin or `run` in a workspace |
@@ -102,7 +107,7 @@ For a simple stdin filter use `lyot [SOURCE] [OPTIONS]`. Place Lyot options befo
 | Use a saved filter | Its name, as in `lyot pods` on stdin |
 | Name a source | `--source NAME` for stdin, `resolve`, `run`, stdin benchmarks or to restrict `search`, `history` and `suggest`. It does not need a saved filter. |
 | Try a different view | View options on stdin, `run`, `demo`, `benchmark`, `replay` without `--original` or `diff` with one run ID |
-| Save the view options | `profile update SOURCE` with the same flags. Use `--expected 0` for a new source. |
+| Save the view options | `--save NAME` on a stdin filter, or `profile update SOURCE` with the same flags. Use `--expected 0` for a new source. |
 | See token counts on stderr | `--stats` on stdin, `run`, `demo` or `replay` |
 
 The view options are `--format`, `--tokenizer`, `--max-tokens`, `--rules`, `--rows`, `--keep` (alias `--include`), `--where`, `--exclude` and `--retain`. A profile update starts from the current profile unless you provide `--rules`. `--clear-where` removes saved conditions. Inspect existing rules before editing.
@@ -132,6 +137,8 @@ For broad keys and output variants with a saved rule, the wrapper stops before l
 
 The wrapper inherits stdin. Stdout must be a single JSON value. Only execute trusted programs. On failure, timeout, interruption or overflow it discards the incomplete result. The timeout defaults to 60 seconds and accepts 1–3600 seconds with `run --timeout N --`. On timeout it signals the command process group. A command that daemonizes can escape the group. Use foreground commands only.
 
+If the program fails, Lyot exits 1 and its JSON error holds the program's own exit code as `child_exit`. That is `null` if the program did not start or was stopped. Lyot discards what the program wrote to stderr, because it can hold secrets. With `run --show-stderr -- PROGRAM` it prints the last 20 lines, up to 2 KiB, with control characters escaped. In JSON they are `child_stderr`. `run` starts one program without a shell. For a pipeline, pipe into `lyot` instead.
+
 ## Input, views and limits
 
 Input is one UTF-8 JSON value of at most 64 MiB, 2,000,000 values and 64 levels. History keeps the text of inputs up to 2 MiB. Object keys must be unique. Numbers keep their original spelling. Quote identifiers exceeding the parser's numeric limits as strings. Output text is bounded to 4 MiB. The payload is validated before any result is printed. A failing output destination can still receive partial bytes. A closed downstream pipe stops output normally.
@@ -139,8 +146,8 @@ Input is one UTF-8 JSON value of at most 64 MiB, 2,000,000 values and 64 levels.
 | Format | Behavior |
 | --- | --- |
 | auto | Recognize the exact inbox shape, otherwise compare compact JSON with compatible tables and choose a table if smaller. Unknown inbox metadata stays available. |
-| compact | Emit JSON with sorted object keys and the selected fields. Combine with --stateless and no rules for the entire input. |
-| table | Put column names above ordered value arrays. For an inferred list envelope, list names the array and retained holds the other top-level fields. |
+| compact, json | Two names for one format. Saved filters always say compact. Emit JSON with sorted object keys and the selected fields. Combine with --stateless and no rules for the entire input. |
+| table | Put column names above ordered value arrays, all in one line of JSON. For an inferred list envelope, list names the array and retained holds the other top-level fields. |
 | lines | Emit one JSON record per line. When retaining siblings, distinguish wrapped records from the retained footer. |
 | chat | Require the supported inbox shape. Keep boundaries, senders, bodies and remaining count. Optionally show id, age_s and tokens. |
 
@@ -197,7 +204,7 @@ lyot --stateless --rules examples/ci.profile.json < examples/checks.json
 lyot benchmark --stateless < examples/inbox.json
 ```
 
-`--tokenizer` accepts o200k_base or cl100k_base. Counts are local, including input whitespace and excluding output framing, the final CLI newline and any tool envelope. A positive `--max-tokens` rejects an oversized view. Extreme inputs can exceed tokenizer limits and fail safely. `benchmark` compares applicable representations of stdin or a cached run ID, honoring configured rules. It does not measure task quality or billing.
+`--tokenizer` accepts o200k_base or cl100k_base. Counts are local, including input whitespace and excluding output framing, the final CLI newline and any tool envelope. A positive `--max-tokens` rejects an oversized view. Extreme inputs can exceed tokenizer limits and fail safely. `benchmark` compares applicable representations of stdin or a cached run ID, honoring configured rules. With `--json` it leaves out the text and field names of each view, unless you add `--include-text`. It does not measure task quality or billing.
 
 ## History
 
@@ -217,7 +224,7 @@ Search uses cached input or source labels. The time filter supports positive int
 
 For filtering and replay, `--json` emits an object containing source, entry (possibly null) and output. Output includes text, format, input_tokens, output_tokens, fields, omitted and notes. Use output.text as the model input if the metadata is unnecessary. Lists and profile commands return their requested records directly. Raw in JSON mode is a string in input. Show returns the selected JSON value. The local server commands print their URL for a human.
 
-A failure in JSON mode emits an error object on stderr with code, message and hint. Exit 0 means success, 1 a runtime failure, 2 invalid input, options or budget, 4 unavailable record or field, and 5 a conflict or busy store. For example, `lyot --json team rollback ci.checks 1` exits 2 and names the missing `--expected` option. Inspect `team state` to find the current published revision. A usage error occurs before any wrapped command or write starts. For an interrupted request or a missing reply, check the resulting state first. Never automatically repeat a mutating producer after a failure.
+A failure in JSON mode emits an error object on stderr with code, message and hint, and child_exit for `run`. Exit 0 means success, 1 a runtime failure, 2 invalid input, options or budget, 4 unavailable record or field, and 5 a conflict or busy store. For example, `lyot --json team rollback ci.checks 1` exits 2 and names the missing `--expected` option. Inspect `team state` to find the current published revision. A usage error occurs before any wrapped command or write starts. For an interrupted request or a missing reply, check the resulting state first. Never automatically repeat a mutating producer after a failure.
 
 ## Update Lyot
 

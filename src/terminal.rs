@@ -103,14 +103,20 @@ pub fn headline(t: Tally, style: bool) -> String {
     }
 }
 
-pub fn demo(style: bool) -> Result<String, String> {
+/// The view that the demo shows, and the options that make it.
+pub fn report() -> Result<(&'static str, engine::Output), String> {
     let profile = Profile {
         format: "table".into(),
         rows: "/failures".into(),
         keep: vec!["job".into(), "error".into()],
         ..Profile::default()
     };
-    let view = engine::render(REPORT, &profile)?;
+    let command = "lyot --rows /failures --keep job,error --format table";
+    Ok((command, engine::render(REPORT, &profile)?))
+}
+
+pub fn demo(style: bool) -> Result<String, String> {
+    let (_, view) = report()?;
     let count = |n: usize| i64::try_from(n).map_err(|_| "Invalid token count.".to_owned());
     let (input, output) = (count(view.input_tokens)?, count(view.output_tokens)?);
     let shown = 4;
@@ -143,7 +149,7 @@ See what your own JSON costs:
             &format!("{}x less to read.", commas(input / output.max(1))),
             style
         ),
-        profile.tokenizer,
+        Profile::default().tokenizer,
     );
     Ok(text)
 }
@@ -171,9 +177,42 @@ fn fold(text: &str) -> String {
     out
 }
 
+/// What is beside the records: other lists, and names that --retain can keep.
+fn around(c: &Costs, wrap: bool) -> String {
+    if c.rows.is_empty() || c.reshape.is_some() {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut add = |label: &str, items: &[String], most: usize| {
+        let line = |n: usize| match items.len() - n {
+            0 => format!("{label}: {}", items[..n].join(", ")),
+            more => format!("{label}: {} and {more} more", items[..n].join(", ")),
+        };
+        let fits = |n: &usize| !wrap || line(*n).chars().count() <= COLUMNS;
+        if let Some(n) = (1..=items.len().min(most)).rev().find(fits) {
+            let _ = writeln!(out, "{}", line(n));
+        }
+    };
+    let lists = c.other_lists.iter();
+    let lists = lists.map(|l| format!("{} ({})", engine::shell(&l.rows), l.records));
+    add("Other lists", &lists.collect::<Vec<_>>(), 5);
+    // A list has its own line above, with its size.
+    let listed = |k: &&String| {
+        let rows = format!("/{}", k.replace('~', "~0").replace('/', "~1"));
+        c.other_lists.iter().any(|l| l.rows == rows)
+    };
+    let keys = c.outside_keys.iter().filter(|k| !listed(k)).cloned();
+    add(
+        "Top-level keys for --retain",
+        &keys.collect::<Vec<_>>(),
+        NAMES,
+    );
+    out
+}
+
 /// Costs of an unfamiliar document. `wrap` breaks a long command for a person.
 /// Without it the command stays on one line, for scripts and agents.
-pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
+pub fn costs(c: &Costs, file: bool, wrap: bool, style: bool) -> Result<String, String> {
     let count = |n: usize| i64::try_from(n).map_err(|_| "Invalid token count.".to_owned());
     let input = count(c.input_tokens)?;
     let total = plural(input, "token");
@@ -196,23 +235,45 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
     );
 
     let mark = |f: &engine::Field| if f.records < c.records { "*" } else { "" };
+    // Longer ones are rare, and cut short here. --json has them.
+    let long = |name: &str| name.len() > 64;
+    let shown_name = |f: &engine::Field| {
+        if long(&f.name) && !f.shortened {
+            engine::shorten(&f.name)
+        } else {
+            f.name.clone()
+        }
+    };
     let mut rows = Vec::with_capacity(LINES + 2);
     let mut partial = None;
     let (mut top, mut listed) = (0, 0);
+    let around = around(c, wrap);
     // A person gets one screen. Captured output has room for a little more.
-    let lines = if wrap { LINES - 3 } else { LINES };
+    let lines = if wrap {
+        LINES - 3 - around.lines().count()
+    } else {
+        LINES
+    };
     for f in &c.fields {
-        if rows.len() >= lines || top >= FIELDS {
+        // The last one takes the line that would only count it.
+        let last = c.field_count == top + 1;
+        if (rows.len() >= lines || top >= FIELDS) && !last {
             break;
         }
         top += 1;
-        partial = partial.or((f.records < c.records).then_some(&f.name));
-        rows.push((format!("{}{}", f.name, mark(f)), count(f.tokens)?));
+        partial = partial.or((f.records < c.records && !long(&f.name)).then_some(&f.name));
+        rows.push((format!("{}{}", shown_name(f), mark(f)), count(f.tokens)?));
         listed += count(f.tokens)?;
         // Part of the line above, so these never count towards the total.
         let large = |i: &&engine::Field| i.tokens * 20 >= c.input_tokens;
         let large = f.inside.iter().filter(large);
-        for inner in large.take(if wrap { 1 } else { 3 }) {
+        for inner in large.take(if last {
+            0
+        } else if wrap {
+            1
+        } else {
+            3
+        }) {
             rows.push((
                 format!("  {}{}", inner.name, mark(inner)),
                 count(inner.tokens)?,
@@ -260,11 +321,12 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
         let line = format!("  {:>width$}  {share:>5}  {bar}", commas(*tokens));
         let _ = writeln!(text, "{}", line.trim_end());
     }
+    text.push_str(&around);
     if !rest.is_empty() {
         let names: Vec<_> = rest
             .iter()
             .take(NAMES)
-            .map(|f| format!("{}{}", f.name, mark(f)))
+            .map(|f| format!("{}{}", shown_name(f), mark(f)))
             .collect();
         let list = |n: usize| {
             let more = match c.field_count - top - n {
@@ -277,7 +339,7 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
         let most = (1..=names.len()).rev().find(fits).unwrap_or(1);
         partial = partial.or(rest[..most]
             .iter()
-            .find(|f| f.records < c.records)
+            .find(|f| f.records < c.records && !long(&f.name))
             .map(|f| &f.name));
         let _ = writeln!(text, "{}", wrapped(&list(most), wrap));
     }
@@ -348,18 +410,19 @@ pub fn costs(c: &Costs, wrap: bool, style: bool) -> Result<String, String> {
         let _ = write!(
             text,
             "
-A tighter layout still helps, and it keeps every field. Swap \"lyot try\" for:
+A tighter layout still helps, and it keeps every field. {}:
   {command}
 
 {}
 
 {less}Nothing was saved or sent.",
+            if file { "Run" } else { "Swap \"lyot try\" for" },
             bars(input, output),
         );
     } else {
         let _ = write!(
             text,
-            "\nSwap \"lyot try\" for this, then change --keep to the fields you need:
+            "\n{} this, then change --keep to the fields you need:
   {command}
 
 {}
@@ -367,6 +430,7 @@ A tighter layout still helps, and it keeps every field. Swap \"lyot try\" for:
 {less}Keeps {} of {}{}.
 {}
 Picked by size and common name. Nothing was saved or sent.",
+            if file { "Run" } else { "Swap \"lyot try\" for" },
             bars(input, output),
             s.keep.len(),
             plural(count(c.field_count)?, "field"),
@@ -377,8 +441,14 @@ Picked by size and common name. Nothing was saved or sent.",
             },
             fold(&match left {
                 Some(f) => format!(
-                    "Biggest field left out: {}, {} of the input. You decide what matters.",
-                    f.name,
+                    "Biggest {}field left out: {}, {} of the input. You decide what matters.",
+                    // A name that is not safe to print is only counted.
+                    if c.unlisted_tokens > f.tokens {
+                        "listed "
+                    } else {
+                        ""
+                    },
+                    shown_name(f),
                     crate::usage::share(count(f.tokens)?, input)
                 ),
                 None => "You decide what matters.".into(),
@@ -395,7 +465,7 @@ pub fn stats(recap: &Recap, retained: Stats, style: bool) -> String {
         return "Nothing counted yet.
 
 Name a source to start counting. Runs with --stateless are never counted.
-  your-command | lyot my.source --keep id,status"
+  your-command | lyot --source my.source --keep id,status"
             .into();
     }
     let mut text = format!(
@@ -538,6 +608,49 @@ mod tests {
     }
 
     #[test]
+    fn a_long_name_is_cut_short_and_never_left_out() {
+        let long = "très_long_nom_de_champ_".repeat(20);
+        let row = |i: usize| {
+            format!(
+                r#"{{"id":{i},"plant":"p{i}","supplier":{{"name":"n","city":"c"}},"{long}":{{"x":1}}}}"#
+            )
+        };
+        let rows: Vec<_> = (0..9).map(row).collect();
+        let found = engine::costs(&format!("[{}]", rows.join(","))).unwrap();
+        let first = &found.fields[0];
+        assert!(first.shortened && first.name.starts_with("très_long"));
+        assert!(first.name.ends_with('…') && first.inside.is_empty());
+        assert_eq!((found.unlisted_tokens, found.fields.len()), (0, 4));
+        for wrap in [true, false] {
+            let text = costs(&found, false, wrap, false).unwrap();
+            fits(&text);
+            let said = format!("Biggest field left out: {}", first.name);
+            assert!(text.replace('\n', " ").contains(&said), "{text}");
+            assert!(!text.contains("more field"), "{text}");
+        }
+        // A filter can still name this one, so --json has all of it.
+        let name = "n".repeat(200);
+        let input = format!("[{}]", rows.join(",")).replace(&long, &name);
+        let found = engine::costs(&input).unwrap();
+        assert!(found.fields.iter().any(|f| f.name == name && !f.shortened));
+        assert!(!costs(&found, false, false, false).unwrap().contains(&name));
+    }
+
+    #[test]
+    fn the_last_field_is_named_and_not_counted() {
+        for (count, wrap) in [(6, true), (7, false)] {
+            let row = (0..count).map(|i| format!(r#""field_{i}":"some words here {i}""#));
+            let row = row.collect::<Vec<_>>().join(",");
+            let found = engine::costs(&format!("[{{{row}}},{{{row}}}]")).unwrap();
+            let text = costs(&found, false, wrap, false).unwrap();
+            assert!(!text.contains("more field"), "{text}");
+            assert!(!text.contains("Also here"), "{text}");
+            let last = format!("\nfield_{} ", count - 1);
+            assert!(text.contains(&last), "{text}");
+        }
+    }
+
+    #[test]
     fn costs_fit_the_screen_and_name_no_values() {
         let long = "n".repeat(60);
         let mut record = format!(
@@ -549,15 +662,15 @@ mod tests {
         }
         let other = record.replace(r#""maybe":"canary","#, "");
         let input = format!(r#"{{"page":1,"items":[{{{record}}},{{{other}}}]}}"#);
-        let text = costs(&engine::costs(&input).unwrap(), true, false).unwrap();
+        let text = costs(&engine::costs(&input).unwrap(), false, true, false).unwrap();
         fits(&text);
         assert!(text.lines().count() <= 24, "{text}");
         assert!(text.contains("Biggest field left out: big, "));
         assert!(!text.contains("canary"));
         assert!(text.starts_with("2 records at /items."));
         for part in [
-            "39 more fields",
-            " and 25 more.",
+            "40 more fields",
+            " and 26 more.",
             "(outside this list)",
             "You decide what matters",
             "\n  lyot --stats --rows /items --keep id",
@@ -565,20 +678,15 @@ mod tests {
             assert!(text.contains(part), "{part}\n{text}");
         }
         // Whoever captures this may need any name, so it lists them all.
-        let text = costs(&engine::costs(&input).unwrap(), false, false).unwrap();
-        for part in [
-            "38 more fields",
-            "extra_39, ",
-            "maybe*.",
-            "as in \"maybe?\"",
-        ] {
+        let text = costs(&engine::costs(&input).unwrap(), false, false, false).unwrap();
+        for part in ["38 more fields", "extra_39, ", "maybe*", "as in \"maybe?\""] {
             assert!(text.contains(part), "{part}\n{text}");
         }
         assert!(!text.contains("canary"));
         let secret = format!(r#"[{{"token":"{}"}}]"#, "canary ".repeat(60));
         let map = r#"{"dependencies":{"canary-a":{"name":"x","size":1},"canary-b":{"name":"y","size":2}}}"#;
         for input in ["[1,2,3]", "7", "[]", "{}", r#"[{"a":1},2]"#, &secret, map] {
-            let text = costs(&engine::costs(input).unwrap(), true, false).unwrap();
+            let text = costs(&engine::costs(input).unwrap(), false, true, false).unwrap();
             fits(&text);
             assert!(!text.contains("less to read"), "{text}");
             assert!(!text.contains("canary"), "{text}");

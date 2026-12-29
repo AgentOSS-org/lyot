@@ -399,7 +399,8 @@ function Find-Data {
   $mark = [string][System.IO.Path]::DirectorySeparatorChar
   foreach ($path in (Join-Path $lyotHome "data"), $env:LYOT_HOME) {
     if (-not $path) { continue }
-    if ($path -match '(^|[\\/])\.\.?([\\/]|$)' -or $path -match '^[A-Za-z]:([^\\/]|$)' -or
+    # A path such as \\?\C:\Users would not look like the home folder below.
+    if ($path -match '^[\\/]{2}[.?][\\/]' -or $path -match '(^|[\\/])\.\.?([\\/]|$)' -or $path -match '^[A-Za-z]:([^\\/]|$)' -or
         -not [System.IO.Path]::IsPathRooted($path)) {
       Stop-Install "the data folder $path must be a full path without . or .. in it. Nothing changed."
     }
@@ -432,12 +433,47 @@ function Remove-Files([string]$Folder, [string]$Names) {
   try { [System.IO.Directory]::Delete($Folder) } catch { }
 }
 
+# Whether Lyot made this database. SQLite starts each one with its own name, and Lyot marks its own
+# with an application_id, FK01, at byte 68.
+function Test-Database([string]$Path) {
+  $head = New-Object byte[] 72
+  $have = 0
+  try {
+    $file = New-Object System.IO.FileStream $Path, "Open", "Read", "ReadWrite, Delete"
+    try {
+      while ($have -lt 72 -and ($more = $file.Read($head, $have, 72 - $have)) -gt 0) { $have += $more }
+    } finally { $file.Dispose() }
+  } catch { return $false }
+  $text = [System.Text.Encoding]::ASCII
+  return $have -eq 72 -and [System.BitConverter]::ToString($head, 0, 16) -ceq [System.BitConverter]::ToString($text.GetBytes("SQLite format 3`0")) -and
+    [System.BitConverter]::ToString($head, 68, 4) -ceq [System.BitConverter]::ToString($text.GetBytes("FK01"))
+}
+
+# Removes the databases that Lyot made, each with the files that SQLite keeps beside it.
+function Remove-Databases([string]$Folder) {
+  $item = Get-Item -Force -LiteralPath $Folder -ErrorAction SilentlyContinue
+  if (-not $item -or -not $item.PSIsContainer -or (Test-Link $item)) { return }
+  foreach ($file in @(Get-ChildItem -Force -File -LiteralPath $Folder -ErrorAction SilentlyContinue)) {
+    if ($file.Name -notmatch '^.+\.sqlite3\z' -or (Test-Link $file) -or -not (Test-Database $file.FullName)) { continue }
+    # The database goes first. If a program still uses it, the files beside it stay too.
+    try { [System.IO.File]::Delete($file.FullName) } catch { continue }
+    foreach ($end in "-wal", "-shm", "-journal") {
+      $beside = Get-Item -Force -LiteralPath ($file.FullName + $end) -ErrorAction SilentlyContinue
+      if (-not $beside -or $beside.PSIsContainer -or (Test-Link $beside)) { continue }
+      try { [System.IO.File]::Delete($beside.FullName) } catch { }
+    }
+  }
+}
+
 function Remove-Data($Folders) {
-  # The person may keep other files there.
-  $ours = '^(.+\.sqlite3(-wal|-shm|-journal)?|setup\.lock)\z'
+  # The person may keep other files there, databases too.
   foreach ($folder in $Folders) {
-    Remove-Files (Join-Path $folder "teams") $ours
-    Remove-Files $folder $ours
+    # The records and logs of team servers in the background.
+    Remove-Files (Join-Path $folder "run") '^(team-.+\.(log|json|lock|new|stop)|setup\.lock)\z'
+    foreach ($place in (Join-Path $folder "teams"), $folder) {
+      Remove-Databases $place
+      Remove-Files $place '^setup\.lock\z'
+    }
     if ([System.IO.Directory]::Exists($folder)) {
       Write-Host "Files that Lyot did not make, or that a running Lyot still uses, are still in $folder"
     } else {
@@ -464,11 +500,28 @@ function Write-NextSteps {
   }
   $found = Get-Command lyot -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   $call = "lyot"
+  $serve = "lyot-server"
   if ($found -and $found.Source -ne (Join-Path $dir "lyot.exe")) {
     Write-Host "Another lyot comes first on your PATH: $($found.Source)"
     $call = "& " + (Get-Quoted (Join-Path $dir "lyot.exe"))
+    $serve = "& " + (Get-Quoted (Join-Path $dir "lyot-server.exe"))
   }
-  if (-not $NoRunDemo) { Write-Host "Try: $call demo" }
+  Write-Host ""
+  Write-Host "On your own:"
+  Write-Host "  Try your own JSON:     your-command | $call try"
+  Write-Host "  Teach your agents:     $call skill install"
+  if (-not $NoRunDemo) { Write-Host "  See an example:        $call demo" }
+  # An older release that somebody asked for has no server in the background.
+  $help = try { & (Join-Path $dir "lyot-server.exe") team --help } catch { "" }
+  if (-not ($help -match "^  start ")) { return }
+  Write-Host ""
+  Write-Host "To share filters with a team, on this computer or a remote server:"
+  # Asks for the password, which would otherwise stay in the history of the shell.
+  Write-Host "  Add an administrator:  (Get-Credential <handle>).GetNetworkCredential().Password |"
+  Write-Host "                           $serve team user add <handle> --role admin --password-stdin"
+  Write-Host "  Run in the background: $serve team start    # also: status, logs, stop"
+  Write-Host "  From your laptop:      ssh -N -L 17731:127.0.0.1:17731 user@server"
+  Write-Host "                         then open http://127.0.0.1:17731/"
 }
 
 # What uninstalling does not touch, but someone may expect to be gone.
@@ -536,7 +589,7 @@ try {
     Assert-Tag $tag
     $path = Save-Archive $index $tag
     Update-Lyot $tag $path
-    Write-Host "Installed verified Lyot $tag in $dir"
+    Write-Host "Installed verified Lyot $tag in $dir (lyot and lyot-server)"
     Write-NextSteps
   } finally {
     Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue

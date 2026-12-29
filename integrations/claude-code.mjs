@@ -124,8 +124,8 @@ async function main() {
     text = view.text
   } catch (err) {
     const code = /^E_[A-Z_]+$/.test(err.message) ? err.message : 'E_RUNTIME'
-    text = `Lyot ${code}. The command ran, but its output was withheld. ` + (shell(event.tool_name)
-      ? 'If it only reads, pipe it into `lyot --stateless --format compact` to see every field. If it changes or consumes anything, do not repeat it.'
+    text = `Lyot ${code} for ${source}. The command ran, but its output was withheld. ` + (shell(event.tool_name)
+      ? 'If it only reads, pipe it into `lyot try` to see field names without reading values, or `lyot --stateless --format compact` for raw JSON. If it changes or consumes anything, do not repeat it.'
       : 'Do not repeat the call.')
   }
   if (!introduced) release?.() // A later result can still pay for the hint.

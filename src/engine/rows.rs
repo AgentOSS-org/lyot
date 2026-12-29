@@ -126,9 +126,11 @@ pub(super) struct Records<'a> {
     empty_columns: Vec<&'a str>,
     /// How many of all records passed every condition, if there were any.
     pub(super) matched: Option<(usize, usize)>,
+    /// Nothing passed, and one condition reads like several.
+    pub(super) joined: bool,
 }
 
-/// Every condition needs its field, or a renamed one would look like a question
+/// A condition without a ? needs its field, or a renamed one would look like a question
 /// that nothing answers.
 fn passes(node: &Node<'_>, conditions: &[Condition<'_>], index: usize) -> Result<bool, String> {
     let mut pass = true;
@@ -178,9 +180,11 @@ impl<'a> Records<'a> {
         }
         let selection = Selection::new(p, items);
         let conditions = Condition::all(p, items);
-        // Optional means that some records may lack it, not all of them.
+        // In a selection, optional means that some records may lack it, not all
+        // of them. A condition marked with a ? may ask for what is not there,
+        // such as a reason to wait when nothing waits. That leaves a note.
         let gone = |c: &Column<'_>| !items.is_empty() && c.optional && !c.seen(items);
-        if let Some(i) = conditions.iter().position(|c| gone(&c.column)) {
+        if let Some(i) = conditions.iter().position(|c| !c.marked && gone(&c.column)) {
             return Err(format!("Missing field at row 1, condition {}.", i + 1));
         }
         if !selection.columns.is_empty() && selection.columns.iter().all(gone) {
@@ -206,10 +210,12 @@ impl<'a> Records<'a> {
             ));
         }
         let matched = (!conditions.is_empty()).then_some((rows.len(), items.len()));
+        let joined = rows.is_empty() && conditions.iter().any(|c| c.joined(items));
         Ok(Self {
             rows,
             list: None,
             array,
+            joined,
             retained,
             matched,
             empty_columns: selection

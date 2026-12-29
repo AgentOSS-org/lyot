@@ -65,7 +65,7 @@ impl Options {
                 "Nothing counted yet in this workspace.
 
 Name a source to start counting. Runs with --stateless are never counted.
-  your-command | lyot my.source --keep id,status"
+  your-command | lyot --source my.source --keep id,status"
                     .into()
             } else {
                 "No reported usage matches.".into()

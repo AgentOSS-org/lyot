@@ -218,11 +218,14 @@ class FirstRun(unittest.TestCase):
         self.assertIn("skips saved filters", self.cli("--stateless", "ci.runs", data=data, status=2))
         self.assertIn("private-1", self.cli("ci.runs", data=data))
         self.assertIn("private-1", self.cli("--source", "something", data=data))
+        self.assertIn("private-1", self.cli("--source", "something", "--rows", "/runs", data=data))
         self.assertIn("private-1", self.cli("something", "--rows", "/runs", data=data))
-        # An option close to a real one is named. What was typed never is.
-        err = self.cli("--kep", "id", data=data, status=2)
-        self.assertIn("Did you mean --keep?", err)
-        self.assertNotIn("--kep ", err)
+        # After the options, a bare word may be a field after a space, so it is refused.
+        self.assertIn("--source something", self.cli("--rows", "/runs", "something", data=data, status=2))
+        # An option close to a real one is named, and so is the one that was typed. Its value never is.
+        err = self.cli("--kep=private-2", data=data, status=2)
+        self.assertIn('Unknown option "--kep". Did you mean --keep?', err)
+        self.assertNotIn("private", err)
 
     def test_suggestions_name_a_field_and_not_one_record(self):
         data = b'{"orders":[{"id":1,"courier_note":"private-1"},{"id":2,"courier_note":"private-2"}]}'
@@ -242,7 +245,7 @@ class FirstRun(unittest.TestCase):
         for cmd in ("team approve 4 --reason x", "team state --retian x", "profile show ci --formt table",
                     "--workspace team team approve 4 --reason=x", "team approve --reason state"):
             err = self.cli(*cmd.split(), status=2)
-            self.assertIn("Unexpected option.\nUsage: lyot ", err, cmd)
+            self.assertRegex(err, r'Unknown option "--[a-z]+"\. Run lyot [a-z ]+ --help to see options\.\nUsage: lyot ', cmd)
             self.assertNotIn("Did you mean", err)
         for cmd, near in (("team state --qurey x", "--query"), ("profile update ci --kep id", "--keep"),
                           ("run --timout 5 -- cat", "--timeout"), ("--kep id team state", "--keep")):

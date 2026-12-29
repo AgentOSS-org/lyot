@@ -5,7 +5,7 @@ use crate::{
     encoded,
     engine::{
         self, Profile,
-        contract::{Drift, Shape},
+        contract::{Drift, NESTED, Shape, UNFIXED},
     },
     explain, read_input,
     store::{self, Stamp, Store},
@@ -51,11 +51,13 @@ Use --expected PROFILE_VERSION --guard GUARD_ID --agent NAME --reason TEXT with 
     )]
     Repair {
         source: String,
+        /// The selected field that is gone.
         #[arg(long)]
         from: String,
+        /// The new field that replaces it.
         #[arg(long)]
         to: String,
-        /// Save only if the profile and guard still match the preview.
+        /// Save the repair. Needs --expected and --guard from the preview, and --agent and --reason.
         #[arg(long,requires_all=["expected","guard","reason"])]
         apply: bool,
         #[arg(long)]
@@ -153,6 +155,52 @@ fn suggestion(
     Some(json!({"from":from,"to":to,"tokens":tokens,"requires_meaning_check":true}))
 }
 
+/// Say which commands get past a refusal, ready to run.
+fn by_hand(error: String, source: &str, stamp: Stamp, p: &Profile, from: &str, to: &str) -> String {
+    if error == UNFIXED {
+        return format!("{error}\nRun: lyot format {source} table (or compact/lines), then retry.");
+    }
+    if error != NESTED {
+        return error;
+    }
+    let renamed = |key: &String| {
+        let (name, mark) = key.split_at(engine::bare(key).len());
+        if name == from {
+            return Some(format!("{to}{mark}"));
+        }
+        let above = name.strip_suffix(from).filter(|a| a.ends_with('.'))?;
+        Some(format!("{above}{to}{mark}"))
+    };
+    let mut keep = "FIELDS".into();
+    if !from.is_empty() && p.keep.iter().any(|k| renamed(k).is_some()) {
+        let names = p
+            .keep
+            .iter()
+            .map(|k| renamed(k).unwrap_or_else(|| k.clone()));
+        keep = engine::shell(&names.collect::<Vec<_>>().join(","));
+    }
+    let next = stamp.profile + 1;
+    format!(
+        "{error}\nIf the new name means the same, select it and accept the new shape with a trusted sample:\n  lyot profile update {source} --keep {keep}\n  lyot schema learn {source} --guard {} --expected {next} < sample.json",
+        stamp.guard
+    )
+}
+
+/// Undo changes the view but not its guard. Say so when no input can pass both.
+pub fn unmatched(db: &Store, source: &str) -> Result<Option<String>, String> {
+    let snap = db.snapshot(source)?;
+    let stamp = snap.stamp();
+    let (Some(guard), Some(saved)) = (snap.guard, snap.profile) else {
+        return Ok(None);
+    };
+    Ok((!guard.shape.serves(&saved.profile)).then(|| {
+        format!(
+            "Schema guard {0} does not fit this view, so {source} will refuse its input. To restore a guard with its view, pick an ID from lyot schema history {source} and run lyot schema rollback {source} --to ID --guard {0} --expected {1}.",
+            stamp.guard, stamp.profile
+        )
+    }))
+}
+
 pub fn execute(db: &Store, cmd: &Command, machine: bool) -> Result<String, String> {
     let source = match cmd {
         Command::History { source } => return encoded(&db.guard_history(source)?, machine),
@@ -248,7 +296,10 @@ pub fn execute(db: &Store, cmd: &Command, machine: bool) -> Result<String, Strin
             check(stamp, *guard, *expected)?;
             let input = read_input()?;
             let actual = Shape::inspect(&input)?;
-            let (shape, fixed) = current.shape.rename(&actual, profile, from, to)?;
+            let (shape, fixed) = current
+                .shape
+                .rename(&actual, profile, from, to)
+                .map_err(|e| by_hand(e, source, stamp, profile, from, to))?;
             let tokens = measure(&input, &fixed)?;
             if *apply {
                 let mut metadata = note(attribution, "repair")?;
