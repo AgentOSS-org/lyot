@@ -192,6 +192,8 @@ Agents ran the same ten checks at 09:00 and again at 13:00, on made-up API respo
 
 Against raw JSON, the median Lyot run cost 5.6x less on Opus and 10.8x less on GPT. The fair comparison for Lyot is `jq` with a guide, because the Lyot agents had one too. There the median cost was slightly lower for `jq` on both models, and the ranges overlap.
 
+On GPT-6.3-Astra, the second round alone took a median of 705 tokens of shell output with the Lyot CLI, against 1,208 with `jq` (42% less), 1,598 with guided `jq` (56% less) and 78,101 with raw JSON. On Opus, the second round was close: 2,951, 3,080 and 3,136 tokens for the first three.
+
 ### Live: ten calls, one incident
 
 Claude Opus 5.6 at medium effort triaged ten made-up JSON responses of 37 to 48 KB, including one feed that renames `status` to `state`. Three runs per setup. Here the `jq` agents had no guide.
@@ -207,14 +209,14 @@ Claude Opus 5.6 at medium effort triaged ten made-up JSON responses of 37 to 48 
 
 ### Calculated: four kinds of data, one saved filter
 
-Tokens the model reads, with fixed commands and no model. Lyot starts knowing nothing: its totals include the 380-token agent skill and one `lyot try`. `jq` starts by printing one full record.
+Tokens the model reads, with fixed commands and no model. Lyot starts knowing nothing: its totals include the 416-token agent skill and one `lyot try`. `jq` starts by printing one full record.
 
 | Workload | Lyot saves, call 1 | Lyot saves, 10 calls | Unfiltered, 10 calls | Lyot, 10 calls | `jq`, 10 calls |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| GitHub Actions runs | 93.7% | 98.9% | 188,460 | **2,120** | 3,871 |
-| Kubernetes pods | 93.5% | 98.7% | 152,236 | 1,916 | **1,770** |
-| CI triage, field renamed on call 7 | 92.9% | 97.9% | 137,371 | 2,854 | **2,363** |
-| Billing events | 92.6% | 98.2% | 124,878 | 2,193 | **1,459** |
+| GitHub Actions runs | 93.5% | 98.9% | 188,460 | **2,166** | 3,871 |
+| Kubernetes pods | 93.2% | 98.7% | 152,236 | 1,966 | **1,770** |
+| CI triage, field renamed on call 7 | 92.5% | 97.9% | 137,371 | 2,926 | **2,363** |
+| Billing events | 92.2% | 98.2% | 124,878 | 2,243 | **1,459** |
 
 A correct `jq` filter prints less on three of the four, because Lyot also prints column names and how many records matched. Lyot wins on GitHub runs, where one full record is large and `lyot try` is not.
 
@@ -250,7 +252,7 @@ A correct `jq` filter prints less on three of the four, because Lyot also prints
 
 - Token counts use `o200k_base`. With `cl100k_base` the savings differ by at most 0.1 percentage points.
 - `jq` filters are assumed right the first time. On the renamed field `jq` prints nothing and exits 0, and we assume the agent notices for free. Lyot stops with an error, and its total includes the repair.
-- By modelled cost on Opus 5.6, Lyot is cheaper than a `jq` filter retyped on every call from call 5 at the latest. By call 100, a `jq` filter saved in a file is cheaper than Lyot on every workload except GitHub runs.
+- By modelled cost on Opus 5.6, Lyot is cheaper than a `jq` filter retyped on every call from call 6 at the latest. By call 100, a `jq` filter saved in a file is cheaper than Lyot on every workload except GitHub runs.
 
 </details>
 

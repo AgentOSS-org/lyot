@@ -15,7 +15,7 @@ pub enum Command {
     /// Verify a loopback service or SSH forward. Save the connection without syncing.
     #[command(
         after_help = "Options you leave out come from the environment, so this is enough if both are set:
-  LYOT_PROJECT=builds LYOT_TEAM_TOKEN_FILE=/home/you/.lyot-token lyot team join"
+  LYOT_PROJECT=builds LYOT_TEAM_TOKEN_FILE=~/.lyot-token lyot team join"
     )]
     Join {
         /// Project to join. Defaults to LYOT_PROJECT, then to default.

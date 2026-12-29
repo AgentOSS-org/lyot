@@ -36,7 +36,8 @@ class Lab:
             raise RuntimeError("This demo needs lyot-server next to the client.")
         self.port = "0"
         self.tokens = {}
-        self.passwords = {}
+        # Made for this demo, printed for the person who runs it, and gone when it ends.
+        self.sign_in = {}
 
     def env(self, user):
         env = {k:v for k,v in os.environ.items() if not k.startswith(("LYOT_", "FIELDKEEP_"))}
@@ -62,14 +63,14 @@ class Lab:
 
     def password(self, name, role=None):
         """Give a member a disposable password. With a role, add the member first."""
-        self.passwords[name] = secrets.token_urlsafe(12)
+        self.sign_in[name] = secrets.token_urlsafe(12)
         command = ["add", name, "--role", role] if role else ["password", name]
         self._call(self.server, "server", "team", "user", *command, "--password-stdin",
-                   data=self.passwords[name].encode())
+                   data=self.sign_in[name].encode())
 
     def credentials(self, *names):
         for name in names:
-            print(f"  Handle {name:<6} Password {self.passwords[name]}")
+            print(f"  Handle {name:<6} Password {self.sign_in[name]}")
 
     def revoke(self, name):
         self._call(self.server, "server", "team", "revoke", name)

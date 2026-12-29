@@ -2,16 +2,36 @@
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{
+    collections::hash_map::RandomState,
+    hash::{BuildHasher, Hasher},
     io::{BufRead, BufReader, Read, Write},
     net::TcpStream,
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
+    sync::LazyLock,
     time::Duration,
 };
 use tempfile::TempDir;
 
 const SERVER: &str = env!("CARGO_BIN_EXE_lyot-server");
-const PASSWORD: &str = "correct horse battery";
+
+/// Passwords for this run only. No fixed one is written down here.
+fn password() -> &'static str {
+    static MADE: LazyLock<String> = LazyLock::new(random);
+    &MADE
+}
+fn other_password() -> &'static str {
+    static MADE: LazyLock<String> = LazyLock::new(random);
+    &MADE
+}
+fn wrong_password() -> &'static str {
+    static MADE: LazyLock<String> = LazyLock::new(random);
+    &MADE
+}
+fn random() -> String {
+    RandomState::new().build_hasher().finish().to_string()
+        + &RandomState::new().build_hasher().finish().to_string()
+}
 
 struct Reply {
     status: u16,
@@ -84,7 +104,7 @@ impl Team {
     fn user(&self, handle: &str, role: &str) {
         self.ok(
             &["user", "add", handle, "--role", role, "--password-stdin"],
-            PASSWORD,
+            password(),
         );
     }
     fn token(&self, handle: &str, role: &str) -> String {
@@ -169,7 +189,7 @@ impl Team {
         )
     }
     fn session(&self, handle: &str) -> String {
-        let reply = self.login(handle, PASSWORD);
+        let reply = self.login(handle, password());
         assert_eq!(reply.status, 200, "{}", reply.body);
         reply.cookie()
     }
@@ -193,7 +213,7 @@ impl Drop for Team {
 #[test]
 fn a_session_lasts_across_reloads_until_sign_out() {
     let team = Team::started(&[("casey", "admin")]);
-    let reply = team.login(" Casey ", PASSWORD);
+    let reply = team.login(" Casey ", password());
     assert_eq!(reply.status, 200);
     assert_eq!(reply.body["user"], "casey");
     assert_eq!(reply.body["role"], "admin");
@@ -259,7 +279,7 @@ fn an_expired_session_is_refused_and_removed() {
 fn a_change_with_a_cookie_needs_the_console_origin() {
     let team = Team::started(&[("casey", "admin")]);
     let cookie = team.session("casey");
-    let login = json!({"handle":"casey","password":PASSWORD}).to_string();
+    let login = json!({"handle":"casey","password":password()}).to_string();
     let port: u16 = team.host.rsplit(':').next().unwrap().parse().unwrap();
     let neighbor = format!("http://127.0.0.1:{}", port.wrapping_add(1));
     let secure = format!("https://{}", team.host);
@@ -309,12 +329,12 @@ fn unknown_handles_and_wrong_passwords_get_the_same_answer() {
     team.serve(&[]);
     let long = "a".repeat(1025);
     let answers: Vec<_> = [
-        ("casey", "wrong password"),
-        ("nobody", PASSWORD),
-        ("bot", PASSWORD),
-        ("gone", PASSWORD),
-        ("not a handle!", PASSWORD),
-        ("", PASSWORD),
+        ("casey", wrong_password()),
+        ("nobody", password()),
+        ("bot", password()),
+        ("gone", password()),
+        ("not a handle!", password()),
+        ("", password()),
         ("casey", ""),
         ("casey", &long),
     ]
@@ -353,7 +373,7 @@ fn repeated_failures_are_limited_per_handle_and_per_address() {
     // Success clears earlier failures of the handle.
     for _ in 0..2 {
         for _ in 0..4 {
-            assert_eq!(team.login("riley", "wrong password").status, 401);
+            assert_eq!(team.login("riley", wrong_password()).status, 401);
         }
         team.session("riley");
     }
@@ -361,22 +381,22 @@ fn repeated_failures_are_limited_per_handle_and_per_address() {
     // Sent together, guesses cannot pass the limit either.
     let statuses: Vec<u16> = std::thread::scope(|scope| {
         let all: Vec<_> = (0..10)
-            .map(|_| scope.spawn(|| team.login("casey", "wrong password").status))
+            .map(|_| scope.spawn(|| team.login("casey", wrong_password()).status))
             .collect();
         all.into_iter().map(|t| t.join().unwrap()).collect()
     });
     assert_eq!(statuses.iter().filter(|s| **s == 401).count(), 5);
     assert_eq!(statuses.iter().filter(|s| **s == 429).count(), 5);
-    wait(&team.login("CASEY", PASSWORD));
+    wait(&team.login("CASEY", password()));
     // The open session goes on, but it cannot be used to guess the password.
     assert_eq!(team.me(&cookie).status, 200);
-    let guess = json!({"current_password":"wrong password","new_password":"another password"});
+    let guess = json!({"current_password":wrong_password(),"new_password":other_password()});
     wait(&team.page("POST", "auth/password", &cookie, &guess));
     // Eight and five failures so far. Seven more fill the limit of the address.
     for i in 0..7 {
-        assert_eq!(team.login(&format!("user{i}"), PASSWORD).status, 401);
+        assert_eq!(team.login(&format!("user{i}"), password()).status, 401);
     }
-    wait(&team.login("riley", PASSWORD));
+    wait(&team.login("riley", password()));
     wait(&team.page("POST", "auth/login", "", &json!({"token":"0".repeat(64)})));
     assert_eq!(team.me(&cookie).status, 200);
 }
@@ -389,7 +409,7 @@ fn only_an_administrator_manages_members() {
         ("casey", "admin"),
         ("riley", "reviewer"),
     ]);
-    let add = json!({"handle":"eve","role":"admin","password":PASSWORD});
+    let add = json!({"handle":"eve","role":"admin","password":password()});
     for user in ["alice", "bob", "riley"] {
         let cookie = team.session(user);
         for (method, path, body) in [
@@ -402,7 +422,7 @@ fn only_an_administrator_manages_members() {
             (
                 "PATCH",
                 "team/members/casey",
-                &json!({"password":"another password"}),
+                &json!({"password":other_password()}),
             ),
             ("DELETE", "team/members/casey", &json!({})),
         ] {
@@ -445,12 +465,12 @@ fn only_an_administrator_manages_members() {
         "PATCH",
         path,
         &cookie,
-        &json!({"password":"another password"}),
+        &json!({"password":other_password()}),
     );
     assert_eq!(done.status, 200);
     assert_eq!(team.me(&eve).status, 401);
-    assert_eq!(team.login("eve", PASSWORD).status, 401);
-    let eve = team.login("eve", "another password").cookie();
+    assert_eq!(team.login("eve", password()).status, 401);
+    let eve = team.login("eve", other_password()).cookie();
     // The CLI token appears once and works, until it is replaced.
     let issue = json!({"rotate_token":true});
     let first = team.page("PATCH", path, &cookie, &issue).body["token"].clone();
@@ -471,20 +491,20 @@ fn only_an_administrator_manages_members() {
     assert_eq!(done.body["member"]["status"], "revoked");
     assert_eq!(team.me(&eve).status, 401);
     assert_eq!(team.bearer("GET", "state", second, "").status, 401);
-    assert_eq!(team.login("eve", "another password").status, 401);
+    assert_eq!(team.login("eve", other_password()).status, 401);
     let reply = team.page("PATCH", path, &cookie, &json!({"role":"writer"}));
     assert_eq!(reply.status, 409);
     let done = team.page("PATCH", path, &cookie, &json!({"revoked":false}));
     assert_eq!(done.body["member"]["has_token"], false);
     assert_eq!(team.bearer("GET", "state", second, "").status, 401);
-    assert_eq!(team.login("eve", "another password").status, 200);
+    assert_eq!(team.login("eve", other_password()).status, 200);
     // Adding a revoked member again is a fresh start.
     team.page("PATCH", path, &cookie, &json!({"revoked":true}));
     let again = json!({"handle":"EVE","role":"reader","issue_token":true});
     let done = team.page("POST", "team/members", &cookie, &again);
     assert_eq!(done.body["member"]["handle"], "eve");
     assert_eq!(done.body["member"]["has_password"], false);
-    assert_eq!(team.login("eve", "another password").status, 401);
+    assert_eq!(team.login("eve", other_password()).status, 401);
     for (method, path, body, status) in [
         (
             "PATCH",
@@ -584,14 +604,14 @@ fn members_change_their_own_password() {
         let body = json!({"current_password":old,"new_password":new});
         team.page("POST", "auth/password", cookie, &body)
     };
-    let wrong = change(&here, "wrong password", "another password");
+    let wrong = change(&here, wrong_password(), other_password());
     assert_eq!(
         (wrong.status, wrong.error()),
         (403, "The current password is incorrect.")
     );
-    assert_eq!(change(&here, PASSWORD, "short").status, 400);
-    assert_eq!(change(&here, PASSWORD, PASSWORD).status, 400);
-    let done = change(&here, PASSWORD, "another password");
+    assert_eq!(change(&here, password(), "short").status, 400);
+    assert_eq!(change(&here, password(), password()).status, 400);
+    let done = change(&here, password(), other_password());
     assert_eq!(done.status, 200, "{}", done.body);
     let fresh = done.cookie();
     assert_ne!(fresh, here);
@@ -599,10 +619,10 @@ fn members_change_their_own_password() {
     for old in [&here, &elsewhere] {
         assert_eq!(team.me(old).status, 401);
     }
-    assert_eq!(team.login("bob", PASSWORD).status, 401);
-    assert_eq!(team.login("bob", "another password").status, 200);
+    assert_eq!(team.login("bob", password()).status, 401);
+    assert_eq!(team.login("bob", other_password()).status, 200);
     // The host command ends every session too.
-    team.ok(&["user", "password", "bob", "--password-stdin"], PASSWORD);
+    team.ok(&["user", "password", "bob", "--password-stdin"], password());
     assert_eq!(team.me(&fresh).status, 401);
 }
 
@@ -621,7 +641,7 @@ fn a_token_opens_a_session_that_ends_with_the_token() {
     assert_eq!(me.body["auth"], "token");
     let bad = team.page("POST", "auth/login", "", &json!({"token":"0".repeat(64)}));
     assert_eq!((bad.status, bad.error()), (401, "Invalid team token."));
-    let change = json!({"current_password":"","new_password":"another password"});
+    let change = json!({"current_password":"","new_password":other_password()});
     assert_eq!(
         team.page("POST", "auth/password", &cookie, &change).status,
         400
@@ -635,7 +655,7 @@ fn a_public_https_address_gets_secure_cookies() {
     let mut team = Team::new();
     team.user("casey", "admin");
     team.serve(&["--public-url", "https://team.example.test/"]);
-    let body = json!({"handle":"casey","password":PASSWORD}).to_string();
+    let body = json!({"handle":"casey","password":password()}).to_string();
     let ask = |host: &str, origin: &str| {
         team.raw(
             "POST",
@@ -715,7 +735,7 @@ fn a_token_only_database_from_an_older_release_opens_and_keeps_its_tokens() {
     team.serve(&[]);
     let state = team.bearer("GET", "state", &token, "");
     assert_eq!((state.status, &state.body["user"]), (200, &json!("Alice")));
-    assert_eq!(team.login("alice", PASSWORD).status, 401);
+    assert_eq!(team.login("alice", password()).status, 401);
     // A new handle must differ by more than letter case.
     let args = [
         "user",
@@ -725,9 +745,12 @@ fn a_token_only_database_from_an_older_release_opens_and_keeps_its_tokens() {
         "reader",
         "--password-stdin",
     ];
-    assert!(team.refused(&args, PASSWORD).contains("already a member"));
-    team.ok(&["user", "password", "alice", "--password-stdin"], PASSWORD);
-    assert_eq!(team.login("alice", PASSWORD).body["user"], "Alice");
+    assert!(team.refused(&args, password()).contains("already a member"));
+    team.ok(
+        &["user", "password", "alice", "--password-stdin"],
+        password(),
+    );
+    assert_eq!(team.login("alice", password()).body["user"], "Alice");
     assert_eq!(team.bearer("GET", "state", &token, "").status, 200);
     // What an older server reads is still there, and a revoked token stays refused by it.
     let db = team.database();

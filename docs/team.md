@@ -67,7 +67,7 @@ The demo creates a temporary local service, three member identities and isolated
 
 For a larger project, run `python3 examples/tour.py ./lyot` from the combined bundle. Choose **Usage** and open **ci.release**. Follow the vertical markers to see who changed the rule and why. In **Review queue**, compare Alice’s proposal with v3. On a 1,119-line sample, including the three run IDs costs 11 extra tokens. Approve and publish v4, then press Enter in the terminal to sync Bob.
 
-![A reviewer inspects the change to the keep list for ci.release and its measured cost of 30 to 41 tokens](images/team.png)
+![The review queue shows that ci.release would go from 8,826 to 41 tokens, with run added to its fields and 11 tokens more than the current version](images/team.png)
 
 Run `python3 examples/team_demo.py --check ./lyot` to preview and approve the revision without opening a browser. The check verifies that Bob’s view remains unchanged until sync, then matches Riley’s preview. For a Git-based workflow, `python3 examples/team.py ./lyot` demonstrates profile export, preview and import with no service.
 

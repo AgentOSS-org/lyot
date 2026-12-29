@@ -309,7 +309,7 @@ lyot usage</pre>
 <pre class="result">{escape(totals)}</pre>
 <details><summary>Inspect and undo the edit</summary><pre>lyot profile changes ci.release
 lyot undo ci.release --agent triage --reason "Resume summary view"</pre></details></div></section>
-<section class="walk" id="setup"><div><h2>Teach your agent once.</h2><p>One command puts a short skill where your agents look for it. It covers Claude Code, Codex, OpenCode, Cursor, Gemini CLI and Antigravity.</p><p>The skill is 380 tokens. It shows your agent how to look at a new response, save a filter and reuse it.</p></div>
+<section class="walk" id="setup"><div><h2>Teach your agent once.</h2><p>One command puts a short skill where your agents look for it. It covers Claude Code, Codex, OpenCode, Cursor, Gemini CLI and Antigravity.</p><p>The skill is 416 tokens. It shows your agent how to look at a new response, save a filter and reuse it.</p></div>
 <div class="steps"><h3>Install the skill</h3><pre data-copy="Copy agent setup command">lyot skill install</pre>
 <p>Run it again after an update. It leaves a copy you edited alone. To share the skill with a repository, add <code>--project</code> and commit the files.</p>
 <h3>See what it writes first</h3><pre>lyot skill install --dry-run
@@ -461,12 +461,12 @@ lyot team propose ci.checks --agent triage --reason "Identify failed runs" --mea
 <p><strong>On your computer</strong>, the sample JSON, command output and replay history stay local. <a href="/privacy">Review privacy and storage</a> before using real data.</p>
 <p><a href="/teams#team-demo">Review a rule for the larger release report in your browser</a> without starting a service.</p>
 <h3>Explore the dashboard with five test accounts</h3>
-<p>After the full build, use Python 3.11+ to try the website and one project dashboard with 10,000 synthetic command sources. Sign in with the printed reviewer token. Choose <strong>Developers</strong>, select Bob, then open <strong>Review queue</strong> to see Alice’s proposal. Approve and confirm. Press Enter in the terminal to sync Bob’s CLI. Type <code>q</code> to discard the tour.</p>
+<p>After the full build, use Python 3.11+ to try the website and one project dashboard with 10,000 synthetic command sources. Sign in with the handle and password it prints for Riley. Choose <strong>Developers</strong>, select Bob, then open <strong>Review queue</strong> to see Alice’s proposal. Approve and confirm. Press Enter in the terminal to sync Bob’s CLI. Type <code>q</code> to discard the tour.</p>
 <pre>python3 examples/tour.py ./target/release/lyot</pre>
 <h3>Run a local team with three test accounts</h3>
 <p>Use Python 3.11+ after <a href="/docs">setting up Lyot</a>. The demo starts a temporary local team with a synthetic build report.</p>
 <pre>python3 examples/team_demo.py</pre>
-<ol><li>Open the printed link and sign in with the disposable reviewer token.</li>
+<ol><li>Open the printed link and sign in with the handle and password it prints for Riley.</li>
 <li>Open <strong>Review queue</strong>. Review Alice’s proposal to add <code>run</code> alongside <code>name</code> and <code>result</code>. Approve the change.</li>
 <li>Press Enter in the terminal to sync Bob’s copy. Look for <strong>7843</strong> beside the failed lint check.</li></ol>
 <p>Rejecting the proposal leaves Bob’s view unchanged. Add a reason in the console or with <code>lyot team reject ID --reason</code> so the author knows what to change. The demo stops the service and removes its temporary data when it exits.</p>
@@ -475,7 +475,7 @@ lyot team propose ci.checks --agent triage --reason "Identify failed runs" --mea
 <h3>For an ongoing project</h3>
 <p>Review and sync rules through the optional self-hosted team service. Each developer filters JSON locally. Check <code>docs/team.md</code> in your checkout for account setup and private access before starting the service.</p>
 <h2 id="reporting">Report usage to your team</h2><p>Use <code>lyot usage</code> to inspect local counts. Only successful stateful calls made while joined can be reported. Use <code>lyot team join --help</code> for the project and token file options, then check <code>lyot team state</code> and confirm the project and account. With permission, submit source names, calls and token totals once using <code>lyot team report</code>. For ongoing reporting after each successful sync, run <code>lyot team watch --report</code> until you stop it. Both commands cover <strong>every source under the current enrollment</strong>, even when watching one profile. Reports include daily totals for the current UTC day and the previous 89 days. Per-call timestamps, command arguments, history and payloads stay local.</p>
-<p>The operator starts the team dashboard with <code>lyot-server team serve</code> on 127.0.0.1:17731 by default. Use <code>lyot team usage --group developer</code> for a terminal breakdown.</p>
+<p>The operator starts the team dashboard with <code>lyot-server team start</code>, on 127.0.0.1:17731 by default. Members sign in with a handle and a password. Use <code>lyot team usage --group developer</code> for a terminal breakdown.</p>
 <h2 id="remove">Remove Lyot</h2>
 <p>This removes the programs and keeps your saved filters and history.</p>
 <pre data-copy="Copy uninstall command">{remove_command}</pre>
@@ -529,7 +529,7 @@ The CLI filters JSON offline. Download the sample report from https://get.lyot.d
 - [Command line]({url}/docs#build) — On a Mac or x86-64 Linux, install with `{install_command}`. On Windows, use `irm https://get.lyot.dev/install.ps1 | iex` in PowerShell. Then run `~/.local/bin/lyot demo`. Pipe your own JSON into `lyot try` to see what each field costs. Save the report under `examples/build-report.json` to reproduce the browser example.
 - [Build report]({url}/#compare) — On the synthetic examples/build-report.json, o200k_base measures {original} original tokens, {minimum} minified, {cost} for job and error or {extended} with run IDs. Try `lyot --stateless --stats {args} < examples/build-report.json`. The input already groups failures.
 - [Field selection]({url}/features) — Run `lyot try FILE` to see what each field costs. Add `--where 'state!=success'` to keep only some records. A saved filter keeps its conditions. `--format json` returns plain JSON. Use `lyot resolve` to check the source before editing. Preserve errors and pagination. Use stateless compact JSON when every field matters.
-- [Agent setup]({url}/docs#agents) — `lyot skill install` puts a 380-token skill where Claude Code, Codex, OpenCode, Cursor, Gemini CLI and Antigravity look for it.
+- [Agent setup]({url}/docs#agents) — `lyot skill install` puts a 416-token skill where Claude Code, Codex, OpenCode, Cursor, Gemini CLI and Antigravity look for it.
 - [Measured cost]({url}/#cost) — Ten API calls with Claude Opus 5.6, medians of three runs at list price: {money(live['raw']['usd'])} unfiltered, {money(live['jq']['usd'])} with jq and {money(live['lyot']['usd'])} with Lyot. All answers were correct. The data is synthetic.
 - [Add run IDs]({url}/agents#replay) — Agents can save a field with `lyot add`. For automatic views the optional OpenCode hook filters configured commands. `lyot more` lists recent runs. Replay requires an explicitly cached original. Avoid repeating a consuming command.
 

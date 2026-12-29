@@ -39,7 +39,7 @@ lyot usage</pre>
 <pre class="result">2 calls · 17652 original → 71 filtered · 17581 saved</pre>
 <details><summary>Inspect and undo the edit</summary><pre>lyot profile changes ci.release
 lyot undo ci.release <span class="word">--agent</span> triage <span class="word">--reason</span> "Resume summary view"</pre></details></div></section>
-<section class="walk" id="setup"><div><h2>Teach your agent once.</h2><p>One command puts a short skill where your agents look for it. It covers Claude Code, Codex, OpenCode, Cursor, Gemini CLI and Antigravity.</p><p>The skill is 380 tokens. It shows your agent how to look at a new response, save a filter and reuse it.</p></div>
+<section class="walk" id="setup"><div><h2>Teach your agent once.</h2><p>One command puts a short skill where your agents look for it. It covers Claude Code, Codex, OpenCode, Cursor, Gemini CLI and Antigravity.</p><p>The skill is 416 tokens. It shows your agent how to look at a new response, save a filter and reuse it.</p></div>
 <div class="steps"><h3>Install the skill</h3><pre data-copy="Copy agent setup command">lyot skill install</pre>
 <p>Run it again after an update. It leaves a copy you edited alone. To share the skill with a repository, add <code><span class="word">--project</span></code> and commit the files.</p>
 <h3>See what it writes first</h3><pre>lyot skill install <span class="word">--dry-run</span>

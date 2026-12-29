@@ -21,7 +21,7 @@ def console(browser):
             lab.password(name)
         lab.seed()
         env = dict(os.environ, TEAM_URL=lab.url, TEAM_TOKEN=lab.tokens["riley"], TEAM_TEST_APPROVE="1",
-                   TEAM_PASSWORDS=json.dumps(lab.passwords),
+                   TEAM_PASSWORDS=json.dumps(lab.sign_in),
                    TEAM_TEST_ROLES=json.dumps({"admin":lab.tokens["casey"],"reader":lab.tokens["bob"],
                                                "writer":lab.tokens["alice"]}), LYOT_BROWSER=browser)
         subprocess.run(["node","tests/team.mjs"],cwd=ROOT/"web",env=env,timeout=180,check=True)
@@ -42,7 +42,7 @@ def accounts(browser):
         lab.password("casey","admin")
         lab.password("riley")
         env = dict(os.environ, TEAM_URL=lab.url, TEAM_TOKEN=lab.tokens["alice"],
-                   TEAM_PASSWORDS=json.dumps(lab.passwords), LYOT_BROWSER=browser)
+                   TEAM_PASSWORDS=json.dumps(lab.sign_in), LYOT_BROWSER=browser)
         subprocess.run(["node","tests/accounts.mjs"],cwd=ROOT/"web",env=env,timeout=180,check=True)
 
 

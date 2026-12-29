@@ -145,7 +145,7 @@ def check_accounts(lab):
         with closing(HTTPConnection("127.0.0.1", int(lab.port), timeout=15)) as conn:
             headers = {"Origin": origin, "Content-Type": "application/json"}
             conn.request("POST", "/api/auth/login",
-                         json.dumps({"handle": name, "password": lab.passwords[name]}), headers)
+                         json.dumps({"handle": name, "password": lab.sign_in[name]}), headers)
             response = conn.getresponse()
             response.read()
             headers["Cookie"] = (response.getheader("Set-Cookie") or "").split(";")[0]
