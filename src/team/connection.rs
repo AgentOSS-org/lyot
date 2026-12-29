@@ -11,6 +11,29 @@ pub(crate) struct Session {
     pub id: String,
     pub(crate) user: Option<String>,
     token: String,
+    /// Where the token came from, if a file was named for this connection.
+    file: Option<String>,
+}
+
+/// The project that the environment names.
+fn env_project() -> Result<String> {
+    team_var("PROJECT")
+        .unwrap_or_else(|| "default".into())
+        .into_string()
+        .map_err(|_| "Invalid LYOT_PROJECT.".into())
+}
+
+/// Partial renames can otherwise send a new token to a default endpoint when
+/// the operator intended an existing nondefault one.
+fn check_complete() -> Result<()> {
+    if current_team()
+        && ["PROJECT", "TEAM_PORT"]
+            .iter()
+            .any(|key| team_var(key).is_none() && env::var_os(format!("FIELDKEEP_{key}")).is_some())
+    {
+        return Err("Incomplete team configuration. Move the project, port and token settings to LYOT_ together.".into());
+    }
+    Ok(())
 }
 
 fn check_env(project: &str, port: u16, path: &str) -> Result<()> {
@@ -43,45 +66,35 @@ impl Session {
             if saved.is_some() {
                 return Err("Already joined. Use team leave before joining again.".into());
             }
-            check_env(project, *port, token_file)?;
-            (
-                project.clone(),
-                *port,
-                Some(token_file.as_str()),
-                project_id.as_deref(),
-            )
+            if project.is_none() || port.is_none() || token_file.is_none() {
+                check_complete()?;
+            }
+            let project = project.clone().map_or_else(env_project, Ok)?;
+            let port = port.map_or_else(configured_port, Ok)?;
+            let file = match token_file {
+                Some(file) => file.clone(),
+                None => team_var("TEAM_TOKEN_FILE")
+                    .and_then(|file| file.into_string().ok())
+                    .ok_or("Missing --token-file <TOKEN_FILE>. Pass the absolute path of your private token file, or set LYOT_TEAM_TOKEN_FILE to it.")?,
+            };
+            check_env(&project, port, &file)?;
+            (project, port, Some(file), project_id.as_deref())
         } else if let Some(e) = saved {
             check_env(&e.project, e.port, &e.token_file)?;
             (
                 e.project.clone(),
                 e.port,
-                Some(e.token_file.as_str()),
+                Some(e.token_file.clone()),
                 Some(e.project_id.as_str()),
             )
         } else {
-            // Partial renames can otherwise send a new token to a default
-            // endpoint when the operator intended an existing nondefault one.
-            if current_team()
-                && ["PROJECT", "TEAM_PORT"].iter().any(|key| {
-                    team_var(key).is_none() && env::var_os(format!("FIELDKEEP_{key}")).is_some()
-                })
-            {
-                return Err("Incomplete team configuration. Move the project, port and token settings to LYOT_ together.".into());
-            }
-            (
-                team_var("PROJECT")
-                    .unwrap_or_else(|| "default".into())
-                    .into_string()
-                    .map_err(|_| "Invalid LYOT_PROJECT.")?,
-                configured_port()?,
-                None,
-                None,
-            )
+            check_complete()?;
+            (env_project()?, configured_port()?, None, None)
         };
         if !crate::valid_name(&project) {
             return Err("Invalid LYOT_PROJECT.".into());
         }
-        let token = credentials(file)?;
+        let token = credentials(file.as_deref())?;
         if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Invalid team token.".into());
         }
@@ -99,6 +112,7 @@ impl Session {
             id: String::new(),
             user: saved.map(|e| e.user.clone()),
             token,
+            file,
         };
         let identity = session.request("identity", None)?;
         let id = identity["project_id"]
@@ -174,7 +188,7 @@ impl Session {
             profiles.push(json!({"source":source,"latest":version,"local":null,"team":null,"personal":false,"pinned":false}));
         }
         let joining = matches!(cmd, Command::Join { .. });
-        if let Command::Join { token_file, .. } = cmd {
+        if let (Command::Join { .. }, Some(token_file)) = (cmd, &self.file) {
             db.join(&Enrollment {
                 project: self.project.clone(),
                 project_id: self.id.clone(),

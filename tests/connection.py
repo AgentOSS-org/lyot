@@ -64,6 +64,39 @@ class Connection(unittest.TestCase):
             err = self.a.run("bob", "team", *args, success=False)
             self.assertIn("Legacy", err["error"]["message"])
 
+    def test_join_takes_what_is_missing_from_the_environment(self):
+        bare = ("team", "join", "--port", self.a.port)
+        err = self.cli(*bare, ok=False)["error"]["message"]
+        self.assertIn("--token-file", err)
+        self.assertIn("LYOT_TEAM_TOKEN_FILE", err)
+        named = dict(self.env, LYOT_TEAM_TOKEN_FILE=str(self.file))
+        # Without LYOT_PROJECT it asks for the project called default, as state does.
+        self.cli(*bare, env=named, ok=False)
+        env = dict(named, LYOT_PROJECT="builds")
+        # An option that disagrees with the environment is still refused.
+        self.assertIn("PROJECT", self.cli(*bare, "--project", "other", env=env, ok=False)["error"]["message"])
+        # The port of an older configuration must not be left behind.
+        old = dict(env, FIELDKEEP_TEAM_PORT="1")
+        self.assertIn("Incomplete", self.cli("team", "join", env=old, ok=False)["error"]["message"])
+        self.assertFalse(self.cli("team", "status")["joined"])
+        joined = self.cli("team", "join", env=dict(env, LYOT_TEAM_PORT=self.a.port))
+        self.assertEqual((joined["project"], joined["user"]), ("builds", "bob"))
+        # The path was saved, so the environment is no longer needed.
+        self.assertTrue(self.cli("team", "status")["joined"])
+
+    def test_approve_says_what_it_published(self):
+        b = self.enterContext(sandbox(BIN))
+        first = b.seed()
+        for version, proposal in ((2, first), (3, None)):
+            if proposal is None:
+                b.run("alice", "team", "sync")
+                b.run("alice", "rename", "ci.checks", "name", "job")
+                proposal = b.run("alice", "team", "propose", "ci.checks", "--base", "2",
+                                 "--reason", "Shorter name")["id"]
+            done = b.run("riley", "team", "approve", str(proposal))
+            self.assertEqual(done, {"ok": True, "proposal_id": proposal,
+                                    "source": "ci.checks", "version": version})
+
     def test_workspace_lifecycle(self):
         self.cli(*self.join, "--project-id", "0"*32, ok=False)
         self.assertFalse(self.cli("team", "status")["joined"])
