@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#090b0a" media="(prefers-color-scheme: dark)">
 <meta name="referrer" content="no-referrer">
 <title>Lyot · Console</title>
 <link rel="icon" href="/mark.svg">
@@ -23,11 +25,13 @@
 </div></header>
 <main id="main" class="wrap">
   <section id="login"><div class="entry">
+    <img class="emblem" src="/mark.svg" width="40" height="40" alt="">
     <h1 id="welcome">Opening Lyot…</h1>
     <p id="intro"></p>
+    <div id="fresh"></div>
     <form id="credentials" autocomplete="off" hidden>
       <label for="token">Access token</label>
-      <input id="token" type="password" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="help">
+      <input id="token" type="password" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="failure help">
       <p id="help">Use the 64-character token from your administrator. Reloading signs you out.</p>
       <button class="primary">Sign in</button>
     </form>
