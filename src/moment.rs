@@ -185,15 +185,20 @@ impl Sheet {
         at
     }
 
-    // why: one line and a mark of five dots, the smallest that keeps its four blocks apart, so the card stays about the product
-    pub fn agentoss(&mut self, ink: Rgb, quiet: Rgb, paper: Rgb) {
+    // why: one line and a high-contrast framed mark, bottom right, so the card stays about the product
+    pub fn agentoss(&mut self, _ink: Rgb, quiet: Rgb, _paper: Rgb) {
+        const BORDER: Rgb = [244, 246, 248];
+        const FILL: Rgb = [14, 18, 22];
+        const WIRE: Rgb = [176, 186, 196];
         const PIN: Rgb = [53, 199, 178];
-        let (x, y) = (69, 35);
-        self.block(x, y, 1, 1, ink);
-        self.block(x + 2, y, 3, 1, mix(paper, ink, 0.45));
-        self.block(x, y + 2, 3, 3, PIN);
-        self.block(x + 4, y + 2, 1, 3, ink);
-        self.right(67, 19, "Powered by AgentOSS", quiet);
+        let (x, y) = (66, 31);
+        self.block(x, y, 9, 9, BORDER);
+        self.block(x + 1, y + 1, 7, 7, FILL);
+        self.block(x + 2, y + 2, 1, 1, BORDER);
+        self.block(x + 4, y + 2, 3, 1, WIRE);
+        self.block(x + 2, y + 4, 3, 3, PIN);
+        self.block(x + 6, y + 4, 1, 3, BORDER);
+        self.right(65, 19, "Powered by AgentOSS", quiet);
     }
 
     fn ansi(&self, depth: Depth, before: Option<&Self>) -> String {
@@ -496,7 +501,7 @@ impl Kit {
                         let words = base64(scene.words().as_bytes());
                         out.write_all(format!("\x1b]52;c;{words}\x07").as_bytes())?;
                         has_copied = true;
-                        scene.note("Copied. The text also stays below this card.".into());
+                        scene.note("Copied. Text also stays below this card.".into());
                     }
                     _ => {
                         if let Next::Leave(code) = scene.press(key) {
