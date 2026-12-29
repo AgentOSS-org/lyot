@@ -507,7 +507,8 @@ Clients set LYOT_TEAM_TOKEN_FILE to an absolute, private token file.
     },
     /// See a sample build report before and after filtering. Nothing is saved.
     #[command(
-        after_help = "With --json, --stats or view options it filters a small sample inbox instead."
+        after_help = "With --stats or view options it filters a small sample inbox instead. With --json
+you get both: the build report under report, the inbox under output."
     )]
     Demo,
     /// See Lyot shrink a sample report, choose its fields and get a card to share.
@@ -544,9 +545,14 @@ A broad source with a saved rule requires an explicit --source before running.")
     #[command(
         after_help = "Put Lyot options before -- and the program and its arguments after it.
   lyot run --source ci.checks -- cat examples/checks.json
-The program runs once with your privileges. Check upstream state before retrying."
+The program runs once with your privileges. Check upstream state before retrying.
+If it fails, Lyot exits 1 and --json gives its own exit code as child_exit."
     )]
     Run {
+        /// Also print the last lines of the program's stderr, up to 20 lines or 2 KiB. They can
+        /// hold private data.
+        #[arg(long)]
+        show_stderr: bool,
         /// Stop the foreground command after 1 to 3600 seconds.
         #[arg(long, default_value_t = 60)]
         timeout: u64,
@@ -557,7 +563,12 @@ The program runs once with your privileges. Check upstream state before retrying
     #[command(
         after_help = "Use --source or --stateless only with stdin. A retained ID supplies its own source."
     )]
-    Benchmark { id: Option<String> },
+    Benchmark {
+        id: Option<String>,
+        /// Add every view in full to --json, which can cost more than the input itself.
+        #[arg(long)]
+        include_text: bool,
+    },
     /// List recent runs, newest first.
     History {
         #[arg(long, default_value_t = 50)]

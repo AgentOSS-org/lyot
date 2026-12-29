@@ -476,3 +476,154 @@ fn a_file_name_gets_a_command_to_run_in_either_order() {
             .contains('7')
     );
 }
+
+#[test]
+fn a_benchmark_is_a_few_numbers_until_you_ask_for_the_text() {
+    let lab = Lab::new();
+    let args = ["--json", "benchmark", "--rows", "/runs", "--keep", "id"];
+    let short = lab.ok(&args, RUNS);
+    assert!(short.len() < 1500 && !short.contains("canary"), "{short}");
+    let full = lab.ok(&[&args[..], &["--include-text"]].concat(), RUNS);
+    let (short, full) = (json(&short), json(&full));
+    let short = short.as_array().unwrap();
+    let full = full.as_array().unwrap();
+    assert_eq!(short.len(), full.len());
+    for (short, full) in short.iter().zip(full) {
+        for key in ["text", "fields", "omitted"] {
+            assert!(short.get(key).is_none(), "{key}: {short}");
+            assert!(full.get(key).is_some(), "{key}: {full}");
+        }
+        for key in ["format", "input_tokens", "output_tokens", "omitted_count"] {
+            assert_eq!(short[key], full[key]);
+            assert!(!short[key].is_null(), "{key}: {short}");
+        }
+        assert_eq!(
+            full["omitted_count"].as_u64().unwrap(),
+            full["omitted"].as_array().unwrap().len() as u64
+        );
+    }
+    let error = lab.refused(&["benchmark", "--include-text"], RUNS, 2);
+    assert!(error.contains("--json"), "{error}");
+}
+
+#[test]
+fn demo_shows_an_agent_the_same_report_as_a_person() {
+    let lab = Lab::new();
+    let shown = lab.ok(&["demo"], "");
+    let reply = json(&lab.ok(&["--json", "demo"], ""));
+    let report = &reply["report"];
+    assert_eq!(report["sample"], "build-report");
+    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+    let text = squeezed(report["text"].as_str().unwrap());
+    assert!(squeezed(&shown).contains(&text), "{shown}");
+    assert_eq!(
+        report["command"],
+        "lyot --rows /failures --keep job,error --format table"
+    );
+    assert_eq!(report["input_tokens"], 8826);
+    assert_eq!(report["output_tokens"], 30);
+    // What 0.1.5 printed is still there, and says which sample it is.
+    assert_eq!(reply["sample"], "inbox");
+    assert!(reply["output"]["text"].is_string() && reply["source"].is_string());
+}
+
+#[test]
+fn a_dry_run_never_says_that_it_installed_anything() {
+    let lab = Lab::new();
+    let act = |extra: &[&str]| {
+        let args = ["--json", "skill", "install", "--agent", "claude"];
+        let args = [&args[..], extra].concat();
+        let reply = json(&lab.ok(&args, ""));
+        reply["targets"][0]["action"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(act(&["--dry-run"]), "would_install");
+    assert_eq!(act(&[]), "installed");
+    assert_eq!(act(&["--dry-run"]), "would_keep");
+    assert_eq!(act(&[]), "unchanged");
+}
+
+#[test]
+fn a_quoted_command_line_is_told_to_pipe() {
+    let lab = Lab::new();
+    for (typed, code, said) in [
+        (
+            "cat canary | head",
+            2,
+            "lyot run takes one program, not a shell pipeline. For a pipe: your-command | lyot --keep a,b",
+        ),
+        (
+            "cat canary.json",
+            2,
+            "lyot run takes a program and its arguments, not one quoted line. Leave out the quotes: lyot run -- PROGRAM ARGS",
+        ),
+        (
+            "canary-missing",
+            1,
+            "Command could not start. Check PATH and executable permissions.",
+        ),
+    ] {
+        let error = lab.refused(&["run", "--", typed], "", code);
+        let first = error.lines().next().unwrap();
+        assert!(first.ends_with(said), "{error}");
+        let error = json(&lab.refused(&["--json", "run", "--", typed], "", code));
+        assert_eq!(error["error"]["child_exit"], Value::Null);
+        assert!(error["error"].get("child_exit").is_some());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_command_gives_its_exit_code_and_stderr_only_if_asked() {
+    let lab = Lab::new();
+    let script = "echo canary; printf 'one\\n\\033[2Jbroken pod\\n' >&2; exit 7";
+    let quiet = lab.refused(&["run", "--", "sh", "-c", script], "", 1);
+    assert!(quiet.contains("Discarded stdout and stderr."), "{quiet}");
+    assert!(quiet.contains("--show-stderr") && !quiet.contains("broken pod"));
+    let error = lab.refused(&["--json", "run", "--", "sh", "-c", script], "", 1);
+    let error = json(&error);
+    assert_eq!(error["error"]["child_exit"], 7);
+    assert!(error["error"].get("child_stderr").is_none());
+
+    let asked = ["run", "--show-stderr", "--", "sh", "-c", script];
+    let error = lab.refused(&asked, "", 1);
+    let said = "The program's own stderr, last lines:\n  | one\n  | \\u{1b}[2Jbroken pod\n";
+    assert!(error.contains(said), "{error}");
+    let error = json(&lab.refused(&[&["--json"], &asked[..]].concat(), "", 1));
+    assert_eq!(error["error"]["child_exit"], 7);
+    assert_eq!(error["error"]["child_stderr"], "one\n\\u{1b}[2Jbroken pod");
+
+    // Killed, too slow, and fine but not JSON.
+    for (script, code, exit) in [
+        ("kill -9 $$", 1, Value::Null),
+        ("echo slow >&2; sleep 30", 1, Value::Null),
+        ("echo canary text", 2, 0.into()),
+    ] {
+        let args = ["--json", "run", "--show-stderr", "--timeout", "1", "--"];
+        let args = [&args[..], &["sh", "-c", script]].concat();
+        let error = json(&lab.refused(&args, "", code));
+        assert_eq!(error["error"]["child_exit"], exit, "{script}: {error}");
+        if script.contains("slow") {
+            assert_eq!(error["error"]["child_stderr"], "slow");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_warning_from_a_command_that_works_stays_off_stdout() {
+    let lab = Lab::new();
+    let script = "echo careful >&2; echo '[{\"id\":1,\"b\":2}]'";
+    let view = ["--stateless", "--keep", "id", "--show-stderr"];
+    let args = [&["run"], &view[..], &["--", "sh", "-c", script]].concat();
+    let (code, out, err) = lab.run(&args, "");
+    assert_eq!((code, out.contains("careful")), (0, false), "{err}");
+    assert!(err.contains("  | careful\n"), "{err}");
+    let reply = json(&lab.ok(&[&["--json"], &args[..]].concat(), ""));
+    assert_eq!(reply["child_stderr"], "careful");
+    // More than a pipe holds must not block the program.
+    let script = "yes noise | head -c 300000 >&2; echo '[{\"id\":1}]'";
+    let args = [&["run"], &view[..], &["--", "sh", "-c", script]].concat();
+    let (code, _, err) = lab.run(&args, "");
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(err.matches("noise").count(), 20);
+}

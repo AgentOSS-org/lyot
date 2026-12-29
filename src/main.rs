@@ -29,6 +29,7 @@ use std::{
 };
 use store::{Entry, Store};
 
+const BLOCKED: &str = "Ambiguous saved rule. Choose an explicit --source for this JSON shape or use --stateless. No command ran.";
 const BAD_NAME: &str =
     "Choose a short source name using letters, digits, dots, underscores and hyphens.";
 const NO_INPUT: &str = "No JSON on stdin.";
@@ -484,29 +485,24 @@ fn filter(
     db: Option<&Store>,
     resolution: &Resolution,
     read: Option<String>,
-    run: Option<(&[std::ffi::OsString], u64)>,
+    ran: bool,
 ) -> Result<String, String> {
     let source = &resolution.matched.key;
     if resolution.blocked() {
-        return Err("Ambiguous saved rule. Choose an explicit --source for this JSON shape or use --stateless. No command ran.".into());
+        return Err(BLOCKED.into());
     }
     let profile = &resolution.profile;
     let saving = match (db, opts.save.as_deref()) {
         (Some(db), Some(name)) => Some((db, name, check_save(db, name, profile)?)),
         _ => None,
     };
-    let ran = run.is_some();
-    let input = if let Some((args, seconds)) = run {
-        runner::capture(args, seconds)?
-    } else {
-        match read {
-            Some(input) => input,
-            None => read_input().map_err(|e| {
-                let unsaved = resolution.version.is_none() && e.starts_with(NO_INPUT);
-                let name = opts.name.as_deref().filter(|_| unsaved);
-                name.and_then(|n| is_file(opts, n)).unwrap_or(e)
-            })?,
-        }
+    let input = match read {
+        Some(input) => input,
+        None => read_input().map_err(|e| {
+            let unsaved = resolution.version.is_none() && e.starts_with(NO_INPUT);
+            let name = opts.name.as_deref().filter(|_| unsaved);
+            name.and_then(|n| is_file(opts, n)).unwrap_or(e)
+        })?,
     };
     // Only history, --stats and --json show how large the input was.
     let render = if db.is_some() || opts.stats || opts.json {
@@ -578,10 +574,26 @@ fn history(opts: &Cli, entries: &[Entry]) -> Result<String, String> {
     }
     Ok(lines.join("\n"))
 }
-fn alternatives(opts: &Cli, input: &str, p: &Profile) -> Result<String, String> {
+/// The costs of each view. The views themselves would cost a reader more than
+/// the input they are meant to replace, so they have to be asked for.
+fn alternatives(opts: &Cli, input: &str, p: &Profile, full: bool) -> Result<String, String> {
+    if full && !opts.json {
+        return Err("Use --include-text together with --json.".into());
+    }
     let alternatives = engine::benchmark(input, p).map_err(|e| explain(input, p, e))?;
     if opts.json {
-        return encoded(&alternatives, true);
+        let mut views = Vec::with_capacity(alternatives.len());
+        for o in &alternatives {
+            let mut view = if full {
+                json!(o)
+            } else {
+                json!({"format":o.format,"input_tokens":o.input_tokens,
+                    "output_tokens":o.output_tokens,"notes":o.notes})
+            };
+            view["omitted_count"] = json!(o.omitted.len());
+            views.push(view);
+        }
+        return encoded(&views, true);
     }
     let mut lines = vec![format!(
         "VIEW      INPUT    OUTPUT    TOKENIZER ({})",
@@ -626,7 +638,43 @@ fn recent(
     }
     history(opts, &entries)
 }
-fn execute(opts: &Cli) -> Result<String, String> {
+/// Run a program and filter what it prints. `ended` learns how it ended.
+fn wrap(
+    opts: &Cli,
+    db: Option<&Store>,
+    resolution: &Resolution,
+    argv: &[std::ffi::OsString],
+    (seconds, show_stderr): (u64, bool),
+    ended: &mut Option<runner::Child>,
+) -> Result<String, String> {
+    let child = ended.insert(runner::Child::default());
+    if resolution.blocked() {
+        return Err(BLOCKED.into());
+    }
+    let input = runner::capture(argv, seconds, show_stderr, child)?;
+    let mut text = filter(opts, db, resolution, Some(input), true)?;
+    // Some programs warn there and still succeed.
+    if let Some(said) = child.stderr.as_deref() {
+        if opts.json {
+            let mut reply: serde_json::Value =
+                serde_json::from_str(&text).map_err(|_| "Unable to serialize the result.")?;
+            reply["child_stderr"] = json!(said);
+            text = encoded(&reply, true)?;
+        } else {
+            let _ = writeln!(io::stderr().lock(), "{}", quoted(said));
+        }
+    }
+    Ok(text)
+}
+/// Text of another program, marked so that nobody takes it for Lyot's.
+fn quoted(said: &str) -> String {
+    let lines: Vec<_> = said.lines().map(|line| format!("  | {line}")).collect();
+    format!(
+        "The program's own stderr, last lines:\n{}",
+        lines.join("\n")
+    )
+}
+fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, String> {
     let machine = opts.json;
     if opts.command.is_none()
         && let Some(name @ ("ui" | "site")) = opts.name.as_deref()
@@ -641,7 +689,7 @@ fn execute(opts: &Cli) -> Result<String, String> {
             None | Some(
                 Action::Run { .. }
                     | Action::Resolve { .. }
-                    | Action::Benchmark { id: None }
+                    | Action::Benchmark { id: None, .. }
                     | Action::Search { .. }
                     | Action::History { .. }
                     | Action::Suggest
@@ -720,7 +768,7 @@ fn execute(opts: &Cli) -> Result<String, String> {
             None | Some(
                 Action::Run { .. }
                     | Action::Resolve { .. }
-                    | Action::Benchmark { id: None }
+                    | Action::Benchmark { id: None, .. }
                     | Action::Demo
                     | Action::Hello { .. }
                     | Action::Try { .. }
@@ -761,13 +809,18 @@ fn execute(opts: &Cli) -> Result<String, String> {
             return terminal::demo(terminal::attached() && terminal::styled());
         }
         Some(Action::Demo) => {
-            return view(
-                opts,
-                "demo",
-                engine::render(INBOX, &profiles::apply(opts, Profile::default())?)?,
-                None,
-                None,
-            );
+            let inbox = engine::render(INBOX, &profiles::apply(opts, Profile::default())?)?;
+            if machine && !opts.stats && !overriding {
+                // The same report as without --json. Scripts read the inbox from output.
+                let (command, report) = terminal::report()?;
+                return encoded(
+                    &json!({"source":"demo","entry":null,"sample":"inbox","output":inbox,"report":{
+                        "sample":"build-report","command":command,"format":report.format,
+                        "input_tokens":report.input_tokens,"output_tokens":report.output_tokens,"text":report.text}}),
+                    true,
+                );
+            }
+            return view(opts, "demo", inbox, None, None);
         }
         Some(Action::Hello { installed_at, save }) => {
             // Empty when a person gets the card itself, which main then plays.
@@ -835,7 +888,7 @@ fn execute(opts: &Cli) -> Result<String, String> {
             let read = check_positional(opts, db.as_ref())?;
             let resolution = Resolution::new(opts, db.as_ref(), &[])?;
             check_name(opts, db.as_ref(), &resolution)?;
-            return filter(opts, db.as_ref(), &resolution, read, None);
+            return filter(opts, db.as_ref(), &resolution, read, false);
         }
         Some(Action::Resolve { argv }) => {
             return Resolution::new(opts, db.as_ref(), argv)?.explain(
@@ -844,17 +897,25 @@ fn execute(opts: &Cli) -> Result<String, String> {
                 &workspace,
             );
         }
-        Some(Action::Run { timeout, argv }) => {
+        Some(Action::Run {
+            show_stderr,
+            timeout,
+            argv,
+        }) => {
             let resolution = Resolution::new(opts, db.as_ref(), argv)?;
             check_name(opts, db.as_ref(), &resolution)?;
-            return filter(opts, db.as_ref(), &resolution, None, Some((argv, *timeout)));
+            let how = (*timeout, *show_stderr);
+            return wrap(opts, db.as_ref(), &resolution, argv, how, ended);
         }
-        Some(Action::Benchmark { id: None }) => {
+        Some(Action::Benchmark {
+            id: None,
+            include_text,
+        }) => {
             let resolution = Resolution::new(opts, db.as_ref(), &[])?;
             if resolution.blocked() {
                 return Err("Name the saved view with --source before benchmarking.".into());
             }
-            return alternatives(opts, &read_input()?, &resolution.profile);
+            return alternatives(opts, &read_input()?, &resolution.profile, *include_text);
         }
         Some(cmd) => cmd,
     };
@@ -1004,10 +1065,10 @@ fn execute(opts: &Cli) -> Result<String, String> {
                 ))
             }
         }
-        Action::Benchmark { id: Some(id) } => {
+        Action::Benchmark { id: Some(id), include_text } => {
             let s = db.get(id, false)?;
             let p = profiles::apply(opts, profiles::current(Some(db), &s.entry.source)?)?;
-            alternatives(opts, &s.input, &p)
+            alternatives(opts, &s.input, &p, *include_text)
         }
         Action::Profile {action:Edit::Changes{source}}=>encoded(&db.latest_changes(source)?,machine),
         Action::Profile { action: Edit::List { query, offset, limit } } => encoded(&db.profile_page(query, *offset, *limit)?, machine),
@@ -1061,6 +1122,14 @@ fn execute(opts: &Cli) -> Result<String, String> {
     }
 }
 fn report(message: &str, machine: bool, hint: Option<&str>) -> ExitCode {
+    fail(message, machine, hint, None)
+}
+fn fail(
+    message: &str,
+    machine: bool,
+    hint: Option<&str>,
+    child: Option<&runner::Child>,
+) -> ExitCode {
     let lower = message.to_ascii_lowercase();
     // These repeat a name that was typed, which must not decide the code.
     let quoting = message.starts_with('"') || message.starts_with("Unknown option");
@@ -1091,13 +1160,19 @@ fn report(message: &str, machine: bool, hint: Option<&str>) -> ExitCode {
         let hint = hint.unwrap_or(
             "Check lyot --help. If a command already ran, verify its state before retrying.",
         );
-        let _ = writeln!(
-            err,
-            "{}",
-            json!({"error":{"code":code,"message":message,"hint":hint}})
-        );
+        let mut error = json!({"code":code,"message":message,"hint":hint});
+        if let Some(child) = child {
+            error["child_exit"] = json!(child.exit);
+            if let Some(said) = &child.stderr {
+                error["child_stderr"] = json!(said);
+            }
+        }
+        let _ = writeln!(err, "{}", json!({"error":error}));
     } else {
         let _ = writeln!(err, "{code}  {message}");
+        if let Some(said) = child.and_then(|c| c.stderr.as_ref()) {
+            let _ = writeln!(err, "{}", quoted(said));
+        }
         if let Some(hint) = hint {
             let _ = writeln!(err, "{hint}");
         }
@@ -1141,9 +1216,11 @@ fn main() -> ExitCode {
             return report(&message, machine, hint.as_deref());
         }
     };
-    let mut text = match execute(&opts) {
+    let mut child = None;
+    let mut text = match execute(&opts, &mut child) {
         Ok(s) => s,
         Err(e) => {
+            let child = child.as_ref();
             let hint = match &opts.command {
                 _ if e.starts_with("Schema drift detected") => Some(
                     "Do not rerun a consuming command. Inspect a saved response. Verify field meaning before repair.",
@@ -1158,6 +1235,7 @@ fn main() -> ExitCode {
                 Some(Action::Run { .. }) if e.starts_with("Ambiguous saved rule") => Some(
                     "Check lyot resolve -- PROGRAM ARGS. Use lyot run --source NAME -- PROGRAM ARGS.",
                 ),
+                Some(Action::Run { .. }) if e.starts_with("lyot run takes") => None,
                 Some(Action::Run { .. }) => Some(
                     "Check upstream state before repeating a command. Use a saved input for recovery.",
                 ),
@@ -1171,8 +1249,8 @@ fn main() -> ExitCode {
             };
             // Guidance quotes the input, so never classify the failure by it.
             return match e.split_once('\n') {
-                Some((message, guide)) => report(message, opts.json, Some(guide)),
-                None => report(&e, opts.json, hint),
+                Some((message, guide)) => fail(message, opts.json, Some(guide), child),
+                None => fail(&e, opts.json, hint, child),
             };
         }
     };

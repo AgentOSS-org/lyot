@@ -103,14 +103,20 @@ pub fn headline(t: Tally, style: bool) -> String {
     }
 }
 
-pub fn demo(style: bool) -> Result<String, String> {
+/// The view that the demo shows, and the options that make it.
+pub fn report() -> Result<(&'static str, engine::Output), String> {
     let profile = Profile {
         format: "table".into(),
         rows: "/failures".into(),
         keep: vec!["job".into(), "error".into()],
         ..Profile::default()
     };
-    let view = engine::render(REPORT, &profile)?;
+    let command = "lyot --rows /failures --keep job,error --format table";
+    Ok((command, engine::render(REPORT, &profile)?))
+}
+
+pub fn demo(style: bool) -> Result<String, String> {
+    let (_, view) = report()?;
     let count = |n: usize| i64::try_from(n).map_err(|_| "Invalid token count.".to_owned());
     let (input, output) = (count(view.input_tokens)?, count(view.output_tokens)?);
     let shown = 4;
@@ -143,7 +149,7 @@ See what your own JSON costs:
             &format!("{}x less to read.", commas(input / output.max(1))),
             style
         ),
-        profile.tokenizer,
+        Profile::default().tokenizer,
     );
     Ok(text)
 }

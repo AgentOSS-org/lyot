@@ -349,7 +349,16 @@ fn apply(target: &mut Target, install: bool, guide: &str, dry: bool) -> Result<(
         (false, State::Absent) => "absent",
         (false, _) => "removed",
     };
-    target.action = Some(action);
+    // Nothing happens in a dry run, so never say that it did.
+    target.action = Some(match action {
+        _ if !dry => action,
+        "installed" => "would_install",
+        "updated" => "would_update",
+        "replaced" => "would_replace",
+        "unchanged" => "would_keep",
+        "removed" => "would_remove",
+        _ => action,
+    });
     if dry || matches!(action, "unchanged" | "absent") {
         return Ok(());
     }
@@ -386,16 +395,8 @@ fn describe(targets: &[Target], name: &str, dry: bool) -> String {
             State::Absent => "absent",
             State::Blocked => "blocked",
         });
-        // Nothing happened yet, so never say that it did.
-        let (word, width) = match word {
-            _ if !dry => (word, 10),
-            "installed" => ("would install", 13),
-            "updated" => ("would update", 13),
-            "replaced" => ("would replace", 13),
-            "unchanged" => ("would keep", 13),
-            "removed" => ("would remove", 13),
-            _ => (word, 13),
-        };
+        let word = word.replace('_', " ");
+        let width = if dry { 13 } else { 10 };
         lines.push(format!(
             "{word:<width$}  {}  ({})",
             shown(&t.path),

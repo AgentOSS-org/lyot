@@ -177,7 +177,7 @@ fn agents_choose_the_folders() {
 fn a_dry_run_changes_nothing() {
     let lab = Lab::new();
     let plan = lab.json(&["install", "--dry-run"]);
-    assert_eq!(plan[0], ("absent".into(), "installed".into()));
+    assert_eq!(plan[0], ("absent".into(), "would_install".into()));
     let told = |args: &[&str], word: &str| {
         let text = lab.ok(args);
         let lines: Vec<_> = text.lines().collect();
@@ -189,7 +189,7 @@ fn a_dry_run_changes_nothing() {
     assert!(files(&lab.home).is_empty());
     lab.ok(&["skill", "install"]);
     let plan = lab.json(&["uninstall", "--dry-run"]);
-    assert_eq!(plan[0], ("installed".into(), "removed".into()));
+    assert_eq!(plan[0], ("installed".into(), "would_remove".into()));
     told(&["skill", "uninstall", "--dry-run"], "would remove  ");
     told(&["skill", "install", "--dry-run"], "would keep  ");
     for file in [AGENTS, CLAUDE] {
