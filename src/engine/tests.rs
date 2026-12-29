@@ -1109,3 +1109,85 @@ fn empty_values_are_listed_and_the_document_itself_is_not() {
         assert!(fields(whole).is_empty(), "{whole}");
     }
 }
+
+/// What a guarded filter says when this sample replaces the learned one.
+fn drift(before: &Value, after: &Value) -> String {
+    let known = super::contract::Shape::inspect(&before.to_string()).expect("shape");
+    let error = super::guarded(&after.to_string(), &Profile::default(), Some(&known)).unwrap_err();
+    let hidden = super::present(&after.to_string(), &Profile::default(), Some(&known), false);
+    let hidden = hidden.unwrap_err();
+    assert!(hidden.ends_with("). Output withheld."), "{hidden}");
+    assert!(!error.contains("secret-value"), "{error}");
+    error
+}
+
+#[test]
+fn drift_names_new_fields_and_likely_renames() {
+    let old = json!({"checks":[{"name":"secret-value","result":"x"}]});
+    for (row, said) in [
+        (
+            json!({"name":"a","results":"x"}),
+            r#"(2 changes): missing "checks.result"; new "checks.results". Did you mean "checks.results"? Output"#,
+        ),
+        (
+            json!({"name":"a","outcome":"secret-value"}),
+            r#"missing "checks.result"; new "checks.outcome". Output"#,
+        ),
+        (
+            json!({"nmae":"a","results":"x"}),
+            r#"Did you mean "checks.nmae" for "checks.name", "checks.results" for "checks.result"? Output"#,
+        ),
+        // It moved. Whatever is inside a new field is not counted again.
+        (
+            json!({"name":"a","meta":{"result":"x","by":["y"]}}),
+            r#"new "checks.meta". Did you mean "checks.meta.result"? Output"#,
+        ),
+        (
+            json!({"name":"a","result":"x","extra":1}),
+            r#"(1 change): new "checks.extra". Output"#,
+        ),
+        // Long and secret names are only counted.
+        (
+            json!({"name":"a","result":"x",("a_very_long_name_".repeat(5)):1,"api_token":1}),
+            "(2 changes): 2 new. Output",
+        ),
+        (
+            json!({"name":"a","result":"x","api_token":1,"b":1}),
+            r#"new "checks.b" and 1 more. Output"#,
+        ),
+    ] {
+        let text = drift(&old, &json!({"checks":[row]}));
+        assert!(text.contains(said), "{text}");
+    }
+}
+
+#[test]
+fn drift_never_lists_entries_keyed_by_data() {
+    let user = |name: &str| (name.to_owned(), json!({"plan":1,"seats":2}));
+    let users = |names: &[&str]| {
+        let entries: serde_json::Map<_, _> = names.iter().map(|n| user(n)).collect();
+        json!({"users": entries, "total": 1})
+    };
+    let text = drift(
+        &users(&["ann", "bob"]),
+        &users(&["ann", "bob", "secret-value"]),
+    );
+    assert!(text.contains("(3 changes): 3 new."), "{text}");
+    let text = drift(&json!({"total":1}), &users(&["ann", "bob"]));
+    assert!(
+        text.contains(r#"new "users"."#) && !text.contains("ann"),
+        "{text}"
+    );
+}
+
+#[test]
+fn drift_stays_short_whatever_changed() {
+    let wide = |prefix: &str| {
+        let fields = (0..900).map(|i| (format!("{prefix}{i:03}"), json!({"x": 1})));
+        Value::Object(fields.collect())
+    };
+    let text = drift(&json!([{"a": wide("old")}]), &json!([{"a": 1, "b": 2}]));
+    assert!(text.len() < 300, "{text}");
+    let text = drift(&json!([{"id": 1}]), &json!([wide("new_field_")]));
+    assert!(text.len() < 300, "{text}");
+}

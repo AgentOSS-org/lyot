@@ -1,9 +1,11 @@
 //! A closed, local, observed input shape. Array entries share an item path.
 //! Requiredness is relative to the parent object, never to the entire document.
 use super::{
-    Profile, check_size,
-    document::Node,
-    guide::{printable, quote},
+    Profile, bare, check_size,
+    costs::by_name,
+    document::{Fields, Node},
+    guide::{nearest, printable, quote},
+    private::looks_secret,
     unsafe_char,
 };
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const LIMIT: &str = "Schema exceeds inspection limits. Use a smaller, representative input. No partial schema was accepted.";
 const MAX_BYTES: usize = 128 * 1024;
+/// Why a repair of a nested field stops. The caller adds what to do instead.
+pub const NESTED: &str =
+    "Repair cannot rename a nested field yet, only one directly in each record. Nothing changed.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -130,11 +135,135 @@ pub struct Drift<'a> {
     pub truncated: bool,
 }
 
+/// The most names of one kind in an error.
+const SHOWN: usize = 5;
+
+/// Fields that the accepted schema does not have. Nobody has reviewed their
+/// names, so only a short, printable one that is neither like a secret nor an
+/// entry keyed by data, such as a user, is ever shown.
+struct Added<'a> {
+    known: &'a Shape,
+    doc: &'a Node<'a>,
+    paths: Vec<&'a str>,
+    /// Whether names in the object at this path are field names.
+    open: BTreeMap<&'a str, bool>,
+}
+
+impl<'a> Added<'a> {
+    fn new(known: &'a Shape, actual: &'a Shape, doc: &'a Node<'a>) -> Self {
+        let paths = actual.0.keys().filter(|p| !known.0.contains_key(*p));
+        Self {
+            known,
+            doc,
+            paths: paths.map(String::as_str).collect(),
+            open: BTreeMap::new(),
+        }
+    }
+
+    /// Each look walks the records again, so there are only a few.
+    fn open(&mut self, path: &'a str) -> bool {
+        const LOOKS: usize = 16;
+        if let Some(open) = self.open.get(path) {
+            return *open;
+        }
+        if self.open.len() >= LOOKS {
+            return false;
+        }
+        let mut found = Vec::new();
+        objects_at(self.doc, path, &mut found);
+        let open = !found.into_iter().any(by_name);
+        self.open.insert(path, open);
+        open
+    }
+
+    /// The name of this new field, unless a new part of it must not be shown.
+    fn name(&mut self, path: &'a str) -> Option<String> {
+        let mut rest = path;
+        while !self.known.0.contains_key(rest) {
+            let (parent, step) = rest.rsplit_once('/')?;
+            if step != "*" && (looks_secret(&plain(step)) || !self.open(parent)) {
+                return None;
+            }
+            rest = parent;
+        }
+        dotted(path)
+    }
+
+    /// The first few that sit directly in an accepted object, and how many
+    /// fields that leaves out. Whatever is inside a named one goes with it.
+    fn names(&mut self) -> (Vec<String>, usize) {
+        let mut names = Vec::new();
+        let mut rest = self.paths.len();
+        for path in self.paths.clone() {
+            let top = path
+                .rsplit_once('/')
+                .is_some_and(|(parent, step)| step != "*" && self.known.0.contains_key(parent));
+            if names.len() == SHOWN {
+                break;
+            }
+            if let Some(name) = top.then(|| self.name(path)).flatten() {
+                names.push(name);
+                let inside = |p: &&&str| p.strip_prefix(path).is_some_and(|p| p.starts_with('/'));
+                rest -= 1 + self.paths.iter().filter(inside).count();
+            }
+        }
+        (names, rest)
+    }
+
+    /// What a missing field may be called now: a close name beside it, or the
+    /// same name further inside.
+    fn instead_of(&mut self, missing: &str) -> Option<String> {
+        let (parent, step) = missing.rsplit_once('/')?;
+        let near = |path: &&&str| {
+            path.strip_prefix(parent)
+                .is_some_and(|p| p.starts_with('/'))
+        };
+        let near: Vec<_> = self.paths.iter().filter(near).copied().collect();
+        let beside: BTreeMap<String, &str> = near
+            .iter()
+            .filter(|path| !path[parent.len() + 1..].contains('/'))
+            .map(|path| (plain(&path[parent.len() + 1..]), *path))
+            .collect();
+        if let Some(path) = nearest(&plain(step), beside.keys()).and_then(|name| beside.get(name)) {
+            return self.name(path);
+        }
+        let same = near
+            .into_iter()
+            .filter(|p| p.ends_with(&missing[parent.len()..]));
+        let path = same.min_by_key(|path| path.split('/').count())?;
+        self.name(path)
+    }
+}
+
+/// The objects at a schema path, where * stands for every item of a list.
+fn objects_at<'n>(node: &'n Node<'n>, path: &str, out: &mut Vec<&'n Fields<'n>>) {
+    let Some(path) = path.strip_prefix('/') else {
+        if let Node::Object(fields) = node {
+            out.push(fields);
+        }
+        return;
+    };
+    let (step, _) = path.split_once('/').unwrap_or((path, ""));
+    let rest = &path[step.len()..];
+    match node {
+        Node::Array(items) if step == "*" => {
+            items.iter().for_each(|item| objects_at(item, rest, out));
+        }
+        Node::Object(fields) => {
+            if let Some(inner) = fields.get(&plain(step)) {
+                objects_at(inner, rest, out);
+            }
+        }
+        _ => (),
+    }
+}
+
 impl Drift<'_> {
-    /// A few names from the accepted schema that no longer fit. New fields are
-    /// only counted, because nobody has reviewed those names yet.
-    pub(super) fn names(&self) -> String {
-        const SHOWN: usize = 5;
+    /// A few names that no longer fit, the new ones, and which of those may
+    /// be a rename. Never a value.
+    pub(super) fn names(&self, known: &Shape, actual: &Shape, doc: &Node<'_>) -> String {
+        let mut new = Added::new(known, actual, doc);
+        let mut lost = Vec::new();
         let mut parts = Vec::new();
         let mut shown = 0;
         for (kind, text) in [
@@ -144,24 +273,45 @@ impl Drift<'_> {
         ] {
             let found = self.changes.iter().filter(|c| c.kind == kind);
             let names: Vec<_> = found
-                .filter_map(|c| dotted(c.path))
+                .filter_map(|c| Some((c.path, dotted(c.path)?)))
                 .take(SHOWN - shown)
                 .collect();
             shown += names.len();
+            if kind != "type" {
+                lost.extend_from_slice(&names);
+            }
+            let names: Vec<_> = names.into_iter().map(|(_, name)| name).collect();
             if !names.is_empty() {
                 parts.push(format!("{text} {}", names.join(", ")));
             }
         }
-        let added = self.changes.iter().filter(|c| c.kind == "added").count();
-        let added = if self.truncated { 0 } else { added };
-        if added > 0 {
-            parts.push(format!("{added} new"));
-        }
-        match self.count - shown - added {
+        match self.count - shown - new.paths.len() {
             0 => (),
             rest => parts.push(format!("{rest} more")),
         }
-        format!(": {}", parts.join("; "))
+        match new.names() {
+            (names, 0) if names.is_empty() => (),
+            (names, rest) if names.is_empty() => parts.push(format!("{rest} new")),
+            (names, 0) => parts.push(format!("new {}", names.join(", "))),
+            (names, rest) => parts.push(format!("new {} and {rest} more", names.join(", "))),
+        }
+        let alone = lost.len() == 1;
+        let renamed: Vec<_> = lost
+            .into_iter()
+            .filter_map(|(path, old)| {
+                let name = new.instead_of(path)?;
+                Some(if alone {
+                    name
+                } else {
+                    format!("{name} for {old}")
+                })
+            })
+            .collect();
+        let mut text = format!(": {}.", parts.join("; "));
+        if !renamed.is_empty() {
+            text.push_str(&format!(" Did you mean {}?", renamed.join(", ")));
+        }
+        text
     }
 }
 
@@ -173,16 +323,17 @@ fn tested<'a>(condition: &'a str, field: &str) -> Option<&'a str> {
     sign.starts_with('=').then_some(rest)
 }
 
+/// One step of a schema path as the key it stands for.
+fn plain(step: &str) -> String {
+    step.replace("~2", "*")
+        .replace("~1", "/")
+        .replace("~0", "~")
+}
+
 /// A schema path the way --keep writes it, if it is short and printable.
 fn dotted(path: &str) -> Option<String> {
     let steps = path.split('/').skip(1).filter(|step| *step != "*");
-    let steps: Vec<_> = steps
-        .map(|step| {
-            step.replace("~2", "*")
-                .replace("~1", "/")
-                .replace("~0", "~")
-        })
-        .collect();
+    let steps: Vec<_> = steps.map(plain).collect();
     if steps.is_empty() {
         return Some("the whole input".into());
     }
@@ -308,19 +459,6 @@ impl Shape {
                     .into(),
             );
         }
-        if p.keep.is_empty()
-            || !p.keep.iter().any(|f| f == from)
-            || p.keep.iter().any(|f| f == to)
-            || p.remove.iter().any(|f| f == to)
-            || p.rename.contains_key(to)
-            || p.transform.contains_key(to)
-            || to.is_empty()
-            || to.len() > 256
-            || from.len() > 256
-            || to.chars().any(unsafe_char)
-        {
-            return Err(reject.into());
-        }
         let mut parent = String::new();
         // An array index would conflate a single row's subtree with every
         // sibling at its wildcard path, so only descend through objects.
@@ -335,6 +473,32 @@ impl Shape {
             parent.push_str("/*");
         }
         if !self.only(&parent, Kind::Object) {
+            return Err(reject.into());
+        }
+        // A dot can also be part of a field's own name.
+        let nested = |shape: &Self, key: &str| {
+            let has = |key: &str| shape.0.contains_key(&format!("{parent}/{}", escape(key)));
+            !has(key) && key.match_indices('.').any(|(at, _)| has(&key[..at]))
+        };
+        let inner = |key: &String| {
+            let above = bare(key).strip_suffix(from);
+            above.is_some_and(|above| above.ends_with('.')) && !p.keep.iter().any(|k| k == from)
+        };
+        if !from.is_empty() && p.keep.iter().any(inner) || nested(self, from) || nested(actual, to)
+        {
+            return Err(NESTED.into());
+        }
+        if p.keep.is_empty()
+            || !p.keep.iter().any(|f| f == from)
+            || p.keep.iter().any(|f| f == to)
+            || p.remove.iter().any(|f| f == to)
+            || p.rename.contains_key(to)
+            || p.transform.contains_key(to)
+            || to.is_empty()
+            || to.len() > 256
+            || from.len() > 256
+            || to.chars().any(unsafe_char)
+        {
             return Err(reject.into());
         }
         let old = format!("{parent}/{}", escape(from));

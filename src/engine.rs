@@ -143,14 +143,18 @@ fn verify_shape(
         let shape = contract::Shape::of(&request.doc)?;
         let drift = known.diff(&shape);
         if drift.count != 0 {
-            let names = if named { drift.names() } else { String::new() };
+            let names = if named {
+                drift.names(known, &shape, &request.doc)
+            } else {
+                ".".into()
+            };
             let changes = if drift.count == 1 {
                 "change"
             } else {
                 "changes"
             };
             return Err(format!(
-                "{DRIFT} ({} {changes}){names}. Output withheld.",
+                "{DRIFT} ({} {changes}){names} Output withheld.",
                 drift.count
             ));
         }

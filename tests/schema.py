@@ -106,7 +106,9 @@ class Guarded(unittest.TestCase):
         self.cli("profile","update",SOURCE,"--keep","id,status")
         self.cli("schema","learn",SOURCE,data=data)
         for sample,said in (
-            ({"orders":[{"id":1,"city":"private-value","state":"paid"}]},'(2 changes): missing "orders.status"; 1 new.'),
+            ({"orders":[{"id":1,"city":"private-value","state":"paid"}]},'(2 changes): missing "orders.status"; new "orders.state". Did you mean "orders.state"? Output withheld.'),
+            ({"orders":[{"id":1,"city":"private-value","statuss":"paid"}]},'new "orders.statuss". Did you mean "orders.statuss"? Output'),
+            ({"orders":[dict(data["orders"][0],extra={"note":"private-value"})]},'(2 changes): new "orders.extra". Output'),
             ({"orders":[{"id":"private-value","city":"x","status":"x"}]},'(1 change): different type "orders.id".'),
             ({"orders":[data["orders"][0],{"id":1,"city":"x"}]},'missing in some records "orders.status".'),
             (["private-value"],'different type the whole input'),
@@ -127,6 +129,25 @@ class Guarded(unittest.TestCase):
         error=self.cli(SOURCE,data=data,exit=2)["message"]
         self.assertIn('"orders.field_04"; 35 more.',error)
         self.assertNotIn("field_05",error)
+
+    def test_repair_says_what_to_do_about_a_nested_field(self):
+        def rows(key):
+            return {"items":[{"id":1,"user":{key:"private-value"}},{"id":2,"user":{key:"x"}}]}
+        self.cli("profile","update",SOURCE,"--rows","/items","--keep","id,user.login","--format","table")
+        self.cli("schema","learn",SOURCE,data=rows("login"))
+        drift=self.cli(SOURCE,data=rows("handle"),exit=2)["message"]
+        self.assertIn('missing "items.user.login"; new "items.user.handle".',drift)
+        for old,new in (("user.login","user.handle"),("login","handle")):
+            error=self.cli("schema","repair",SOURCE,"--from",old,"--to",new,data=rows("handle"),exit=2)
+            self.assertIn("cannot rename a nested field yet",error["message"])
+            self.assertNotIn("private-value",str(error))
+        # The two commands it prints work as they are.
+        steps=[line.split() for line in error["hint"].splitlines() if line.startswith("  lyot ")]
+        self.assertEqual([step[1:3] for step in steps],[["profile","update"],["schema","learn"]])
+        self.cli(*steps[0][1:])
+        self.cli(*steps[1][1:steps[1].index("<")],data=rows("handle"))
+        view=json.loads(self.cli(SOURCE,data=rows("handle"))["output"]["text"])
+        self.assertEqual(view["rows"],[[1,"private-value"],[2,"x"]])
 
     def test_no_learning_from_failure_or_raw_values(self):
         first={"failures":[dict(ROW,error="private-value-001")]}
