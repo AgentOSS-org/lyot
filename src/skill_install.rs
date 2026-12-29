@@ -298,7 +298,11 @@ pub fn execute(command: &Command, guide: &str, machine: bool) -> Result<String, 
                 "This skill was edited or comes from another version. Nothing changed.",
                 &targets,
                 State::Customized,
-                "Add --force to lose those edits.",
+                if name == "install" {
+                    "Add --force to replace it with the built-in skill. The edits are lost."
+                } else {
+                    "Add --force to remove it anyway. The edits are lost."
+                },
             )?;
         }
         for target in &mut targets {
@@ -361,7 +365,21 @@ fn describe(targets: &[Target], name: &str, dry: bool) -> String {
             State::Absent => "absent",
             State::Blocked => "blocked",
         });
-        lines.push(format!("{word:<10}  {}  ({})", t.path.display(), t.agents));
+        // Nothing happened yet, so never say that it did.
+        let (word, width) = match word {
+            _ if !dry => (word, 10),
+            "installed" => ("would install", 13),
+            "updated" => ("would update", 13),
+            "replaced" => ("would replace", 13),
+            "unchanged" => ("would keep", 13),
+            "removed" => ("would remove", 13),
+            _ => (word, 13),
+        };
+        lines.push(format!(
+            "{word:<width$}  {}  ({})",
+            t.path.display(),
+            t.agents
+        ));
     }
     if dry {
         lines.push("Dry run. Nothing changed.".into());
