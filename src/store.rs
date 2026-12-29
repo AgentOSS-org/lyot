@@ -74,6 +74,13 @@ fn label(value: &str) -> Result<()> {
     Ok(())
 }
 
+/// The folder for the record and the log of a team service in the background.
+/// None if it does not exist and `make` is false.
+pub fn run_folder(project: &str, make: bool) -> Result<Option<std::path::PathBuf>> {
+    label(project)?;
+    files::run_folder(make)
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Entry {
     pub id: String,

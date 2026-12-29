@@ -6,6 +6,8 @@
 
 **Agents reach a working filter sooner.** `lyot try report.json` reads a file by name, and the filter it suggests is ready to paste. `--format json` is another name for `compact`. The agent skill is a quarter shorter and shows how to save a filter. If you installed it with `lyot skill install`, run that again after updating.
 
+**A team server in one command.** `lyot-server team start` runs it in the background, also after you close the terminal or the SSH session. `team status`, `team logs` and `team stop` manage it, and `--project NAME` works with every `team` command. The installer now shows how to set it up and how to connect from your laptop. `team serve` still runs in the terminal, for systemd and Docker.
+
 **Team members sign in with a password.** The team console takes a handle and a password, and a reload keeps you signed in. Administrators add members, change roles and issue CLI tokens under **Members**. Tokens you already use keep working. Before `lyot-server` updates a team database it saves a copy, so you can [go back to 0.1.5](docs/team.md#update-from-015-and-go-back).
 
 **Team reviewers see what an agent will read.** The console sums up the records, conditions, fields and token savings of a proposal, and warns when it costs more tokens than the current version. The reject dialog takes a reason.

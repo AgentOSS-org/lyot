@@ -2,25 +2,52 @@
 
 Lyot runs commands and filters responses on each developer's computer. The optional team service hosts a review queue and a versioned set of JSON rules. It receives proposals, decisions and optional usage reports. It cannot run the original command or retrieve a member's local history.
 
-## Open the console from an installed copy
+## Set up a team server in three steps
 
-The installer sets up `lyot` and `lyot-server`. On the computer that will host the project, add yourself as administrator and start the service. The first command asks for a password of at least 10 characters and does not show it.
+The installer sets up both `lyot` and `lyot-server`. Run the server on your own computer, or [install Lyot](../README.md#install) on a remote server and run it there.
+
+**1. Add yourself as administrator.** The command asks for a password of at least 10 characters and does not show it.
 
 ```sh
-export PATH="$HOME/.local/bin:$PATH"
-lyot-server team user add "$USER" --role admin
-lyot-server team serve
+lyot-server team user add <handle> --role admin
 ```
 
-On Windows, PowerShell asks for the password and hands it over on stdin:
+On Windows, PowerShell asks for the password and hands it over. Use only ASCII characters, because Windows PowerShell 5.1 changes others.
 
 ```powershell
-$password = Read-Host -AsSecureString 'Password'
-[Net.NetworkCredential]::new('', $password).Password | lyot-server team user add $env:USERNAME --role admin --password-stdin
-lyot-server team serve
+(Get-Credential <handle>).GetNetworkCredential().Password | lyot-server team user add <handle> --role admin --password-stdin
 ```
 
-Open the printed address and sign in with that handle and password. Add everyone else under **Members**. Nobody can approve their own proposal. [Set up one project](#set-up-one-project) covers roles and tokens for the CLI.
+**2. Start the server.** It runs in the background, also after you close the terminal or the SSH session.
+
+```sh
+lyot-server team start
+```
+
+**3. Open the console.** On the same computer, open http://127.0.0.1:17731/. For a remote server, run this on your laptop, leave it running and open the same address:
+
+```sh
+ssh -N -L 17731:127.0.0.1:17731 user@server
+```
+
+Sign in with your handle and password, then add everyone else under **Members**. Nobody can approve their own proposal. [Set up one project](#set-up-one-project) covers roles and tokens for the CLI.
+
+To give the team an address without SSH, put your own HTTPS proxy in front and start the server with `lyot-server team start --public-url https://HOST`. See [Connect privately](#connect-privately).
+
+### Manage the server
+
+| Command | What it does |
+| --- | --- |
+| `lyot-server team status` | Show whether it runs, its address, process number and log |
+| `lyot-server team logs` | Show the last 50 lines of the log. `--lines N` shows more |
+| `lyot-server team stop` | Finish running requests, then stop |
+| `lyot-server team serve` | Run in this terminal instead, or under systemd or Docker |
+
+All of them take `--project NAME`, or read `LYOT_PROJECT`. Each project has its own server, so give each one its own `--port`. Add `--json` for scripts. After an update, stop the server and start it again.
+
+`start` does not bring the server back after the computer restarts. For that, run `lyot-server team serve` from a supervisor. [Local deployment](deploy.md) has a systemd service.
+
+The log and a small record of the running server are in the `run` folder of the [data home](storage.md). Only your account can open them. `stop` ends a process only if that process itself answers with the name in the record, so it never ends another program that got the same number.
 
 The two exercises below also need the `examples` folder from a [source checkout](https://github.com/AgentOSS-org/lyot) or the extracted development bundle.
 
@@ -127,7 +154,7 @@ A member has a password for the console, a token for the `lyot` CLI, or both. Ad
 ```sh
 export LYOT_PROJECT=builds
 lyot-server team user add casey --role admin
-lyot-server team serve
+lyot-server team start
 ```
 
 ### Members and permissions
@@ -184,7 +211,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:17731:127.0.0.1:17731 lyot-host
 
 Verify the tunnel is active before supplying a credential. The local port must belong to Lyot or your tunnel. The listener uses plain HTTP on loopback. Do not expose it to the network. Members sign in to the team console with their handle and password. A member with only a CLI token opens **Sign in with a CLI access token instead**. Either way the browser gets a session cookie that page scripts cannot read. A session lasts until sign-out and at most 12 hours, also across reloads. Use the printed address exactly. This is a separate login from the optional personal dashboard started with `lyot-server ui` on your own machine.
 
-If you put your own HTTPS proxy in front of the service, start it with `lyot-server team serve --public-url https://HOST`. The console then accepts that address, and its cookie is only sent over HTTPS. The proxy must keep the `Host` header.
+If you put your own HTTPS proxy in front of the service, start it with `lyot-server team start --public-url https://HOST`, or `serve` with the same option. The console then accepts that address, and its cookie is only sent over HTTPS. The proxy must keep the `Host` header.
 
 After five wrong passwords for one handle, or 20 from one address, the console refuses more tries for up to a minute. Everyone behind a proxy or tunnel shares the address limit.
 

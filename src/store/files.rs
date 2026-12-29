@@ -50,6 +50,19 @@ pub(super) fn home() -> Result<PathBuf> {
     })
 }
 
+/// The private folder for what a service in the background keeps beside the
+/// data. Without `make` it is only opened if it is there.
+pub(super) fn run_folder(make: bool) -> Result<Option<PathBuf>> {
+    let path = crate::os::real(&home()?.join("run")).into_owned();
+    if !make
+        && std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(None);
+    }
+    Folder::open(&path)?;
+    Ok(Some(path))
+}
+
 // Another process can be halfway through removing a file. Wait a little longer
 // each time, for less than 64 ms in total even when it never finishes.
 fn pause(tries: &mut u32) -> bool {

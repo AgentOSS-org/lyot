@@ -57,10 +57,17 @@ try {
     # The mark alone does not make another name ours.
     Set-Bytes (Join-Path $folder "copy.sqlite3.bak") $ours
   }
+  # What team servers in the background left, and a file of the person.
+  $run = Join-Path $data "run"
+  [void][System.IO.Directory]::CreateDirectory($run)
+  foreach ($name in "team-a.log", "team-a.json", "team-a.lock", "team-a.new", "team-a.stop", "setup.lock", "notes.log", "team-a.log.bak") {
+    Set-Bytes (Join-Path $run $name) $ours
+  }
   $kept = @($foreign.Keys) + @($ends[1..3] | ForEach-Object { "customers.sqlite3$_"; "orphan.sqlite3$_" }) + "copy.sqlite3.bak"
   Remove-Data @($data)
   Assert-Left $teams $kept "foreign databases in the teams folder stay, and Lyot's own go"
-  Assert-Left $data ($kept + "teams") "foreign databases in the data folder stay, and Lyot's own go"
+  Assert-Left $run @("notes.log", "team-a.log.bak") "records and logs of team servers go, and other files stay"
+  Assert-Left $data ($kept + "teams" + "run") "foreign databases in the data folder stay, and Lyot's own go"
   foreach ($folder in $data, $teams) {
     foreach ($name in $foreign.Keys) {
       $now = [System.IO.File]::ReadAllBytes((Join-Path $folder $name))

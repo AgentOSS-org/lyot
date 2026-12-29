@@ -8,4 +8,4 @@ mod access;
 #[cfg(windows)]
 mod calls;
 #[cfg(windows)]
-pub use calls::{Job, create_private_dir, links, private};
+pub use calls::{Job, create_private_dir, keep_output, links, private};

@@ -160,8 +160,14 @@ def purge(root, env, script, dest):
     (data / "linked.sqlite3").symlink_to(real / "lyot/default.sqlite3")
     (home / ".cache/lyot").mkdir(parents=True)
     (home / ".cache/lyot/claude-code").symlink_to(real)
+    # What team servers in the background left goes. A link and a file of the person stay.
+    (data / "run").mkdir(mode=0o700)
+    for name in ("team-a.log", "team-a b.json", "team-a.lock", "team-a.new", "team-a.stop", "team-a.txt", "notes.log"):
+        (data / "run" / name).write_text("run")
+    (data / "run/team-b.log").symlink_to(real / "lyot/default.sqlite3")
     text = run("purge a folder with other files", "--uninstall", "--purge", LYOT_HOME=f"{data}/")
-    assert sorted(os.listdir(data)) == ["linked.sqlite3", "notes.txt"] and f"are still in {data}\n" in text, text
+    assert sorted(os.listdir(data / "run")) == ["notes.log", "team-a.txt", "team-b.log"], os.listdir(data / "run")
+    assert sorted(os.listdir(data)) == ["linked.sqlite3", "notes.txt", "run"] and f"are still in {data}\n" in text, text
     assert log.read_text() == "skill uninstall\n" and (home / ".cache/lyot/claude-code").is_symlink()
     assert len(tree(real)) == 6 and (real / "lyot/default.sqlite3").read_bytes() == database(b"FK01")
 
@@ -369,7 +375,7 @@ case "$blocks" in "$(((most + 511) / 512))" | "$(((most + 511) / 1024))" | "$(((
     assert "export PATH='" + str(dest) + "':\"$PATH\"" in text and "demo" not in text, text
     env["PATH"] = str(dest) + os.pathsep + path
     text = run("already on PATH")
-    assert "export PATH" not in text and text.endswith("Try: lyot demo\n"), text
+    assert "export PATH" not in text and "| lyot try\n" in text and "  lyot demo\n" in text and "team start" not in text, text
     env["PATH"] = path
     # mkdir -p under umask 002 makes this mode. Only a private group may keep it.
     dest.chmod(0o775)

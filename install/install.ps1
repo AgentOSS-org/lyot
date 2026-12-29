@@ -468,6 +468,8 @@ function Remove-Databases([string]$Folder) {
 function Remove-Data($Folders) {
   # The person may keep other files there, databases too.
   foreach ($folder in $Folders) {
+    # The records and logs of team servers in the background.
+    Remove-Files (Join-Path $folder "run") '^(team-.+\.(log|json|lock|new|stop)|setup\.lock)\z'
     foreach ($place in (Join-Path $folder "teams"), $folder) {
       Remove-Databases $place
       Remove-Files $place '^setup\.lock\z'
@@ -498,11 +500,28 @@ function Write-NextSteps {
   }
   $found = Get-Command lyot -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   $call = "lyot"
+  $serve = "lyot-server"
   if ($found -and $found.Source -ne (Join-Path $dir "lyot.exe")) {
     Write-Host "Another lyot comes first on your PATH: $($found.Source)"
     $call = "& " + (Get-Quoted (Join-Path $dir "lyot.exe"))
+    $serve = "& " + (Get-Quoted (Join-Path $dir "lyot-server.exe"))
   }
-  if (-not $NoRunDemo) { Write-Host "Try: $call demo" }
+  Write-Host ""
+  Write-Host "On your own:"
+  Write-Host "  Try your own JSON:     your-command | $call try"
+  Write-Host "  Teach your agents:     $call skill install"
+  if (-not $NoRunDemo) { Write-Host "  See an example:        $call demo" }
+  # An older release that somebody asked for has no server in the background.
+  $help = try { & (Join-Path $dir "lyot-server.exe") team --help } catch { "" }
+  if (-not ($help -match "^  start ")) { return }
+  Write-Host ""
+  Write-Host "To share filters with a team, on this computer or a remote server:"
+  # Asks for the password, which would otherwise stay in the history of the shell.
+  Write-Host "  Add an administrator:  (Get-Credential <handle>).GetNetworkCredential().Password |"
+  Write-Host "                           $serve team user add <handle> --role admin --password-stdin"
+  Write-Host "  Run in the background: $serve team start    # also: status, logs, stop"
+  Write-Host "  From your laptop:      ssh -N -L 17731:127.0.0.1:17731 user@server"
+  Write-Host "                         then open http://127.0.0.1:17731/"
 }
 
 # What uninstalling does not touch, but someone may expect to be gone.
@@ -570,7 +589,7 @@ try {
     Assert-Tag $tag
     $path = Save-Archive $index $tag
     Update-Lyot $tag $path
-    Write-Host "Installed verified Lyot $tag in $dir"
+    Write-Host "Installed verified Lyot $tag in $dir (lyot and lyot-server)"
     Write-NextSteps
   } finally {
     Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue

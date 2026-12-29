@@ -458,9 +458,9 @@ show_card() {
 next_steps() {
     found=$(command -v lyot) || found=""
     if [ -n "$found" ] && same "$found" "$bin_dir/lyot"; then
-        call=lyot
+        call=lyot serve=lyot-server
     else
-        call=$(quoted "$bin_dir/lyot")
+        call=$(quoted "$bin_dir/lyot") serve=$(quoted "$bin_dir/lyot-server")
         if [ -n "$found" ]; then
             printf 'Another lyot comes first on your PATH: %s\n' "$found"
         else
@@ -468,11 +468,21 @@ next_steps() {
         fi
         printf '  export PATH=%s:"$PATH"\n' "$(quoted "$bin_dir")"
     fi
+    printf '\nOn your own:\n'
+    printf '  Try your own JSON:     your-command | %s try\n' "$call"
+    printf '  Teach your agents:     %s skill install\n' "$call"
     if [ "$carded" = 1 ]; then
-        printf 'Try your own JSON: your-command | %s try\nSee the card again: %s hello\n' "$call" "$call"
+        printf '  See the card again:    %s hello\n' "$call"
     elif [ "$demo" = 1 ]; then
-        printf 'Try: %s demo\n' "$call"
+        printf '  See an example:        %s demo\n' "$call"
     fi
+    # An older release that somebody asked for has no server in the background.
+    "$bin_dir/lyot-server" team --help 2>/dev/null </dev/null | grep -q '^  start ' || return 0
+    printf '\nTo share filters with a team, on this computer or a remote server:\n'
+    printf '  Add an administrator:  %s team user add <handle> --role admin\n' "$serve"
+    printf '  Run in the background: %s team start    # also: status, logs, stop\n' "$serve"
+    printf '  From your laptop:      ssh -N -L 17731:127.0.0.1:17731 user@server\n'
+    printf '                         then open http://127.0.0.1:17731/\n'
 }
 
 # Process numbers of Lyot programs that still run from this folder.
@@ -539,6 +549,17 @@ remove_databases() {
     done
 }
 
+# Removes the records and logs of team servers in the background from folder $1.
+remove_runs() {
+    [ -d "$1" ] && [ ! -L "$1" ] || return 0
+    for item in "$1"/team-*; do
+        case "$item" in *.log | *.json | *.lock | *.new | *.stop) ;; *) continue ;; esac
+        [ -f "$item" ] && [ ! -L "$item" ] || continue
+        rm -f "$item" || :
+    done
+    rmdir "$1" 2>/dev/null || :
+}
+
 # Removes the marks of the Claude Code hook from the cache folder $1, whose real path has to be $2.
 remove_hints() {
     [ -d "$1/lyot" ] && [ "$(cd "$1/lyot" 2>/dev/null && pwd -P)" = "$2/lyot" ] || return 0
@@ -557,6 +578,7 @@ remove_hints() {
 
 remove_data() {
     if [ -n "$data" ]; then
+        remove_runs "$data/run"
         remove_databases "$data/teams"
         [ -L "$data/teams" ] || rmdir "$data/teams" 2>/dev/null || :
         remove_databases "$data"
@@ -670,7 +692,7 @@ main() {
     fi
     download "$requested"
     update install
-    printf 'Installed verified Lyot %s in %s\n' "$version" "$bin_dir"
+    printf 'Installed verified Lyot %s in %s (lyot and lyot-server)\n' "$version" "$bin_dir"
     show_card
     next_steps
 }

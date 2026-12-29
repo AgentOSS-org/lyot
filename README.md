@@ -89,6 +89,25 @@ Add `--purge`, or `-Purge` on Windows, to also remove your saved filters and his
 
 </details>
 
+### What next
+
+**On your own:** pipe any command that prints JSON into `lyot try`, and run `lyot skill install` so that your coding agents use Lyot too.
+
+**With a team:** the installer also sets up `lyot-server`, which holds the filters your team shares. Run it on your computer or on a remote server. It stays in the background.
+
+```sh
+lyot-server team user add <handle> --role admin
+lyot-server team start    # also: status, logs, stop
+```
+
+If it runs on a remote server, connect from your laptop and open http://127.0.0.1:17731/:
+
+```sh
+ssh -N -L 17731:127.0.0.1:17731 user@server
+```
+
+[Set up a team server](docs/team.md) covers members, Windows and your own HTTPS address.
+
 ## See what your own JSON costs
 
 Pipe in any command that prints JSON, or name a file as in `lyot try report.json`, up to 64 MiB. Lyot shows where the tokens go and gives you a filter to start from.

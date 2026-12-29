@@ -3,6 +3,7 @@
 //! command or history identifier.
 use crate::{
     auth::{self, Limiter},
+    daemon::Claim,
     server::guard::Peer,
     store::{self, Caller, Change, Credential, Opened, Store, Target, password},
 };
@@ -35,8 +36,16 @@ struct Team {
     /// Each password check takes 19 MiB and one processor for a while.
     hashers: Arc<tokio::sync::Semaphore>,
     limiter: Limiter,
+    /// The random name of a service in the background.
+    instance: Option<String>,
 }
-pub(super) fn serve(project: &str, port: u16, public: Option<&str>) -> Result<(), String> {
+/// With a claim it serves in the background, and `team stop` can end it.
+pub(super) fn serve(
+    project: &str,
+    port: u16,
+    public: Option<&str>,
+    claim: Option<Claim>,
+) -> Result<(), String> {
     let public = public.map(auth::public_host).transpose()?;
     // Each request opens its own connection. Without this one, the last of them
     // to close would write back and delete the log after every request.
@@ -59,10 +68,21 @@ pub(super) fn serve(project: &str, port: u16, public: Option<&str>) -> Result<()
                 .map_err(|e| format!("Cannot listen on the selected team port: {e}."))?;
             let addr = socket.local_addr().map_err(|_| "Cannot read team port.")?;
             let shutdown = lyot::os::shutdown().map_err(|_| "Cannot handle shutdown.")?;
-            println!("http://{addr}/");
-            std::io::stdout()
-                .flush()
-                .map_err(|_| "Cannot print team address.")?;
+            let asked = claim.as_ref().map(Claim::asked);
+            let shutdown = async move {
+                match asked {
+                    Some(asked) => tokio::select! { () = shutdown => {}, () = asked => {} },
+                    None => shutdown.await,
+                }
+            };
+            if let Some(claim) = &claim {
+                claim.ready(addr.port(), &project_id, public.as_deref())?;
+            } else {
+                println!("http://{addr}/");
+                std::io::stdout()
+                    .flush()
+                    .map_err(|_| "Cannot print team address.")?;
+            }
             let mut sites = vec![Site {
                 host: addr.to_string(),
                 origin: format!("http://{addr}"),
@@ -81,12 +101,15 @@ pub(super) fn serve(project: &str, port: u16, public: Option<&str>) -> Result<()
                 slots: Arc::new(tokio::sync::Semaphore::new(4)),
                 hashers: Arc::new(tokio::sync::Semaphore::new(2)),
                 limiter: Limiter::default(),
+                instance: claim.as_ref().map(|claim| claim.instance.clone()),
             }));
             crate::server::guard::serve(socket, app, shutdown)
                 .await
                 .map_err(|_| "Cannot serve team API.".to_owned())
         });
     drop(open);
+    // Only now may another service or a copy of the files take over.
+    drop(claim);
     served
 }
 
@@ -382,7 +405,11 @@ async fn handle(
             return Err(fail(Status::METHOD_NOT_ALLOWED, "Use GET."));
         }
         if path == "/healthz" {
-            return Ok(Json(json!({"status":"ok","service":"lyot-team"})).into_response());
+            let mut body = json!({"status":"ok","service":"lyot-team"});
+            if let Some(name) = &team.instance {
+                body["instance"] = json!(name);
+            }
+            return Ok(Json(body).into_response());
         }
         let file = if path == "/" {
             "index.html"
