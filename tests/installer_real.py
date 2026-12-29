@@ -8,6 +8,7 @@ For Linux, macOS and Windows. A throwaway key signs the release and this compute
 the real keys. Everything goes into a temporary home. Windows has only one user PATH, so there the
 script changes the real one, puts it back at the end, and runs only on a CI machine.
 """
+import contextlib
 import functools
 import hashlib
 import http.server
@@ -18,6 +19,7 @@ from pathlib import Path, PurePosixPath
 import platform
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -395,6 +397,38 @@ def journey(pc, shell, path, live):
     else:
         say(not any(pc.bin.iterdir()), "its folder is empty")
     purge(pc, shell, uninstall, refused)
+    if not WINDOWS:
+        shared_folder(pc, shell)
+
+
+def shared_folder(pc, shell):
+    """LYOT_HOME may name a folder where other programs keep databases too. Lyot made its own here."""
+    print("purge a folder that others use too", flush=True)
+    pc.install(shell)
+    folder = pc.home / "shared data"
+    pc.env["LYOT_HOME"] = str(folder)
+    try:
+        lyot, server = pc.bins()
+        for command in ([lyot, "--source", "ci.checks", "--cache-hours", "1"], [lyot, "--source", "ci.checks", "--workspace", "second"],
+                        [server, "team", "grant", "ana", "admin"]):
+            subprocess.run(command, input=CHECKS, env=pc.env, cwd=pc.home, check=True, capture_output=True)
+        ours = sorted(str(p.relative_to(folder)) for p in folder.rglob("*.sqlite3"))
+        check(len(ours) == 3 and "teams/default.sqlite3" in ours, "Lyot made two workspaces and a team", ours)
+        for place in (folder, folder / "teams"):
+            with contextlib.closing(sqlite3.connect(place / "customers.sqlite3")) as db:
+                db.executescript("CREATE TABLE customers(name); INSERT INTO customers VALUES('Ana');")
+            (place / "customers.sqlite3-wal").write_bytes(b"")
+            (place / "fake.sqlite3").write_text("not a database")
+        others = {p: p.read_bytes() for p in folder.rglob("*") if p.name.startswith(("customers", "fake"))}
+        text = pc.install(shell, "--uninstall")
+        check(f"stay in {folder}\n" in text and all((folder / name).is_file() for name in ours), "without --purge it names the folder", text)
+        pc.install(shell)
+        text = pc.install(shell, "--uninstall", "--purge")
+        check({p: p.read_bytes() for p in folder.rglob("*") if p.is_file()} == others and len(others) == 6
+              and f"are still in {folder}\n" in text, "only the databases that Lyot made are gone", text)
+    finally:
+        del pc.env["LYOT_HOME"]
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def purge(pc, shell, uninstall, refused):

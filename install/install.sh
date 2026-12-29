@@ -493,6 +493,8 @@ running() {
 # Sets data to the folder with saved filters and history, or to nothing if there is none.
 # Stops at a folder that is not safe to empty, before anything has changed.
 find_data() {
+    user_home=$(cd "$HOME" 2>/dev/null && pwd -P) || user_home=$HOME
+    need od
     data=$(printf '%s\n' "${LYOT_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/lyot}" | tr -s /)
     case "$data/" in
         */../* | */./* | [!/]*) die "the data folder $data must be a full path without . or .. in it. Nothing changed." ;;
@@ -513,16 +515,44 @@ find_data() {
     # Lyot itself never uses a path through a link.
     [ "$real" = "$data" ] || die "the path to the data folder $data goes through a link, so --purge leaves it alone. Nothing changed."
     # Also a folder that holds the home folder, such as /home.
-    user_home=$(cd "$HOME" 2>/dev/null && pwd -P) || user_home=$HOME
     case "$user_home/" in "${real%/}/"*) die "refusing to purge $data. Nothing changed." ;; esac
 }
 
-# Removes the databases that Lyot made in folder $1. The person may keep other files there.
+# Whether Lyot made this database. SQLite starts each one with its own name, and Lyot marks its own
+# with an application_id, FK01, at byte 68.
+made_by_lyot() {
+    head=$(od -An -v -tx1 -N 72 "$1" 2>/dev/null | tr -d ' \t\n') || return 1
+    [ "${#head}" = 144 ] || return 1
+    case "$head" in 53514c69746520666f726d6174203300*464b3031) return 0 ;; *) return 1 ;; esac
+}
+
+# Removes the databases that Lyot made in folder $1, each with the files that SQLite keeps beside
+# it. The person may keep other files there, databases too.
 remove_databases() {
     [ -d "$1" ] && [ ! -L "$1" ] || return 0
-    for item in "$1"/*.sqlite3 "$1"/*.sqlite3-wal "$1"/*.sqlite3-shm "$1"/*.sqlite3-journal; do
-        [ ! -f "$item" ] || [ -L "$item" ] || rm -f "$item" || :
+    for item in "$1"/*.sqlite3; do
+        [ -f "$item" ] && [ ! -L "$item" ] && made_by_lyot "$item" || continue
+        rm -f "$item" || continue
+        for beside in "$item-wal" "$item-shm" "$item-journal"; do
+            [ ! -f "$beside" ] || [ -L "$beside" ] || rm -f "$beside" || :
+        done
     done
+}
+
+# Removes the marks of the Claude Code hook from the cache folder $1, whose real path has to be $2.
+remove_hints() {
+    [ -d "$1/lyot" ] && [ "$(cd "$1/lyot" 2>/dev/null && pwd -P)" = "$2/lyot" ] || return 0
+    hints="$2/lyot/claude-code"
+    if [ -d "$hints" ] && [ ! -L "$hints" ]; then
+        for hint in "$hints"/*; do
+            name=${hint##*/}
+            case "$name" in *[!0-9a-f]*) continue ;; esac
+            [ "${#name}" = 32 ] && [ -f "$hint" ] && [ ! -L "$hint" ] || continue
+            rm -f "$hint" || :
+        done
+        rmdir "$hints" 2>/dev/null || :
+    fi
+    rmdir "$2/lyot" 2>/dev/null || :
 }
 
 remove_data() {
@@ -536,12 +566,30 @@ remove_data() {
             printf 'Files that Lyot did not make, or could not remove, are still in %s\n' "$data"
         fi
     fi
-    # The Claude Code hook remembers there where it gave its hint. It uses ~/.cache.
-    for cache in "$HOME/.cache/lyot" "${XDG_CACHE_HOME:-$HOME/.cache}/lyot"; do
-        [ -d "$cache" ] && [ ! -L "$cache" ] || continue
-        [ ! -d "$cache/claude-code" ] || [ -L "$cache/claude-code" ] || rm -rf "${cache:?}/claude-code" || :
-        rmdir "$cache" 2>/dev/null || :
-    done
+    # The Claude Code hook remembers there where it gave its hint. It uses ~/.cache. The home
+    # folder itself may be behind a link, but nothing below it.
+    remove_hints "$HOME/.cache" "$user_home/.cache"
+    cache=$(printf '%s\n' "${XDG_CACHE_HOME:-}" | tr -s /)
+    cache=${cache%/}
+    case "$cache" in
+        "$HOME"/*) remove_hints "$cache" "$user_home/${cache#"$HOME"/}" ;;
+        /*) remove_hints "$cache" "$cache" ;;
+    esac
+}
+
+# Says where the saved data is, with the same choice of folder as in src/store/files.rs.
+data_stays() {
+    data=${LYOT_HOME:-${FIELDKEEP_HOME:-}}
+    if [ -z "$data" ]; then
+        base=${XDG_DATA_HOME:-$HOME/.local/share}
+        data="$base/lyot"
+        [ -e "$data" ] || [ -L "$data" ] || [ ! -e "$base/fieldkeep" ] || data="$base/fieldkeep"
+    fi
+    if [ -e "$data" ] || [ -L "$data" ]; then
+        printf 'Lyot uninstalled. Saved filters and history stay in %s\n' "$data"
+    else
+        printf 'Lyot uninstalled. There are no saved filters or history in %s\n' "$data"
+    fi
 }
 
 # What uninstalling does not touch, but someone may expect to be gone.
@@ -607,7 +655,7 @@ main() {
             echo "Lyot uninstalled."
             remove_data
         else
-            echo "Lyot uninstalled. Saved filters and history stay in ~/.local/share/lyot, or in LYOT_HOME if you set it."
+            data_stays
         fi
         left_behind
         return 0
