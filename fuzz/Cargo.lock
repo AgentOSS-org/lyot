@@ -569,13 +569,14 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lyot"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "axum",
  "clap",
  "flate2",
  "jiter",
  "lyot-windows",
+ "miniz_oxide",
  "rand",
  "rusqlite",
  "rustix",
@@ -600,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "lyot-windows"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "windows-sys 0.61.2",
 ]

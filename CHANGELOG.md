@@ -1,5 +1,45 @@
 # Changes
 
+## [0.1.6] - 2026-12-29
+
+**See it before you use it.** `lyot hello` shows the sample build report shrink from 8,826 tokens to 30. Choose its fields with the number keys, and save the card as a picture or copy it as text. Nothing is sent. On macOS and Linux, the installer shows it once after a first install at a terminal, never on updates, in pipes or in CI.
+
+**Agents reach a working filter sooner.** `lyot try report.json` reads a file by name, and the filter it suggests is ready to paste. `--format json` is another name for `compact`. The agent skill is a quarter shorter and shows how to save a filter. If you installed it with `lyot skill install`, run that again after updating.
+
+**Team reviewers see what an agent will read.** The console sums up the records, conditions, fields and token savings of a proposal, and warns when it costs more tokens than the current version. The reject dialog takes a reason.
+
+Easier to fix:
+
+- When a schema changes, the error names up to five new fields and asks "Did you mean" for a close match. Names that look secret are only counted.
+- `--where 'status.reason?=Evicted'` gives an empty result when no record has that field, with a note on stderr. It used to stop, for example on a healthy cluster. Without the `?` a missing field still stops the filter. Lyot 0.1.5 and older still stop on a shared filter like this one.
+- `lyot --keep name result` is refused and suggests `--keep name,result`. It used to take `result` as a label and leave the field out without saying so.
+- `lyot help`, `lyot help COMMAND` and `lyot version` work. `lyot report.json` says how to read the file.
+- `hello`, `help` and `version` are now commands. A saved filter with one of these names needs `--source NAME`.
+- `lyot try` also names the fields inside smaller objects, and lists a field with a very long name.
+- `lyot schema repair` names the command that sets a fixed format, and says what to run for nested fields. `lyot undo` says when the schema guard does not fit the restored view.
+- When a hook withholds a result, it names the filter and points the agent to `lyot try`.
+- When a command under `lyot run` fails, the message says that both stdout and stderr were discarded.
+- `lyot skill install --dry-run` says "would install" instead of "installed".
+- Messages about negative limits and `lyot benchmark --source` say what is wrong, and `lyot settings --help` gives units and ranges.
+
+Fixed in the team service:
+
+- If your proposal is approved as it was, `lyot team sync` follows later versions of that filter instead of keeping your personal copy.
+- Approving or rejecting a proposal that does not exist says so instead of reporting a version conflict. Update `lyot-server` for this.
+- A client that is refused while it still sends its request can read the reason instead of losing the connection.
+
+Fixed in the installer:
+
+- `--uninstall --purge`, or `-Uninstall -Purge` on Windows, removes only databases that Lyot made. With `LYOT_HOME` set to a folder that other programs use, it used to remove every `*.sqlite3` file there.
+- On Windows, `-Purge` refuses a `LYOT_HOME` that starts with `\\?\` or `\\.\`.
+- Uninstalling without it names the folder where your saved data stays.
+- On macOS and Linux, installing uses two connections instead of five.
+
+Fixed elsewhere:
+
+- `lyot try` gives up after 10 seconds on a named pipe that nobody writes to.
+- `lyot skill` works with `--json` in a folder whose name is not UTF-8, and prints control characters in folder names safely.
+
 ## [0.1.5] - 2026-12-28
 
 **Lyot starts at once.** A small input takes about 2 ms of processor time instead of 100 ms or more, and 7 MB of memory instead of 53 MB. A 60 MiB input needs less than half the memory it did. JSON with a million or more spaces in a row is no longer refused.
