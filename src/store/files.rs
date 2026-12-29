@@ -1,5 +1,9 @@
 use super::{Checked, Result};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, config::DbConfig};
+use rusqlite::{
+    Connection, OpenFlags, TransactionBehavior,
+    backup::{Backup, StepResult},
+    config::DbConfig,
+};
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
@@ -18,8 +22,7 @@ mod windows;
 use windows::{Folder, base};
 
 const BAD_HOME: &str = "Set HOME or LYOT_HOME to an absolute path without .. in it.";
-const NO_ACCESS: &str =
-    "Unable to open or create the Lyot data directory. Check that you own HOME or LYOT_HOME.";
+const NO_ACCESS: &str = "Unable to open or create the Lyot data directory. Check that you own HOME or LYOT_HOME. Or add --stateless to run without saving.";
 
 pub(super) fn home() -> Result<PathBuf> {
     if let Some(path) = crate::compat::local("HOME") {
@@ -44,6 +47,19 @@ pub(super) fn home() -> Result<PathBuf> {
     } else {
         current
     })
+}
+
+/// The private folder for what a service in the background keeps beside the
+/// data. Without `make` it is only opened if it is there.
+pub(super) fn run_folder(make: bool) -> Result<Option<PathBuf>> {
+    let path = crate::os::real(&home()?.join("run")).into_owned();
+    if !make
+        && std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(None);
+    }
+    Folder::open(&path)?;
+    Ok(Some(path))
 }
 
 // Another process can be halfway through removing a file. Wait a little longer
@@ -101,6 +117,14 @@ fn wait(before: i32) -> bool {
     !left.is_zero()
 }
 
+/// Whether this workspace has a database. Fails where `open` could not make
+/// one, and makes nothing itself.
+pub(super) fn probe(home: &Path, workspace: &str) -> Result<bool> {
+    let home = &crate::os::real(home);
+    Folder::probe(home)?;
+    Ok(std::fs::symlink_metadata(home.join(format!("{workspace}.sqlite3"))).is_ok())
+}
+
 pub(super) fn open(home: &Path, workspace: &str) -> Result<Connection> {
     let home = &crate::os::real(home);
     let dir = Folder::open(home)?;
@@ -144,6 +168,71 @@ pub(super) fn open(home: &Path, workspace: &str) -> Result<Connection> {
     }
     check_files(&dir, &name)?;
     Ok(db)
+}
+
+/// Copies a database to a new private file beside it and returns the name of
+/// that file. The caller holds the write lock, so nothing can change between
+/// this copy and what the caller does next. An `@` cannot be in the name of a
+/// workspace, so no workspace can open the copy.
+pub(super) fn copy(home: &Path, workspace: &str, label: &str) -> Result<String> {
+    const FAILED: &str =
+        "Cannot save a copy of the team database before updating it. Nothing changed.";
+    let home = &crate::os::real(home);
+    let dir = Folder::open(home)?;
+    let from = Connection::open_with_flags(
+        home.join(format!("{workspace}.sqlite3")),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .checked()?;
+    // The copy gets its own name once it is complete. Only a program that was
+    // stopped here leaves an unfinished one behind.
+    let part = format!("{workspace}@{label}.partial");
+    let remove = || match std::fs::remove_file(home.join(&part)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(FAILED),
+        _ => Ok(()),
+    };
+    remove()?;
+    let write = || -> Result<String> {
+        dir.create(&part)?;
+        dir.check(&part, false)?;
+        let mut to = Connection::open_with_flags(
+            home.join(&part),
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .checked()?;
+        to.execute_batch("PRAGMA journal_mode=MEMORY; PRAGMA synchronous=FULL;")
+            .checked()?;
+        if Backup::new(&from, &mut to)
+            .and_then(|b| b.step(-1))
+            .checked()?
+            != StepResult::Done
+        {
+            return Err(FAILED.into());
+        }
+        to.close().map_err(|_| FAILED)?;
+        // An earlier copy stays. There is one if somebody went back to it.
+        let mut name = format!("{workspace}@{label}.sqlite3");
+        let mut number = 1;
+        while std::fs::symlink_metadata(home.join(&name)).is_ok() {
+            number += 1;
+            name = format!("{workspace}@{label}-{number}.sqlite3");
+        }
+        std::fs::rename(home.join(&part), home.join(&name)).map_err(|_| FAILED)?;
+        #[cfg(unix)]
+        std::fs::File::open(home)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|_| FAILED)?;
+        Ok(name)
+    };
+    let done = write();
+    if done.is_err() {
+        let _ = remove();
+    }
+    done
 }
 
 fn check_version(db: &Connection) -> Result<i64> {

@@ -1,15 +1,19 @@
 //! Team data lives in a separate project database. All rights and version
 //! checks happen inside the same transaction as the change they authorize.
-use super::{Checked, Profile, Result, Store, files, label, profiles};
+use super::{
+    Checked, DENIED, Profile, Result, Store, files, label,
+    members::{self, Caller, may},
+    profiles,
+};
 use crate::engine;
-use rand::{RngCore, rngs::OsRng};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
-const DENIED: &str = "Permission denied.";
 const CONFLICT: &str = "Version conflict. Refresh the team state before retrying.";
+/// The service answers these two with 404 and 409.
+const NO_PROPOSAL: &str = "Proposal not found.";
+const DECIDED: &str = "Version conflict. This proposal was already decided.";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Proposal {
@@ -141,19 +145,24 @@ fn review(db: &Connection, user: &str, now: i64, r: &Review) -> Result<Value> {
     {
         return Err("Use a short one-line reason, and only to reject.".into());
     }
-    let body: String = db
+    let (body, pending): (String, bool) = db
         .query_row(
-            "SELECT body FROM proposals WHERE id=?1 AND status='pending'",
+            "SELECT body,status='pending' FROM proposals WHERE id=?1",
             [r.id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .checked()?
-        .ok_or(CONFLICT)?;
+        .ok_or(NO_PROPOSAL)?;
+    if !pending {
+        return Err(DECIDED.into());
+    }
     let mut item: Value = serde_json::from_str(&body).map_err(|_| "Invalid stored proposal.")?;
     if item["author"] == user {
         return Err("Separate reviewer required.".into());
     }
+    // What a reviewer needs to preview or roll back what they just decided.
+    let mut reply = json!({"ok":true,"proposal_id":r.id,"source":item["source"]});
     if r.approve {
         let current = latest(db, item["source"].as_str().ok_or("Missing source.")?)?;
         if item["base"] != current {
@@ -162,6 +171,7 @@ fn review(db: &Connection, user: &str, now: i64, r: &Review) -> Result<Value> {
         item["proposal_id"] = json!(r.id);
         item["submitted"] = item["created"].take();
         publish(db, user, current + 1, now, item)?;
+        reply["version"] = json!(current + 1);
     } else if let Some(reason) = &r.reason {
         // Beside the proposal, so databases and older servers need no change.
         item["decision_reason"] = json!(reason);
@@ -177,7 +187,7 @@ fn review(db: &Connection, user: &str, now: i64, r: &Review) -> Result<Value> {
     )
     .checked()?;
     db.execute("DELETE FROM proposals WHERE status!='pending' AND id NOT IN (SELECT id FROM proposals WHERE status!='pending' ORDER BY id DESC LIMIT 128)",[]).checked()?;
-    Ok(json!({"ok":true}))
+    Ok(reply)
 }
 fn rollback(db: &Connection, user: &str, now: i64, r: &Rollback) -> Result<Value> {
     label(&r.source)?;
@@ -218,15 +228,25 @@ mod catalog;
 impl Store {
     pub fn team(project: &str) -> Result<Self> {
         label(project)?;
-        let s = Self::open_at(&files::home()?.join("teams"), project)?;
+        let home = files::home()?.join("teams");
+        let s = Self::open_at(&home, project)?;
         s.db.execute_batch("CREATE TABLE IF NOT EXISTS members(name TEXT PRIMARY KEY, role TEXT NOT NULL, digest BLOB UNIQUE NOT NULL) STRICT;
           CREATE TABLE IF NOT EXISTS proposals(id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL,status TEXT NOT NULL,reviewer TEXT NOT NULL) STRICT;
           CREATE TABLE IF NOT EXISTS published(source TEXT NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL, PRIMARY KEY(source,version)) STRICT;").checked()?;
+        members::ensure(&s, &home, project)?;
         // Serialize first open, including upgrades from databases without an identity.
         // Once it exists the identity never changes, so later opens need no lock.
         if !s.db.table_exists(None, c"team_identity").checked()? {
             s.write(|tx| {
-                if !tx.table_exists(None, c"team_identity").checked()? {
+                // Ask the database and not the cached schema, which can be out of date here.
+                let made: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='team_identity')",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .checked()?;
+                if !made {
                     tx.execute_batch("CREATE TABLE team_identity(id INTEGER PRIMARY KEY CHECK(id=1), project_id TEXT UNIQUE NOT NULL) STRICT;
                     INSERT INTO team_identity VALUES(1,lower(hex(randomblob(16))));
                     CREATE TRIGGER immutable_identity BEFORE UPDATE ON team_identity BEGIN SELECT raise(ABORT,'immutable identity'); END;
@@ -240,55 +260,16 @@ impl Store {
     pub fn project_id(&self) -> Result<String> {
         project_id(&self.db)
     }
-    pub fn grant(&self, name: &str, role: &str) -> Result<String> {
-        label(name)?;
-        if !matches!(role, "reader" | "writer" | "reviewer" | "admin") {
-            return Err("Unknown team role.".into());
-        }
-        let mut bytes = [0u8; 32];
-        OsRng
-            .try_fill_bytes(&mut bytes)
-            .map_err(|_| "Cannot generate a token.")?;
-        let token: String = bytes.iter().map(|n| format!("{n:02x}")).collect();
-        self.db.execute("INSERT INTO members VALUES(?1,?2,?3) ON CONFLICT(name) DO UPDATE SET role=excluded.role,digest=excluded.digest",
-             params![name, role, Sha256::digest(token.as_bytes()).to_vec()]).checked()?;
-        Ok(token)
-    }
-    pub fn revoke(&self, name: &str) -> Result<()> {
-        label(name)?;
-        if self
-            .db
-            .execute("DELETE FROM members WHERE name=?1", [name])
-            .checked()?
-            == 0
-        {
-            return Err("Unknown member.".into());
-        }
-        Ok(())
-    }
     pub fn team_request(
         &self,
         project: &str,
-        token: &str,
-        expected_user: Option<&str>,
+        caller: &Caller,
         route: &str,
         bytes: &[u8],
     ) -> Result<Value> {
         let now = self.now()?;
         let serve = |tx: &Connection| {
-            let (user, role): (String, String) = tx
-                .query_row(
-                    "SELECT name,role FROM members WHERE digest=?1",
-                    [Sha256::digest(token.as_bytes()).to_vec()],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .checked()?
-                .ok_or("Invalid team token.")?;
-            if expected_user.is_some_and(|expected| expected != user) {
-                return Err("Invalid team token.".into());
-            }
-            let reviewer = matches!(role.as_str(), "admin" | "reviewer");
+            let members::Principal { user, role } = members::authenticate(tx, caller, now)?;
             match route {
                 "state" | "published" | "catalog" | "fetch" => {
                     catalog::read(tx, project, &user, &role, route, bytes)
@@ -296,15 +277,13 @@ impl Store {
                 "trend" => super::trend::read(tx, now, bytes, false),
                 "usage" => super::usage::overview(tx, project, &user, &role, bytes),
                 "report" => super::usage::receive(tx, &user, now, bytes),
-                "propose" if matches!(role.as_str(), "admin" | "writer") => {
-                    propose(tx, &user, now, &parse(bytes)?)
-                }
-                "review" if reviewer => review(tx, &user, now, &parse(bytes)?),
-                "rollback" if reviewer => rollback(tx, &user, now, &parse(bytes)?),
+                "propose" if may(&role, "propose") => propose(tx, &user, now, &parse(bytes)?),
+                "review" if may(&role, "review") => review(tx, &user, now, &parse(bytes)?),
+                "rollback" if may(&role, "rollback") => rollback(tx, &user, now, &parse(bytes)?),
                 _ => Err(DENIED.into()),
             }
         };
-        // A read checks the token and reads the data in one snapshot. It takes no
+        // A read checks the credential and reads the data in one snapshot. It takes no
         // write lock, so it neither waits for a writer nor makes other readers wait.
         if matches!(
             route,
@@ -323,7 +302,7 @@ impl Store {
     /// SQLite starts its log file again only at a moment when nobody reads from it. With
     /// readers that always overlap there is no such moment, and every write makes the file
     /// longer. Past the size it is kept at anyway, wait for the readers and empty it.
-    fn restart_log(&self) {
+    pub(super) fn restart_log(&self) {
         const KEPT: u64 = 8 * 1024 * 1024;
         let long = self
             .db
@@ -439,11 +418,17 @@ fn install(
         row["replace_with"] = json!(format!("lyot team sync {source} --expected {current}"));
         row
     };
+    // The team approved exactly the rule that is here, often because its author
+    // proposed it. Following it changes no view, and later versions arrive.
+    let agreed = link
+        .as_ref()
+        .is_none_or(|(team, v, _, pinned)| team == project && *v < remote && !pinned)
+        && store.recent(source, 1)?.first().map(|n| &n.profile) == Some(&revision.profile);
     if let Some(n) = expected {
         if n != current {
             return Err(CONFLICT.into());
         }
-    } else if current != 0 {
+    } else if current != 0 && !agreed {
         let Some((team, v, local, pinned)) = link else {
             return Ok(personal());
         };

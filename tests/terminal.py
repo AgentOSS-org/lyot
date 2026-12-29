@@ -130,7 +130,9 @@ class Terminal(unittest.TestCase):
         self.assertIn("\nInside a: x and 30 more.\n", self.pipe("try", data=json.dumps(rows).encode()))
         # Versions are data. One record in a wrapper is still a record.
         data = {"info": {"name": "x"}, "releases": {f"1.{i}": [{"size": i}] for i in range(300)}}
-        self.assertNotIn("Inside", self.pipe("try", data=json.dumps(data).encode()))
+        text = self.pipe("try", data=json.dumps(data).encode())
+        self.assertIn("\nInside info: name.\n", text)
+        self.assertNotIn("Inside releases", text)
         food = {"status": 1, "product": {f"field{i}": "some words" for i in range(20)}}
         text = self.pipe("try", data=json.dumps(food).encode())
         self.assertIn("1 record at /product.", text)
@@ -184,7 +186,14 @@ class Terminal(unittest.TestCase):
             self.assertEqual((result.returncode, result.stdout), (2, b""))
             self.assertIn(hint, result.stderr.decode())
         # Typed without a pipe, it answers instead of waiting for input.
-        self.assertIn("your-command | lyot try", self.screen("try", status=2))
+        for args in (("try",), ("try", "-")):
+            self.assertIn("your-command | lyot try", self.screen(*args, status=2))
+        # A named file needs no pipe, and every message fits the screen.
+        text = self.screen("try", os.path.relpath(ROOT / "examples/build-report.json"))
+        self.assertLess(len(text.splitlines()), 24)
+        self.assertIn("Run this, then change --keep", text)
+        for name in ("none.json", ""):
+            self.screen("try", str(self.root / name), status=2)
 
     def test_stats_card_names_nothing(self):
         self.assertIn("Nothing counted yet.", self.screen("stats"))

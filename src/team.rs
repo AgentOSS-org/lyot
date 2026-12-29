@@ -13,14 +13,21 @@ pub(crate) use connection::Session;
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Verify a loopback service or SSH forward. Save the connection without syncing.
+    #[command(
+        after_help = "Options you leave out come from the environment, so this is enough if both are set:
+  LYOT_PROJECT=builds LYOT_TEAM_TOKEN_FILE=~/.lyot-token lyot team join"
+    )]
     Join {
+        /// Project to join. Defaults to LYOT_PROJECT, then to default.
         #[arg(long)]
-        project: String,
-        #[arg(long,default_value_t=17731,value_parser=clap::value_parser!(u16).range(1..))]
-        port: u16,
+        project: Option<String>,
+        /// Defaults to LYOT_TEAM_PORT, then to 17731.
+        #[arg(long,value_parser=clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
         /// Absolute path to your private token file. Only the path is saved.
+        /// Defaults to LYOT_TEAM_TOKEN_FILE.
         #[arg(long)]
-        token_file: String,
+        token_file: Option<String>,
         /// Require this operator-supplied project ID before sending credentials.
         #[arg(long)]
         project_id: Option<String>,
@@ -191,6 +198,9 @@ pub fn recovery(cmd: &Command, error: &str) -> Option<&'static str> {
         _ if error.starts_with("Team (403)") => Some(
             "Check LYOT_PROJECT and your role in lyot team state. A different reviewer must decide proposals.",
         ),
+        _ if error.ends_with("Proposal not found.") => {
+            Some("Check lyot team state. Use an id from proposals with status pending.")
+        }
         _ if error.starts_with("Team (400) Invalid request") => Some(
             "The service may be older than this client. Saved --where conditions and reject --reason need lyot-server 0.1.5 or newer.",
         ),
@@ -422,7 +432,7 @@ fn shown(output: engine::Output, p: &Profile) -> String {
         );
     }
     for warning in &output.warnings {
-        let _ = writeln!(err, "Note: {warning}");
+        let _ = writeln!(err, "{}", crate::noted(warning));
     }
     output.text
 }
@@ -564,7 +574,7 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
                     );
                 }
                 let o = engine::guarded(&input, &p, current.guard.as_ref().map(|g| &g.shape))
-                    .map_err(|e| engine::drifted(crate::explain(&input, &p, e), source))?;
+                    .map_err(|e| crate::explain_drift(&input, &p, e, source))?;
                 body["input_tokens"] = json!(o.input_tokens);
                 body["output_tokens"] = json!(o.output_tokens);
                 if let Some(prev) = published
@@ -580,7 +590,12 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
             sent
         }
         Command::Approve { id } => {
-            session.request("review", Some(json!({"id":id,"approve":true})))?
+            let mut done = session.request("review", Some(json!({"id":id,"approve":true})))?;
+            // Servers before 0.1.6 only say that it worked.
+            if done["proposal_id"].is_null() {
+                done["proposal_id"] = json!(id);
+            }
+            done
         }
         Command::Reject { id, reason } => {
             let mut body = json!({"id":id,"approve":false});

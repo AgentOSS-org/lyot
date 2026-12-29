@@ -1,7 +1,7 @@
 // Test with the real client, a temporary home and the OpenCode v2 event contract.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import plugin from '../integrations/lyot.mjs'
@@ -14,7 +14,7 @@ const source = 'ci.release'
 const profile = ['profile', 'update', source, '--format', 'table', '--rows', '/failures', '--keep', 'job,error']
 const env = { HOME: root, LYOT_HOME: resolve(root, 'state'), LYOT_WORKSPACE: 'trial' }
 const invoke = (args, input = '', status = 0) => {
-  const p = spawnSync(bin, args, { input, env, encoding: 'utf8', timeout: 15000 })
+  const p = spawnSync(bin, args, { cwd: root, input, env, encoding: 'utf8', timeout: 15000 })
   assert.equal(p.status, status, p.stderr)
   assert.equal(status ? p.stdout : p.stderr, '')
   return status ? p.stderr : p.stdout
@@ -45,10 +45,35 @@ try {
   const [, name, about, body] = skill.match(/^---\nname: (.+)\ndescription: (.+)\n---\n([^]+)$/)
   assert.equal(name, 'lyot')
   assert.ok(about.length < 200 && body.length < 1800, `${about.length} ${body.length}`)
+  assert.ok(skill.length <= 1650, `${skill.length}`)
+  // Agents read this and nothing else, so each command has to work as written.
+  writeFileSync(resolve(root, 'report.json'), large)
+  const [look] = body.match(/^lyot try report\.json$/m)
+  assert.match(invoke(look.split(' ').slice(1)), /^3 records at \/failures\./)
+  const [save] = body.match(/^lyot profile update NAME .+$/m)
+  const filled = save.replace('NAME', 'saved').replace('/LIST', '/failures').replace('a,b', 'job,error')
+    .replace("'k=v'", 'job=search').split(' ').slice(1)
+  assert.match(invoke(filled), /^Saved saved as version 1: /)
+  assert.match(body, /^lyot NAME < FILE$/m)
+  const rows = '[{"job":"search","error":"Index missing"}]\n'
+  const some = spawnSync(bin, ['saved'], { input: large, env, encoding: 'utf8' })
+  assert.deepEqual([some.stdout, some.stderr], [rows, 'Note: 1 of 3 records match.\n'])
+  invoke(['profile', 'update', 'saved', '--clear-where'])
+  assert.equal(JSON.parse(invoke(['saved'], large)).length, 3)
   // Run the first documented command exactly as an agent would copy it.
   const [example] = body.match(/^lyot --stateless .+(?= < report\.json$)/m)
   assert.equal(invoke(example.split(' ').slice(1), large).trim(),
     '{"columns":["job","error"],"rows":[["checkout","Payment timeout"],["search","Index missing"],["deploy","Health check failed"]]}')
+  // The same filter, saved while it is used, then by name alone.
+  assert.match(body, /`--save NAME`/)
+  const kept = spawnSync(bin, [...example.split(' ').slice(1).filter(a => a !== '--stateless'), '--save', 'kept'],
+    { input: large, env, encoding: 'utf8' })
+  assert.match(kept.stderr, /^Saved kept as version 1\./)
+  assert.equal(invoke(['kept'], large), kept.stdout)
+  const [sparse] = body.match(/'note\?=val'/)
+  const none = spawnSync(bin, ['--stateless', '--where', sparse.slice(1, -1)],
+    { input: '[{"id":1,"note":"val"},{"id":2}]', env, encoding: 'utf8' })
+  assert.equal(none.stderr, 'Note: 1 of 2 records match.\n')
   const [retain] = body.match(/--retain \S+(?=`)/)
   assert.ok(invoke([...example.split(' ').slice(1), ...retain.split(' ')], large).includes('"next_page":null'))
   const [where] = body.match(/--where \S+(?=`)/)
@@ -90,11 +115,11 @@ try {
     [large, command, 'completed', { exit: 1 }], [large, command, 'completed', { truncated: true }]]) {
     assert.equal(await execute(...call), large)
   }
-  const unsafe = large.replace('{', '{"warnings":["private-value"],')
+  const unsafe = JSON.stringify({ warnings: ['private-value'], ...JSON.parse(large) })
   for (const data of [unsafe, '{"private-value":', '{"a":1,"a":2}']) {
     const shown = await execute(data)
-    assert.match(shown, /^Lyot E_INVALID/)
-    assert.match(shown, /only reads.+lyot --stateless --format compact/)
+    assert.match(shown, /^Lyot E_INVALID for ci\.release\./)
+    assert.match(shown, /only reads.+`lyot try`.+without reading values.+lyot --stateless --format compact/)
     assert.ok(!shown.includes('private-value'))
   }
   assert.equal(invoke(['usage', '--json']), original)
@@ -105,7 +130,7 @@ try {
   process.env.LYOT_AWARE = '1'
   assert.equal(await (await install())(large), normal.text)
   invoke(['schema', 'learn', source, '--agent', 'test', '--reason', 'Guard the report'], large)
-  assert.match(await execute(large.replace('{', '{"unknown":true,')), /^Lyot E_DRIFT/)
+  assert.match(await execute(JSON.stringify({ unknown: true, ...JSON.parse(large) })), /^Lyot E_DRIFT/)
   process.env.LYOT_BIN = resolve(root, 'missing')
   assert.match(await (await install())(large), /^Lyot E_RUNTIME/)
   console.log('Agent results passed token, cache, omission, guard, routing, failure and concurrent session checks.')

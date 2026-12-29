@@ -481,6 +481,11 @@ fn conditions_pick_records_and_never_guess() {
         (&["extra?=x"], "2"),
         (&["extra?!=x"], "1,3"),
         (&["state=opne"], ""),
+        // Nobody has it, and the ? says that this is fine.
+        (&["gone?=x"], ""),
+        (&["gone?=null", "state=open"], "1"),
+        (&["gone?!=null"], ""),
+        (&["gone?!=x"], "1,2,3"),
     ] {
         let view = ids(wheres, "id").unwrap();
         let rows: Vec<Value> = serde_json::from_str(&view.text).unwrap();
@@ -493,7 +498,6 @@ fn conditions_pick_records_and_never_guess() {
     for (wheres, keep) in [
         (&["sate=open"][..], "id"),
         (&["state=opne"], "gone"),
-        (&["sate?!=open"], "id"),
         (&["gone=null"], "id"),
         (&["extra=x"], "id"),
         // Nothing but nulls says nothing.
@@ -849,7 +853,7 @@ fn a_rename_repair_is_refused_unless_every_guard_passes() {
         let result = old.rename(&new, &profile(&saved), "name", "title");
         assert_eq!(
             result.err().as_deref(),
-            Some("Repair needs a fixed format. Set one with --format table, compact or lines."),
+            Some(super::contract::UNFIXED),
             "format {fmt}"
         );
     }
@@ -1107,5 +1111,135 @@ fn empty_values_are_listed_and_the_document_itself_is_not() {
     assert_eq!(fields(r#"{"a":{},"b":[],"c":null}"#), ["/a", "/b", "/c"]);
     for whole in ["{}", "[]"] {
         assert!(fields(whole).is_empty(), "{whole}");
+    }
+}
+
+/// What a guarded filter says when this sample replaces the learned one.
+fn drift(before: &Value, after: &Value) -> String {
+    let known = super::contract::Shape::inspect(&before.to_string()).expect("shape");
+    let error = super::guarded(&after.to_string(), &Profile::default(), Some(&known)).unwrap_err();
+    let hidden = super::present(&after.to_string(), &Profile::default(), Some(&known), false);
+    let hidden = hidden.unwrap_err();
+    assert!(hidden.ends_with("). Output withheld."), "{hidden}");
+    assert!(!error.contains("secret-value"), "{error}");
+    error
+}
+
+#[test]
+fn drift_names_new_fields_and_likely_renames() {
+    let old = json!({"checks":[{"name":"secret-value","result":"x"}]});
+    for (row, said) in [
+        (
+            json!({"name":"a","results":"x"}),
+            r#"(2 changes): missing "checks.result"; new "checks.results". Did you mean "checks.results"? Output"#,
+        ),
+        (
+            json!({"name":"a","outcome":"secret-value"}),
+            r#"missing "checks.result"; new "checks.outcome". Output"#,
+        ),
+        (
+            json!({"nmae":"a","results":"x"}),
+            r#"Did you mean "checks.nmae" for "checks.name", "checks.results" for "checks.result"? Output"#,
+        ),
+        // It moved. Whatever is inside a new field is not counted again.
+        (
+            json!({"name":"a","meta":{"result":"x","by":["y"]}}),
+            r#"new "checks.meta". Did you mean "checks.meta.result"? Output"#,
+        ),
+        (
+            json!({"name":"a","result":"x","extra":1}),
+            r#"(1 change): new "checks.extra". Output"#,
+        ),
+        // Long and secret names are only counted.
+        (
+            json!({"name":"a","result":"x",("a_very_long_name_".repeat(5)):1,"api_token":1}),
+            "(2 changes): 2 new. Output",
+        ),
+        (
+            json!({"name":"a","result":"x","api_token":1,"b":1}),
+            r#"new "checks.b" and 1 more. Output"#,
+        ),
+    ] {
+        let text = drift(&old, &json!({"checks":[row]}));
+        assert!(text.contains(said), "{text}");
+    }
+}
+
+#[test]
+fn drift_never_lists_entries_keyed_by_data() {
+    let user = |name: &str| (name.to_owned(), json!({"plan":1,"seats":2}));
+    let users = |names: &[&str]| {
+        let entries: serde_json::Map<_, _> = names.iter().map(|n| user(n)).collect();
+        json!({"users": entries, "total": 1})
+    };
+    let text = drift(
+        &users(&["ann", "bob"]),
+        &users(&["ann", "bob", "secret-value"]),
+    );
+    assert!(text.contains("(3 changes): 3 new."), "{text}");
+    let text = drift(&json!({"total":1}), &users(&["ann", "bob"]));
+    assert!(
+        text.contains(r#"new "users"."#) && !text.contains("ann"),
+        "{text}"
+    );
+}
+
+#[test]
+fn drift_stays_short_whatever_changed() {
+    let wide = |prefix: &str| {
+        let fields = (0..900).map(|i| (format!("{prefix}{i:03}"), json!({"x": 1})));
+        Value::Object(fields.collect())
+    };
+    let text = drift(&json!([{"a": wide("old")}]), &json!([{"a": 1, "b": 2}]));
+    assert!(text.len() < 300, "{text}");
+    let text = drift(&json!([{"id": 1}]), &json!([wide("new_field_")]));
+    assert!(text.len() < 300, "{text}");
+}
+
+#[test]
+fn an_optional_condition_may_ask_for_what_no_record_has() {
+    let pod = |name: &str| {
+        json!({"metadata":{"name":name},
+            "status":{"containerStatuses":[{"state":{"running":{"startedAt":"x"}}}]}})
+    };
+    let input = json!({"items":[pod("a"), pod("b")]}).to_string();
+    let field = "status.containerStatuses.state.waiting.reason";
+    let ask = |field: &str| {
+        let wanted = format!("{field}=CrashLoopBackOff");
+        let p = json!({"rows":"/items","keep":["metadata.name"],"where":[wanted]});
+        render(&input, &profile(&p.to_string()))
+    };
+    let view = ask(&format!("{field}?")).unwrap();
+    assert_eq!(view.text, "[]");
+    let notes = view.warnings.join(" ");
+    assert!(notes.contains("0 of 2 records match."), "{notes}");
+    assert!(notes.contains("reads it as null"), "{notes}");
+    // Without the mark, a renamed field still stops. A typo gets a hint.
+    assert!(ask(field).unwrap_err().starts_with("Missing field"));
+    let typo = ask("metadata.nmae?").unwrap().warnings.join(" ");
+    assert!(typo.contains(r#"Did you mean "metadata.name"?"#), "{typo}");
+}
+
+#[test]
+fn a_shape_knows_which_views_it_can_serve() {
+    let doc = json!({"runs":[{"id":1,"a.b":2,"user":{"login":"x"},"tags":[{"k":"a"}]}]});
+    let shape = super::contract::Shape::inspect(&doc.to_string()).unwrap();
+    for (view, fits) in [
+        ("{}", true),
+        (
+            r#"{"rows":"/runs","keep":["id","a.b","user.login","tags.k"]}"#,
+            true,
+        ),
+        (
+            r#"{"rows":"/runs","keep":["id","gone?"],"where":["tags.k!=b"]}"#,
+            true,
+        ),
+        (r#"{"rows":"/runs/0","keep":["id"]}"#, true),
+        (r#"{"rows":"/runs","keep":["user.name"]}"#, false),
+        (r#"{"rows":"/runs","where":["gone=1"]}"#, false),
+        (r#"{"rows":"/runs","remove":["gone"]}"#, false),
+        (r#"{"rows":"/jobs","keep":["id"]}"#, false),
+    ] {
+        assert_eq!(shape.serves(&profile(view)), fits, "{view}");
     }
 }

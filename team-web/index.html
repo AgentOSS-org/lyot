@@ -4,39 +4,70 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#090b0a" media="(prefers-color-scheme: dark)">
 <meta name="referrer" content="no-referrer">
 <title>Lyot · Console</title>
 <link rel="icon" href="/mark.svg">
 <link rel="stylesheet" href="/app.css">
 <script src="/app.js" defer></script>
 </head>
-<body>
+<body class="login-page">
 <a class="skip" href="#main">Skip to content</a>
 <header><div class="wrap top">
   <div class="brand"><img src="/mark.svg" width="28" height="28" alt="">Lyot<span id="scope"></span></div>
   <div class="workspace-meta"></div>
   <nav aria-label="Team" hidden></nav>
   <div class="controls">
+    <span id="served" hidden></span>
     <button id="theme" type="button" class="quiet"></button>
     <button id="exit" type="button" class="quiet" hidden>Sign out</button>
   </div>
 </div></header>
+<div class="login-seam" aria-hidden="true"><div class="wrap"></div></div>
 <main id="main" class="wrap">
-  <section id="login"><div class="entry">
-    <h1 id="welcome">Opening Lyot…</h1>
-    <p id="intro"></p>
-    <form id="credentials" autocomplete="off" hidden>
-      <label for="token">Access token</label>
-      <input id="token" type="password" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="help">
-      <p id="help">Use the 64-character token from your administrator. Reloading signs you out.</p>
-      <button class="primary">Sign in</button>
-    </form>
-    <details id="first" hidden><summary>Setting up this service?</summary></details>
-    <div role="status" id="progress"></div>
-    <div role="alert" aria-live="assertive" id="failure"></div>
-    <button id="retry" hidden>Try again</button>
-    <noscript>Enable JavaScript to use the console.</noscript>
-  </div></section>
+  <section id="login">
+    <div class="login-hero" hidden>
+      <img src="/mark.svg" width="52" height="52" alt="">
+      <h1>Review what your team’s <span>agents read.</span></h1>
+      <p>Lyot trims command output to the fields an agent needs. Approve each filter here and every teammate can sync it.</p>
+    </div>
+    <div class="login-side"><div class="login-card">
+      <h2 id="welcome" aria-level="1">Opening Lyot…</h2>
+      <code id="place" hidden></code>
+      <p id="intro"></p>
+      <div id="fresh"></div>
+      <form id="credentials" method="post" action="/" hidden>
+        <label for="handle">Handle</label>
+        <input id="handle" name="handle" type="text" autocomplete="username" required maxlength="96" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="failure">
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required aria-describedby="failure">
+        <button class="primary">Sign in</button>
+      </form>
+      <div role="alert" aria-live="assertive" id="failure"></div>
+      <div role="status" id="progress"></div>
+      <details id="forgot" name="help" hidden><summary>Reset a password</summary></details>
+      <details id="bearer" name="help" hidden><summary>Sign in with a CLI access token instead</summary>
+        <form id="exchange" method="post" action="/" autocomplete="off">
+          <label for="token">Access token</label>
+          <input id="token" type="password" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="failure help">
+          <p id="help">The 64-character token from your administrator. This page does not keep it.</p>
+          <button>Sign in with token</button>
+        </form>
+      </details>
+      <details id="first" name="help" hidden><summary>Setting up this service?</summary></details>
+      <button id="retry" hidden>Try again</button>
+      <noscript>Enable JavaScript to use the console.</noscript>
+    </div></div>
+    <div class="login-facts" hidden>
+      <ul>
+        <li><h2>Token difference first</h2><p>Compare the rules and the token counts before anyone syncs a change.</p></li>
+        <li><h2>No self-approval</h2><p>Reviewers and admins publish. Nobody can approve their own proposal.</p></li>
+        <li><h2>Raw JSON stays local</h2><p>This service stores filters, reasons and counts. Command output never reaches it.</p></li>
+      </ul>
+      <div id="connect"><h2>Connect from the CLI</h2></div>
+    </div>
+  </section>
   <div id="console" hidden>
     <div class="headline"><div class="where">
       <h1 id="title" tabindex="-1"></h1>
@@ -48,10 +79,18 @@
     <div id="work"></div>
   </div>
 </main>
+<div class="login-seam" aria-hidden="true"><div class="wrap"></div></div>
+<footer><div class="wrap"><span id="reach">Lyot</span><span>Apache 2.0 + CLA</span></div></footer>
 <dialog aria-labelledby="question" aria-describedby="summary">
   <h2 id="question"></h2>
   <p id="summary"></p>
+  <div id="why" hidden>
+    <label for="reason">Reason (optional)</label>
+    <textarea id="reason" rows="3" autocomplete="off" aria-describedby="shared"></textarea>
+    <p id="shared">Everyone in the project can read it beside the decision.</p>
+  </div>
   <div class="actions"><button id="cancel" autofocus>Cancel</button><button id="confirm"></button></div>
 </dialog>
+<dialog id="panel" aria-labelledby="panel-title"></dialog>
 </body>
 </html>

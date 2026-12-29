@@ -6,7 +6,7 @@
 <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
 <meta property="og:description" content="Teach a shell agent to extract failed jobs from a large release report and add the run IDs it needs for logs."><meta property="og:image:alt" content="Lyot filters a synthetic build report from 8,826 to 30 tokens, keeping job names and errors."><meta property="og:title" content="Agent workflows · Lyot"><meta property="og:image" content="https://lyot.dev/brand/og-card.png"><meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="https://lyot.dev/agents"><link rel="icon" href="/brand/mark.svg">
-<link rel="stylesheet" href="/assets/site-e6e162369b.css"><script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "name": "Agent workflows", "description": "Teach a shell agent to extract failed jobs from a large release report and add the run IDs it needs for logs.", "url": "https://lyot.dev/agents"}</script><script defer src="/assets/demo-99eba6484d.js"></script>
+<link rel="stylesheet" href="/assets/site-51d6281576.css"><script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "name": "Agent workflows", "description": "Teach a shell agent to extract failed jobs from a large release report and add the run IDs it needs for logs.", "url": "https://lyot.dev/agents"}</script><script defer src="/assets/demo-1c154589b6.js"></script>
 </head><body><a class="skip" href="#main">Skip to content</a><header><a href="/" class="brand"><picture><source media="(prefers-color-scheme:dark)" srcset="/brand/logo.reverse.svg"><img src="/brand/logo.svg" width="108" height="36" alt="Lyot"></picture></a>
 <nav aria-label="Main"><a href="/features">Features</a><a href="/agents" aria-current="page">Agents</a><a href="/teams">Teams</a><a href="/docs">Docs</a><a href="/security">Security</a></nav>
 <a class="guide" href="/#compare">Try the filter <span aria-hidden="true">→</span></a></header>
@@ -15,6 +15,7 @@
 <div><h1>Find the logs for a failed build.</h1>
 <p>Your agent can see that the deployment failed its health check. Which run should it open? Add the run IDs to find out.</p>
 <p>The <a href="/#compare">8,826-token report</a> already groups failed jobs under <code>/failures</code>. The filter selects that array. It doesn’t infer which jobs failed.</p>
+<p>The same habit took ten API calls from $1.45 to $0.21 in a live test. <a href="/#cost">See the measurements →</a></p>
 <p><a href="/docs#agents">Give your agent the CLI instructions →</a></p></div>
 <div class="answer" id="filtered" tabindex="-1" data-original="8826" data-basic="30" data-logs="41">
     <div class="bar"><strong>What your agent gets</strong><button id="add-run" type="button" aria-pressed="false" hidden>+ Add run IDs</button></div>
@@ -38,13 +39,18 @@ lyot usage</pre>
 <pre class="result">2 calls · 17652 original → 71 filtered · 17581 saved</pre>
 <details><summary>Inspect and undo the edit</summary><pre>lyot profile changes ci.release
 lyot undo ci.release <span class="word">--agent</span> triage <span class="word">--reason</span> "Resume summary view"</pre></details></div></section>
+<section class="walk" id="setup"><div><h2>Teach your agent once.</h2><p>One command puts a short skill where your agents look for it. It covers Claude Code, Codex, OpenCode, Cursor, Gemini CLI and Antigravity.</p><p>The skill is 416 tokens. It shows your agent how to look at a new response, save a filter and reuse it.</p></div>
+<div class="steps"><h3>Install the skill</h3><pre data-copy="Copy agent setup command">lyot skill install</pre>
+<p>Run it again after an update. It leaves a copy you edited alone. To share the skill with a repository, add <code><span class="word">--project</span></code> and commit the files.</p>
+<h3>See what it writes first</h3><pre>lyot skill install <span class="word">--dry-run</span>
+lyot skill status</pre><p><code><span class="word">--dry-run</span></code> lists the files it would write. <code>lyot skill uninstall</code> removes them.</p></div></section>
 <section class="walk"><div><h2>Let the agent use its usual commands.</h2><p>Connect a trusted JSON command once with the optional OpenCode hook. The agent sees the smaller result and a one-time hint when the savings cover it. It can ask <code>lyot more</code> about missing fields or tune future results. No background service is required.</p><a href="/teams">Share a reviewed change →</a></div>
 <div class="steps"><h3>Try three views of the same command</h3>
 <p>Run the offline hook demo with Node.js from a built checkout. It uses a temporary workspace and a simulated host. No model or credentials are needed.</p>
 <pre>node examples/agent_demo.mjs ./target/release/lyot</pre>
 <p>Look for <strong>48 tokens</strong> with the first hint, <strong>30</strong> on the next call and <strong>41</strong> after the agent adds run IDs. Only connect tools whose <a href="/security#automatic-views">entire output is safe to share</a>.</p>
 <h3>A task to give your agent</h3>
-<blockquote>Read <code>lyot skill --full</code> for this exercise. Use examples/build-report.json in a fresh workspace. Identify the release blockers from the failures array, then show the run ID for the deployment failure. Record the reason for each profile edit and compare token costs. Keep the work local.</blockquote>
+<blockquote>Read <code>lyot skill <span class="word">--full</span></code> for this exercise. Use examples/build-report.json in a fresh workspace. Identify the release blockers from the failures array, then show the run ID for the deployment failure. Record the reason for each profile edit and compare token costs. Keep the work local.</blockquote>
 <p>Check for <strong>deploy · Health check failed · 7843</strong>. With unfamiliar inputs, inspect errors and pagination before you choose fields. A budget failure means the answer is incomplete.</p></div></section></main>
 <footer>
 <nav aria-label="Footer"><a href="/#compare">Try the filter</a><a href="https://get.lyot.dev/">Sample files</a><a href="/docs">Guide</a><a href="/privacy">Privacy</a></nav>

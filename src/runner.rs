@@ -5,8 +5,11 @@ use std::{
     ffi::OsString,
     io::{self, Read},
     path::Path,
-    process::{ChildStdout, Command, Stdio},
-    sync::mpsc::{Receiver, RecvTimeoutError, sync_channel},
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex, PoisonError,
+        mpsc::{Receiver, RecvTimeoutError, channel, sync_channel},
+    },
     time::{Duration, Instant},
 };
 
@@ -119,7 +122,116 @@ pub fn source(args: &[OsString]) -> Match {
 
 const TERMINAL: &str = "Command stopped because it asked for the terminal, which lyot run keeps for itself. Give it its input with a pipe or < FILE, or run it without lyot first if it asks a question.";
 
-pub fn capture(args: &[OsString], seconds: u64) -> Result<String, String> {
+/// How the command ended, for the reader of an error.
+#[derive(Debug, Default)]
+pub struct Child {
+    /// Nothing if it did not start, or if a signal or Lyot stopped it.
+    pub exit: Option<i32>,
+    /// The end of its stderr, safe to print. Only if somebody asked for it.
+    pub stderr: Option<String>,
+}
+
+/// Most of stderr that is ever shown, and what is held to find that end.
+const TAIL_LINES: usize = 20;
+const TAIL_BYTES: usize = 2 * 1024;
+const TAIL_HELD: usize = 4 * TAIL_BYTES;
+
+/// The last lines of what a program wrote. It is not JSON and nobody checked
+/// it, so what could change a screen is escaped.
+fn tail(data: &[u8]) -> String {
+    let mut lines = Vec::new();
+    let mut room = TAIL_BYTES;
+    let text = String::from_utf8_lossy(data);
+    for line in text.trim_end().lines().rev().take(TAIL_LINES) {
+        let mut shown = String::new();
+        for c in line.trim_end().chars() {
+            if c == '\t' {
+                shown.push(' ');
+            } else if engine::unsafe_char(c) {
+                shown.extend(c.escape_unicode());
+            } else {
+                shown.push(c);
+            }
+        }
+        if shown.len() > room {
+            // The end of a line that is too long still says the most.
+            let mut start = shown.len() - room;
+            while !shown.is_char_boundary(start) {
+                start += 1;
+            }
+            lines.push(shown.split_off(start));
+            break;
+        }
+        room -= shown.len();
+        lines.push(shown);
+        room = room.saturating_sub(1);
+    }
+    lines.reverse();
+    lines.join("\n")
+}
+
+/// Keeps the end of a stream while a thread reads it to its end, so that the
+/// program can never block on it.
+struct Tail {
+    data: Arc<Mutex<Vec<u8>>>,
+    over: Receiver<()>,
+}
+
+impl Tail {
+    fn of(mut pipe: impl Read + Send + 'static) -> Result<Self, String> {
+        let data = Arc::new(Mutex::new(Vec::new()));
+        let (send, over) = channel();
+        let held = Arc::clone(&data);
+        std::thread::Builder::new()
+            .spawn(move || {
+                let mut buf = [0_u8; 4096];
+                loop {
+                    match pipe.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
+                            held.extend_from_slice(&buf[..n]);
+                            let extra = held.len().saturating_sub(TAIL_HELD);
+                            held.drain(..extra);
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
+                        Err(_) => break,
+                    }
+                }
+                let _ = send.send(());
+            })
+            .map_err(|_| "Cannot monitor command output.")?;
+        Ok(Self { data, over })
+    }
+
+    /// A process that the command left behind can hold the stream open, so
+    /// this does not wait for its end for long.
+    fn end(self) -> String {
+        let _ = self.over.recv_timeout(Duration::from_millis(500));
+        tail(&self.data.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// Someone quoted a whole command line. Lyot starts one program without a
+/// shell, so it says how to write that instead. It never repeats the line.
+fn unstarted(cmd: &OsString, alone: bool) -> String {
+    let text = cmd.to_string_lossy();
+    if alone && text.contains(['|', ';', '&', '<', '>', '$', '`']) {
+        return "lyot run takes one program, not a shell pipeline. For a pipe: your-command | lyot --keep a,b".into();
+    }
+    if alone && text.trim().contains(' ') {
+        return "lyot run takes a program and its arguments, not one quoted line. Leave out the quotes: lyot run -- PROGRAM ARGS".into();
+    }
+    "Command could not start. Check PATH and executable permissions.".into()
+}
+
+/// Run a command once and return its stdout. `child` learns how it ended.
+pub fn capture(
+    args: &[OsString],
+    seconds: u64,
+    show_stderr: bool,
+    report: &mut Child,
+) -> Result<String, String> {
     let Some((cmd, argv)) = args.split_first() else {
         return Err("Supply a command after --.".into());
     };
@@ -138,14 +250,20 @@ pub fn capture(args: &[OsString], seconds: u64) -> Result<String, String> {
         .env_remove("FIELDKEEP_TEAM_TOKEN_FILE")
         .stdin(Stdio::inherit())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(if show_stderr {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
     let mut child = tree
         .start(&mut command)
-        .map_err(|_| "Command could not start. Check PATH and executable permissions.")?;
+        .map_err(|_| unstarted(cmd, argv.is_empty()))?;
+    let mut stderr = None;
     let mut ended = false;
     let result = (|| -> Result<Vec<u8>, String> {
         let pipe = child.stdout.take().ok_or("Could not capture stdout.")?;
         let chunks = read(pipe)?;
+        stderr = child.stderr.take().map(Tail::of).transpose()?;
         let mut data = Vec::new();
         let mut open = true;
         loop {
@@ -178,12 +296,17 @@ pub fn capture(args: &[OsString], seconds: u64) -> Result<String, String> {
             {
                 Some(status) => {
                     ended = true;
+                    report.exit = status.code();
                     if status.success() {
                         return Ok(data);
                     }
-                    return Err(format!(
-                        "Command failed ({status}). Discarded output. Check the producer separately."
-                    ));
+                    return Err(if show_stderr {
+                        format!("Command failed ({status}). Discarded stdout.")
+                    } else {
+                        format!(
+                            "Command failed ({status}). Discarded stdout and stderr. If it is safe to run again, lyot run --show-stderr prints the end of stderr."
+                        )
+                    });
                 }
                 None if tree.waits_for_terminal(&child) => return Err(TERMINAL.into()),
                 None => std::thread::sleep(Duration::from_millis(2)),
@@ -196,12 +319,13 @@ pub fn capture(args: &[OsString], seconds: u64) -> Result<String, String> {
     } else {
         tree.kill(&mut child);
     }
+    report.stderr = stderr.map(Tail::end).filter(|text| !text.is_empty());
     engine::text(result?).ok_or_else(|| "Command returned invalid UTF-8.".into())
 }
 
 // A read cannot be interrupted on every system, so it gets a thread. The
 // thread ends with the pipe, or with this process.
-fn read(mut pipe: ChildStdout) -> Result<Receiver<io::Result<Vec<u8>>>, String> {
+fn read(mut pipe: impl Read + Send + 'static) -> Result<Receiver<io::Result<Vec<u8>>>, String> {
     let (send, chunks) = sync_channel(4);
     std::thread::Builder::new()
         .spawn(move || {
@@ -565,16 +689,37 @@ mod tests {
             .chain([line])
             .map(OsString::from)
             .collect();
-        capture(&args, seconds)
+        capture(&args, seconds, false, &mut Child::default())
     }
 
     #[test]
     fn captures_output_and_reports_failure() {
         assert_eq!(run("echo {}", 60).unwrap().trim(), "{}");
         let error = run("echo {}&& exit 3", 60).unwrap_err();
-        assert!(error.contains("Discarded output"), "{error}");
+        assert!(error.contains("Discarded stdout and stderr."), "{error}");
         let missing = [OsString::from("lyot-no-such-program")];
-        assert!(capture(&missing, 60).unwrap_err().contains("PATH"));
+        let mut child = Child::default();
+        let error = capture(&missing, 60, true, &mut child).unwrap_err();
+        assert!(error.contains("PATH") && child.exit.is_none(), "{error}");
+    }
+
+    #[test]
+    fn the_end_of_stderr_is_short_and_safe_to_print() {
+        assert_eq!(tail(b""), "");
+        assert_eq!(
+            tail(b"one\r\n\x1b[31mtwo\x07\xff\n\n"),
+            "one\n\\u{1b}[31mtwo\\u{7}\u{fffd}"
+        );
+        let many: String = (0..100).map(|n| format!("line {n}\n")).collect();
+        let shown = tail(many.as_bytes());
+        assert!(shown.starts_with("line 80\n") && shown.ends_with("\nline 99"));
+        for long in ["\u{e9}".repeat(4000), "\u{1b}".repeat(4000)] {
+            let shown = tail(format!("start {long} end").as_bytes());
+            assert!(shown.len() <= TAIL_BYTES && shown.ends_with(" end"));
+            assert!(shown.len() > TAIL_BYTES - 4, "{}", shown.len());
+        }
+        let lines = tail(format!("{}\n", "x".repeat(300)).repeat(30).as_bytes());
+        assert!(lines.len() <= TAIL_BYTES, "{}", lines.len());
     }
 
     #[test]

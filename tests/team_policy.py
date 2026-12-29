@@ -5,10 +5,12 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import socket
 import sqlite3
 import subprocess
 import sys
 from threading import Barrier
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +71,32 @@ class TeamPolicy(unittest.TestCase):
                 self.check(expected, "alice", "propose", proposal(), headers)
         self.assertEqual(self.state()["proposals"], [])
 
+    def test_an_early_refusal_reaches_a_client_that_still_sends(self):
+        # Closing with bytes unread resets the connection. Windows then drops the answer.
+        secret = "Bearer " + self.lab.tokens["alice"]
+        size, piece = 256 * 1024, b" " * 4096
+        for expected, kind, token in [(415, "text/plain", secret), (401, "application/json", "Bearer none"),
+                                      (413, "application/json", secret)]:
+            for late in (False, True):
+                with self.subTest(status=expected, late=late), socket.create_connection(
+                        ("127.0.0.1", int(self.lab.port)), timeout=8) as conn:
+                    conn.sendall((f"POST /api/propose HTTP/1.1\r\nHost: 127.0.0.1:{self.lab.port}\r\n"
+                                  f"Content-Type: {kind}\r\nAuthorization: {token}\r\n"
+                                  f"Content-Length: {size}\r\n\r\n").encode())
+                    first = b""
+                    if late and expected != 413:  # That one needs a body to refuse.
+                        first = conn.recv(12)
+                    for _ in range(size // len(piece)):
+                        conn.sendall(piece)
+                        if late:
+                            time.sleep(0.001)
+                    # The whole answer, then an end in order and no reset.
+                    while chunk := conn.recv(65536):
+                        first += chunk
+                    self.assertTrue(first.startswith(b"HTTP/1.1 %d" % expected), first[:80])
+                    self.assertTrue(first.endswith(b"}"), first[-80:])
+        self.assertEqual(self.state()["proposals"], [])
+
     def test_temporary_storage_contention_is_retryable(self):
         # Watch retries 429 responses. A lock is temporary, even for a valid token.
         path = self.lab.root / "server" / "teams" / "builds.sqlite3"
@@ -100,6 +128,66 @@ class TeamPolicy(unittest.TestCase):
             conn.send(body)
             self.assertEqual(conn.getresponse().status, 401)
         self.assertEqual(self.state()["proposals"], [])
+
+    @unittest.skipIf(os.name == "nt", "Windows has no hidden prompt here")
+    def test_the_host_prompt_hides_the_password_and_restores_the_terminal(self):
+        import pty
+        import select
+        import termios
+
+        def ask(*answers):
+            master, screen = pty.openpty()
+            os.set_blocking(master, False)
+
+            def read(seconds):
+                try:
+                    return os.read(master, 1024) if select.select([master], [], [], seconds)[0] else b""
+                except OSError:  # Also BlockingIOError: nothing to read after all.
+                    return b""
+
+            shown = b""
+            try:
+                before = termios.tcgetattr(screen)
+                with subprocess.Popen([self.lab.server, "team", "user", "password", "alice"], stdin=screen,
+                                      stdout=screen, stderr=screen, env=self.lab.env("server")) as proc:
+                    try:
+                        for question, answer in answers:
+                            late = time.monotonic() + 20
+                            while question not in shown:
+                                self.assertLess(time.monotonic(), late, shown)
+                                shown += read(0.05)
+                            os.write(master, answer)
+                        # Keep reading: macOS holds a program back until its output has been read.
+                        late = time.monotonic() + 20
+                        while proc.poll() is None and time.monotonic() < late:
+                            shown += read(0.05)
+                        code = proc.wait(timeout=1)
+                    finally:
+                        proc.kill()
+                while more := read(0.2):
+                    shown += more
+                self.assertEqual(termios.tcgetattr(screen), before)
+            finally:
+                # This order: macOS waits when the program's end closes before ours.
+                os.close(master)
+                os.close(screen)
+            return code, shown
+
+        new, again, secret = b"New password: ", b"Repeat the password: ", b"typed in secret"
+        for code, message, answers in [
+            (0, b"Set the password of alice", [(new, b"x\x15" + secret + b"!\x7f\r"), (again, secret + b"\r")]),
+            (1, b"differ. Nothing changed.", [(new, secret + b"\r"), (again, b"something else\r")]),
+            (1, b"at least 10 characters", [(new, b"short\r")]),
+            (1, b"Cancelled. Nothing changed.", [(new, secret + b"\x03")]),
+        ]:
+            with self.subTest(message=message):
+                result, shown = ask(*answers)
+                self.assertEqual(result, code, shown)
+                self.assertIn(message, shown)
+                self.assertNotIn(b"secret", shown)
+        origin = {"Origin": self.lab.url.rstrip("/")}
+        login = {"handle": "alice", "password": secret.decode()}
+        self.assertEqual(self.check(200, None, "auth/login", login, origin)["user"], "alice")
 
     def test_access_boundaries_rotation_and_revocation(self):
         self.check(401, None, "state")
@@ -214,8 +302,18 @@ class TeamPolicy(unittest.TestCase):
                 self.check(403, user, "review", {"id": pending, "approve": approve})
         self.assertEqual(self.state()["revisions"], [])
         self.check(200, "riley", "review", {"id": pending, "approve": False})
-        self.check(409, "riley", "review", {"id": pending, "approve": True})
+        decided = self.check(409, "riley", "review", {"id": pending, "approve": True})
+        self.assertIn("already decided", str(decided))
         self.assertEqual(self.state()["proposals"][0]["status"], "rejected")
+        # An id that never was is not a conflict. Only a reviewer learns that.
+        for approve in (True, False):
+            self.check(404, "riley", "review", {"id": 99, "approve": approve})
+            self.check(403, "alice", "review", {"id": 99, "approve": approve})
+        for command in (("reject", "99", "--reason", "x"), ("approve", "99")):
+            error = self.lab.run("riley", "team", *command, success=False)["error"]
+            self.assertEqual(error["code"], "E_ABSENT")
+            self.assertIn("Proposal not found", error["message"])
+            self.assertIn("lyot team state", error["hint"])
         self.assertEqual(self.state()["revisions"], [])
 
     def race_decisions(self, ids, approvals):

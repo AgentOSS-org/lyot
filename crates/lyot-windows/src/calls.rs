@@ -13,7 +13,7 @@ use std::{
     sync::OnceLock,
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE},
+    Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation},
     Security::{
         DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetTokenInformation,
         OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
@@ -143,6 +143,22 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
     // SAFETY: `name` ends in a zero and has no other. `rules` points to a
     // complete descriptor in `words`. Both outlive the call.
     done(unsafe { CreateDirectoryW(name.as_ptr(), &rules) })
+}
+
+/// Keep the input and output of this process from the programs it starts.
+/// Whoever reads that output would otherwise wait for those to end too.
+pub fn keep_output() -> io::Result<()> {
+    let handles = [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ];
+    for handle in handles.into_iter().filter(|h| !h.is_null()) {
+        // SAFETY: The handle belongs to this process, which never closes it.
+        // The call only changes whether other processes get a copy.
+        done(unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) })?;
+    }
+    Ok(())
 }
 
 /// Ties every process started from now on to this one. If this process ends

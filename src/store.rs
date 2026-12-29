@@ -14,6 +14,12 @@ mod files;
 mod guards;
 pub use guards::{Guard, Snapshot, Stamp};
 mod history;
+mod members;
+pub use members::{
+    BAD_TOKEN, Caller, Change, Changed, Credential, DENIED, EXISTS, LAST_ADMIN, NO_MEMBER, Opened,
+    Principal, REVOKED, SESSION_SECONDS, SIGNED_OUT, Target, WRONG_PASSWORD,
+};
+pub mod password;
 mod profiles;
 pub use profiles::agent_note;
 mod recap;
@@ -66,6 +72,13 @@ fn label(value: &str) -> Result<()> {
         return Err("Use 1 to 96 ASCII letters, digits, dots, hyphens or underscores, starting with a letter or digit.".into());
     }
     Ok(())
+}
+
+/// The folder for the record and the log of a team service in the background.
+/// None if it does not exist and `make` is false.
+pub fn run_folder(project: &str, make: bool) -> Result<Option<std::path::PathBuf>> {
+    label(project)?;
+    files::run_folder(make)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -142,6 +155,20 @@ impl Store {
     /// Only open this workspace's database. An invalid name never touches disk.
     pub fn open(workspace: &str) -> Result<Self> {
         Self::open_at(&files::home()?, workspace)
+    }
+
+    /// Whether a view of this source would run on its options alone: its data
+    /// can be opened, and holds neither a filter nor a guard for it. A
+    /// workspace that does not exist yet is not made.
+    pub fn untouched(workspace: &str, source: &str) -> bool {
+        let found = files::home().and_then(|home| files::probe(&home, workspace));
+        match found {
+            Ok(true) => Self::open(workspace)
+                .and_then(|db| db.snapshot(source))
+                .is_ok_and(|s| s.profile.is_none() && s.guard.is_none()),
+            Ok(false) => true,
+            Err(_) => false,
+        }
     }
 
     fn open_at(home: &Path, workspace: &str) -> Result<Self> {
