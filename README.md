@@ -171,7 +171,7 @@ Fields: job, state
 
 ## Benchmarks
 
-**In every test, the Lyot CLI cut what the model reads by more than 90% against raw JSON. Against an agent that already uses `jq` well, tokens and cost are about even.** What Lyot adds there is the error when a field goes missing, and filters you can save and share.
+**In every test, the Lyot CLI cut what the model reads by more than 90% against raw JSON. Against `jq`, Lyot cut API cost 28% and shell output 59% in the 10-call live test (unguided `jq`), and printed 31% less overall (56% less in Round 2) on GPT-6.3-Astra against guided `jq`, while 20-call API cost was close across both models.** What Lyot adds there is the error when a field goes missing, and filters you can save and share.
 
 ### Live: twenty calls in two rounds, two models
 

@@ -132,27 +132,45 @@ class TeamPolicy(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "Windows has no hidden prompt here")
     def test_the_host_prompt_hides_the_password_and_restores_the_terminal(self):
         import pty
+        import select
         import termios
 
         def ask(*answers):
             master, screen = pty.openpty()
-            before = termios.tcgetattr(screen)
+            os.set_blocking(master, False)
+
+            def read(seconds):
+                try:
+                    return os.read(master, 1024) if select.select([master], [], [], seconds)[0] else b""
+                except OSError:  # Also BlockingIOError: nothing to read after all.
+                    return b""
+
             shown = b""
-            with subprocess.Popen([self.lab.server, "team", "user", "password", "alice"], stdin=screen,
-                                  stdout=screen, stderr=screen, env=self.lab.env("server")) as proc:
-                for question, answer in answers:
-                    while question not in shown:
-                        shown += os.read(master, 1024)
-                    os.write(master, answer)
-                code = proc.wait(timeout=20)
-            self.assertEqual(termios.tcgetattr(screen), before)
-            os.close(screen)
             try:
-                while chunk := os.read(master, 1024):
-                    shown += chunk
-            except OSError:
-                pass  # Linux reports the closed end this way.
-            os.close(master)
+                before = termios.tcgetattr(screen)
+                with subprocess.Popen([self.lab.server, "team", "user", "password", "alice"], stdin=screen,
+                                      stdout=screen, stderr=screen, env=self.lab.env("server")) as proc:
+                    try:
+                        for question, answer in answers:
+                            late = time.monotonic() + 20
+                            while question not in shown:
+                                self.assertLess(time.monotonic(), late, shown)
+                                shown += read(0.05)
+                            os.write(master, answer)
+                        # Keep reading: macOS holds a program back until its output has been read.
+                        late = time.monotonic() + 20
+                        while proc.poll() is None and time.monotonic() < late:
+                            shown += read(0.05)
+                        code = proc.wait(timeout=1)
+                    finally:
+                        proc.kill()
+                while more := read(0.2):
+                    shown += more
+                self.assertEqual(termios.tcgetattr(screen), before)
+            finally:
+                # This order: macOS waits when the program's end closes before ours.
+                os.close(master)
+                os.close(screen)
             return code, shown
 
         new, again, secret = b"New password: ", b"Repeat the password: ", b"typed in secret"
