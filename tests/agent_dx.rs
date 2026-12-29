@@ -627,3 +627,25 @@ fn a_warning_from_a_command_that_works_stays_off_stdout() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(err.matches("noise").count(), 20);
 }
+
+#[test]
+fn a_limit_out_of_range_is_refused_before_asking_to_confirm_it() {
+    let lab = Lab::new();
+    for (args, said) in [
+        (&["--max-entries", "0"][..], "between 1 and 10000 entries"),
+        (&["--max-entries", "10001"], "between 1 and 10000 entries"),
+        (&["--retention-hours", "721"], "between 0 and 720 hours"),
+        (
+            &["--retention-hours", "721", "--max-entries", "5"],
+            "between 0 and 720 hours",
+        ),
+    ] {
+        for yes in [&[][..], &["--yes"]] {
+            let error = lab.refused(&[&["settings"], args, yes].concat(), "", 2);
+            assert!(error.contains(said), "{args:?}: {error}");
+            assert!(!error.contains("Pass --yes"), "{args:?}: {error}");
+        }
+    }
+    let error = lab.refused(&["settings", "--max-entries", "5"], "", 2);
+    assert!(error.contains("Pass --yes"), "{error}");
+}

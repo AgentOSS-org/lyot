@@ -1007,6 +1007,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             }
             let hours = retention_hours.unwrap_or(old.retention_hours);
             let limit = max_entries.unwrap_or(old.max_entries);
+            Store::check_limits(*retention_hours, limit)?;
             if !yes
                 && (hours < old.retention_hours
                     || limit < old.max_entries
