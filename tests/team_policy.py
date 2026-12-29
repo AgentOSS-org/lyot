@@ -5,10 +5,12 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import socket
 import sqlite3
 import subprocess
 import sys
 from threading import Barrier
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +69,32 @@ class TeamPolicy(unittest.TestCase):
         ]:
             with self.subTest(header=next(iter(headers))):
                 self.check(expected, "alice", "propose", proposal(), headers)
+        self.assertEqual(self.state()["proposals"], [])
+
+    def test_an_early_refusal_reaches_a_client_that_still_sends(self):
+        # Closing with bytes unread resets the connection. Windows then drops the answer.
+        secret = "Bearer " + self.lab.tokens["alice"]
+        size, piece = 256 * 1024, b" " * 4096
+        for expected, kind, token in [(415, "text/plain", secret), (401, "application/json", "Bearer none"),
+                                      (413, "application/json", secret)]:
+            for late in (False, True):
+                with self.subTest(status=expected, late=late), socket.create_connection(
+                        ("127.0.0.1", int(self.lab.port)), timeout=8) as conn:
+                    conn.sendall((f"POST /api/propose HTTP/1.1\r\nHost: 127.0.0.1:{self.lab.port}\r\n"
+                                  f"Content-Type: {kind}\r\nAuthorization: {token}\r\n"
+                                  f"Content-Length: {size}\r\n\r\n").encode())
+                    first = b""
+                    if late and expected != 413:  # That one needs a body to refuse.
+                        first = conn.recv(12)
+                    for _ in range(size // len(piece)):
+                        conn.sendall(piece)
+                        if late:
+                            time.sleep(0.001)
+                    # The whole answer, then an end in order and no reset.
+                    while chunk := conn.recv(65536):
+                        first += chunk
+                    self.assertTrue(first.startswith(b"HTTP/1.1 %d" % expected), first[:80])
+                    self.assertTrue(first.endswith(b"}"), first[-80:])
         self.assertEqual(self.state()["proposals"], [])
 
     def test_temporary_storage_contention_is_retryable(self):
