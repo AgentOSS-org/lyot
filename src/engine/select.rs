@@ -150,6 +150,17 @@ fn partly(node: &Node<'_>, path: &str) -> bool {
     }
 }
 
+/// Whether any object in this input has a field that this name could mean.
+pub(super) fn mentions(node: &Node<'_>, name: &str) -> bool {
+    match node {
+        Node::Array(items) => items.iter().any(|item| mentions(item, name)),
+        Node::Object(fields) => {
+            partly(node, name) || fields.values().any(|inner| mentions(inner, name))
+        }
+        _ => false,
+    }
+}
+
 /// Whether there is a value. For a path that crosses a list, one entry with a
 /// value is enough.
 fn present(value: &Value<'_>) -> bool {
@@ -242,6 +253,13 @@ pub(super) fn readable(text: &str) -> bool {
     condition(text).is_some()
 }
 
+/// Whether this compares by size or by pattern, as in age>=5. Lyot would read
+/// age> as the name of the field.
+pub fn compares(text: &str) -> bool {
+    text.split_once('=')
+        .is_some_and(|(field, _)| field.ends_with(['>', '<', '~']))
+}
+
 impl<'a> Condition<'a> {
     pub fn all(p: &'a Profile, records: &[Node<'_>]) -> Vec<Self> {
         let parts = p.wheres.iter().filter_map(|text| condition(text));
@@ -259,6 +277,29 @@ impl<'a> Condition<'a> {
                 }
             })
             .collect()
+    }
+
+    /// The same condition for records that may lack the field. Never says what
+    /// it compares with.
+    pub fn allowing(&self) -> String {
+        let sign = if self.equal { "=" } else { "!=" };
+        format!("{}?{sign}...", self.column.path)
+    }
+
+    /// Whether the value holds what looks like one more condition, as in
+    /// a=1,b=2. Quotes around it say that it is text.
+    pub fn joined(&self, records: &[Node<'_>]) -> bool {
+        let Wanted::Bare(value, _) = self.value else {
+            return false;
+        };
+        let known = |text: &str| {
+            let field = text.split_once('=').map(|(field, _)| field.trim());
+            let field = field.map(|f| f.strip_suffix('!').unwrap_or(f));
+            field.is_some_and(|f| records.iter().any(|r| partly(r, f) || partly(r, bare(f))))
+        };
+        value
+            .match_indices(',')
+            .any(|(i, _)| known(&value[i + 1..]))
     }
 
     /// Whether this value passes. Nothing means that it cannot be compared.

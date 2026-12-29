@@ -11,7 +11,7 @@ use std::{
 };
 
 const LINKED: &str = "The path to the Lyot data folder includes a link or a file. Set LYOT_HOME to the real path of a folder.";
-const NOT_PRIVATE: &str = "Other accounts can open the Lyot data folder. Set LYOT_HOME to a folder that does not exist yet, and Lyot creates a private one.";
+const NOT_PRIVATE: &str = "Other accounts can open the Lyot data folder. Set LYOT_HOME to a folder that does not exist yet, and Lyot creates a private one. Or add --stateless to run without saving.";
 const BAD_FILE: &str = "Other accounts can open a file in the Lyot data folder, or a file there is a link. Set LYOT_HOME to a folder that does not exist yet, and Lyot creates a private one.";
 const LOCK: &str = "setup.lock";
 
@@ -76,6 +76,14 @@ impl Folder {
             lock,
             _open: folder,
         })
+    }
+
+    /// Fails if an existing folder cannot be used. A missing one stays missing.
+    pub(super) fn probe(path: &Path) -> Result<()> {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == ErrorKind::NotFound && path.is_absolute() => Ok(()),
+            _ => Self::open(path).map(drop),
+        }
     }
 
     /// Dropping the folder releases the lock.

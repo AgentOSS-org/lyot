@@ -22,8 +22,7 @@ mod windows;
 use windows::{Folder, base};
 
 const BAD_HOME: &str = "Set HOME or LYOT_HOME to an absolute path without .. in it.";
-const NO_ACCESS: &str =
-    "Unable to open or create the Lyot data directory. Check that you own HOME or LYOT_HOME.";
+const NO_ACCESS: &str = "Unable to open or create the Lyot data directory. Check that you own HOME or LYOT_HOME. Or add --stateless to run without saving.";
 
 pub(super) fn home() -> Result<PathBuf> {
     if let Some(path) = crate::compat::local("HOME") {
@@ -116,6 +115,14 @@ fn wait(before: i32) -> bool {
     let pause = usize::try_from(before).ok().and_then(|n| pause.get(n));
     std::thread::sleep(left.min(Duration::from_millis(*pause.unwrap_or(&100))));
     !left.is_zero()
+}
+
+/// Whether this workspace has a database. Fails where `open` could not make
+/// one, and makes nothing itself.
+pub(super) fn probe(home: &Path, workspace: &str) -> Result<bool> {
+    let home = &crate::os::real(home);
+    Folder::probe(home)?;
+    Ok(std::fs::symlink_metadata(home.join(format!("{workspace}.sqlite3"))).is_ok())
 }
 
 pub(super) fn open(home: &Path, workspace: &str) -> Result<Connection> {

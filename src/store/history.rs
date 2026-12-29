@@ -137,10 +137,16 @@ impl Store {
         self.set_limits(None, max_entries)
     }
 
-    fn set_limits(&self, retention_hours: Option<u32>, max_entries: usize) -> Result<Settings> {
+    /// Whether these limits can be set at all, before asking anybody to confirm them.
+    pub fn check_limits(retention_hours: Option<u32>, max_entries: usize) -> Result<()> {
         if !(1..=MAX_ENTRIES).contains(&max_entries) {
             return Err("Choose a history limit between 1 and 10000 entries.".into());
         }
+        deadline(0, retention_hours.unwrap_or(0)).map(drop)
+    }
+
+    fn set_limits(&self, retention_hours: Option<u32>, max_entries: usize) -> Result<Settings> {
+        Self::check_limits(retention_hours, max_entries)?;
         self.history(|tx, now| {
             let ttl = retention_hours.map(|hours| deadline(0, hours)).transpose()?;
             tx.execute(

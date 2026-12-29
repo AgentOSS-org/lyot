@@ -3,7 +3,7 @@
 use super::{BAD_HOME, NO_ACCESS, Result, accounts, pause};
 use rustix::{
     fd::OwnedFd,
-    fs::{self, AtFlags, FileType, Mode, OFlags},
+    fs::{self, Access, AtFlags, FileType, Mode, OFlags},
     io::Errno,
     process::geteuid,
 };
@@ -16,7 +16,7 @@ use std::{
 
 const HIDDEN: &str = "Lyot can't confirm who owns the path to its saved data, which is common inside a sandbox. Add --stateless to filter without saved data.";
 const LINKED: &str = "The path to the Lyot data directory includes a symlink or a file. Set LYOT_HOME to a real directory path, such as \"$(realpath ~)/.local/share/lyot\".";
-const NOT_PRIVATE: &str = "Other accounts can open the Lyot data directory. Run chmod 700 ~/.local/share/lyot, or chmod 700 \"$LYOT_HOME\" if you set it.";
+const NOT_PRIVATE: &str = "Other accounts can open the Lyot data directory. Run chmod 700 ~/.local/share/lyot, or chmod 700 \"$LYOT_HOME\" if you set it. Or add --stateless to run without saving.";
 const READ_ONLY: &str = "The Lyot data directory is on a read-only file system. Set LYOT_HOME to a directory you can write to, or add --stateless to filter without saved data.";
 const BAD_FILE: &str =
     "Use a private, owner-only workspace database (0600) and regular, unlinked SQLite sidecars.";
@@ -45,7 +45,14 @@ pub(super) struct Folder(OwnedFd);
 
 impl Folder {
     pub(super) fn open(path: &Path) -> Result<Self> {
-        private_dir(path).map(Self)
+        private_dir(path, true).map(Self)
+    }
+
+    /// Fails if the data could not be saved here, and changes nothing.
+    pub(super) fn probe(path: &Path) -> Result<()> {
+        let dir = private_dir(path, false)?;
+        let write = Access::WRITE_OK | Access::EXEC_OK;
+        fs::accessat(&dir, ".", write, AtFlags::empty()).map_err(|_| NO_ACCESS.into())
     }
 
     /// Dropping the folder releases the lock.
@@ -94,7 +101,7 @@ fn foreign(owner: u32) -> &'static str {
 // to do with it, so say which mode it has and which one it needs.
 fn closed(mode: fs::RawMode) -> String {
     format!(
-        "Your own account cannot use the Lyot data directory, because its mode is {:03o}. Run chmod 700 ~/.local/share/lyot, or chmod 700 \"$LYOT_HOME\" if you set it.",
+        "Your own account cannot use the Lyot data directory, because its mode is {:03o}. Run chmod 700 ~/.local/share/lyot, or chmod 700 \"$LYOT_HOME\" if you set it. Or add --stateless to run without saving.",
         mode & 0o777
     )
 }
@@ -140,7 +147,8 @@ fn refused(error: Errno, dir: &OwnedFd, name: &OsStr, last: bool, uid: u32) -> S
 // Pin each ancestor while walking. Refuse ancestors other accounts can write.
 // The sticky exception permits a private child of /tmp but never /tmp as the
 // home. The home itself needs mode 0700 even when its group is private.
-fn private_dir(path: &Path) -> Result<OwnedFd> {
+// Without `make`, return the last directory that exists.
+fn private_dir(path: &Path, make: bool) -> Result<OwnedFd> {
     if !path.is_absolute()
         || path.file_name().is_none()
         || path.components().any(|c| matches!(c, Component::ParentDir))
@@ -159,6 +167,7 @@ fn private_dir(path: &Path) -> Result<OwnedFd> {
         let mut made = false;
         let next = match enter(&dir, name, last) {
             Ok(child) => child,
+            Err(Errno::NOENT) if !make => return Ok(dir),
             Err(Errno::NOENT) => {
                 match fs::mkdirat(&dir, name, Mode::RWXU) {
                     Ok(()) => made = true,
@@ -239,7 +248,7 @@ fn shared_parents(path: &Path, first: &Path) -> String {
         dirs.join(" ")
     };
     format!(
-        "Other accounts can write to a parent of the Lyot data directory. Run chmod go-w {target} and try again."
+        "Other accounts can write to a parent of the Lyot data directory. Run chmod go-w {target} and try again. Or add --stateless to run without saving."
     )
 }
 
@@ -303,7 +312,7 @@ mod tests {
         // The owner's own bits are missing. No other account can get in.
         for mode in [0o500, 0o600, 0o400, 0o300, 0o000] {
             set_mode(&home, mode);
-            let error = private_dir(&home).err().unwrap();
+            let error = private_dir(&home, true).err().unwrap();
             assert!(error.contains(&format!("mode is {mode:03o}")), "{error}");
             assert!(error.contains("chmod 700"), "{error}");
             assert!(!error.contains("Other accounts"), "{mode:o}: {error}");
@@ -311,11 +320,11 @@ mod tests {
         // Here another account can get in, whatever the owner may do.
         for mode in [0o750, 0o705, 0o701, 0o570, 0o755, 0o777] {
             set_mode(&home, mode);
-            let error = private_dir(&home).err().unwrap();
+            let error = private_dir(&home, true).err().unwrap();
             assert_eq!(error, NOT_PRIVATE, "{mode:o}");
         }
         set_mode(&home, 0o700);
-        assert!(private_dir(&home).is_ok());
+        assert!(private_dir(&home, true).is_ok());
     }
 
     // A directory that may be passed but not listed, as /home is on computers
@@ -333,7 +342,7 @@ mod tests {
         // The data directory itself must still be one that can be listed.
         let unreadable = opened.is_ok().then(|| {
             set_mode(&home, 0o300);
-            let error = private_dir(&home).err().unwrap_or_default();
+            let error = private_dir(&home, true).err().unwrap_or_default();
             set_mode(&home, 0o700);
             error
         });
@@ -350,7 +359,7 @@ mod tests {
     #[test]
     fn hidden_owner_suggests_stateless() {
         assert!(foreign(65534).contains("--stateless"));
-        assert!(!foreign(1001).contains("--stateless"));
+        assert_ne!(foreign(1001), foreign(65534));
     }
 
     #[test]

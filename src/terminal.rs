@@ -103,14 +103,20 @@ pub fn headline(t: Tally, style: bool) -> String {
     }
 }
 
-pub fn demo(style: bool) -> Result<String, String> {
+/// The view that the demo shows, and the options that make it.
+pub fn report() -> Result<(&'static str, engine::Output), String> {
     let profile = Profile {
         format: "table".into(),
         rows: "/failures".into(),
         keep: vec!["job".into(), "error".into()],
         ..Profile::default()
     };
-    let view = engine::render(REPORT, &profile)?;
+    let command = "lyot --rows /failures --keep job,error --format table";
+    Ok((command, engine::render(REPORT, &profile)?))
+}
+
+pub fn demo(style: bool) -> Result<String, String> {
+    let (_, view) = report()?;
     let count = |n: usize| i64::try_from(n).map_err(|_| "Invalid token count.".to_owned());
     let (input, output) = (count(view.input_tokens)?, count(view.output_tokens)?);
     let shown = 4;
@@ -143,7 +149,7 @@ See what your own JSON costs:
             &format!("{}x less to read.", commas(input / output.max(1))),
             style
         ),
-        profile.tokenizer,
+        Profile::default().tokenizer,
     );
     Ok(text)
 }
@@ -168,6 +174,39 @@ fn fold(text: &str) -> String {
         out.push_str(word);
         used += len;
     }
+    out
+}
+
+/// What is beside the records: other lists, and names that --retain can keep.
+fn around(c: &Costs, wrap: bool) -> String {
+    if c.rows.is_empty() || c.reshape.is_some() {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut add = |label: &str, items: &[String], most: usize| {
+        let line = |n: usize| match items.len() - n {
+            0 => format!("{label}: {}", items[..n].join(", ")),
+            more => format!("{label}: {} and {more} more", items[..n].join(", ")),
+        };
+        let fits = |n: &usize| !wrap || line(*n).chars().count() <= COLUMNS;
+        if let Some(n) = (1..=items.len().min(most)).rev().find(fits) {
+            let _ = writeln!(out, "{}", line(n));
+        }
+    };
+    let lists = c.other_lists.iter();
+    let lists = lists.map(|l| format!("{} ({})", engine::shell(&l.rows), l.records));
+    add("Other lists", &lists.collect::<Vec<_>>(), 5);
+    // A list has its own line above, with its size.
+    let listed = |k: &&String| {
+        let rows = format!("/{}", k.replace('~', "~0").replace('/', "~1"));
+        c.other_lists.iter().any(|l| l.rows == rows)
+    };
+    let keys = c.outside_keys.iter().filter(|k| !listed(k)).cloned();
+    add(
+        "Top-level keys for --retain",
+        &keys.collect::<Vec<_>>(),
+        NAMES,
+    );
     out
 }
 
@@ -208,8 +247,13 @@ pub fn costs(c: &Costs, file: bool, wrap: bool, style: bool) -> Result<String, S
     let mut rows = Vec::with_capacity(LINES + 2);
     let mut partial = None;
     let (mut top, mut listed) = (0, 0);
+    let around = around(c, wrap);
     // A person gets one screen. Captured output has room for a little more.
-    let lines = if wrap { LINES - 3 } else { LINES };
+    let lines = if wrap {
+        LINES - 3 - around.lines().count()
+    } else {
+        LINES
+    };
     for f in &c.fields {
         // The last one takes the line that would only count it.
         let last = c.field_count == top + 1;
@@ -277,6 +321,7 @@ pub fn costs(c: &Costs, file: bool, wrap: bool, style: bool) -> Result<String, S
         let line = format!("  {:>width$}  {share:>5}  {bar}", commas(*tokens));
         let _ = writeln!(text, "{}", line.trim_end());
     }
+    text.push_str(&around);
     if !rest.is_empty() {
         let names: Vec<_> = rest
             .iter()
@@ -624,8 +669,8 @@ mod tests {
         assert!(!text.contains("canary"));
         assert!(text.starts_with("2 records at /items."));
         for part in [
-            "39 more fields",
-            " and 25 more.",
+            "40 more fields",
+            " and 26 more.",
             "(outside this list)",
             "You decide what matters",
             "\n  lyot --stats --rows /items --keep id",

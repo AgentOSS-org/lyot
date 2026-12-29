@@ -161,6 +161,8 @@ fn review(db: &Connection, user: &str, now: i64, r: &Review) -> Result<Value> {
     if item["author"] == user {
         return Err("Separate reviewer required.".into());
     }
+    // What a reviewer needs to preview or roll back what they just decided.
+    let mut reply = json!({"ok":true,"proposal_id":r.id,"source":item["source"]});
     if r.approve {
         let current = latest(db, item["source"].as_str().ok_or("Missing source.")?)?;
         if item["base"] != current {
@@ -169,6 +171,7 @@ fn review(db: &Connection, user: &str, now: i64, r: &Review) -> Result<Value> {
         item["proposal_id"] = json!(r.id);
         item["submitted"] = item["created"].take();
         publish(db, user, current + 1, now, item)?;
+        reply["version"] = json!(current + 1);
     } else if let Some(reason) = &r.reason {
         // Beside the proposal, so databases and older servers need no change.
         item["decision_reason"] = json!(reason);
@@ -184,7 +187,7 @@ fn review(db: &Connection, user: &str, now: i64, r: &Review) -> Result<Value> {
     )
     .checked()?;
     db.execute("DELETE FROM proposals WHERE status!='pending' AND id NOT IN (SELECT id FROM proposals WHERE status!='pending' ORDER BY id DESC LIMIT 128)",[]).checked()?;
-    Ok(json!({"ok":true}))
+    Ok(reply)
 }
 fn rollback(db: &Connection, user: &str, now: i64, r: &Rollback) -> Result<Value> {
     label(&r.source)?;

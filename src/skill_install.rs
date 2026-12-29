@@ -23,7 +23,8 @@ const PUBLISHED: &[&str] = &[
     "d68125b0ad3eaeb90375b5c26417f92a7b5eda947571264631809499f822d3e7", // 0.1.2 to 0.1.4
     "37f568a9563f65d3c981cba82ff507a3a0261593c2549802d2a74ae2945d49ac",
     "12429d282fd16ccc75136a877a9e03a91a7d9d5463b104d6506f0ac9b4faf99c", // 0.1.5
-    "51c40e5a13e6e7ba4dab6fde92fa46483335e15811875218215e488906d57c89", // 0.1.6
+    "51c40e5a13e6e7ba4dab6fde92fa46483335e15811875218215e488906d57c89",
+    "bce15dccd6c5ca49325ed55e4cbc2fcb70590b9201f6009351c3b51008f48e4a", // 0.1.6
 ];
 /// Far above any guide. A larger file is somebody's own.
 const LIMIT: u64 = 1024 * 1024;
@@ -349,7 +350,16 @@ fn apply(target: &mut Target, install: bool, guide: &str, dry: bool) -> Result<(
         (false, State::Absent) => "absent",
         (false, _) => "removed",
     };
-    target.action = Some(action);
+    // Nothing happens in a dry run, so never say that it did.
+    target.action = Some(match action {
+        _ if !dry => action,
+        "installed" => "would_install",
+        "updated" => "would_update",
+        "replaced" => "would_replace",
+        "unchanged" => "would_keep",
+        "removed" => "would_remove",
+        _ => action,
+    });
     if dry || matches!(action, "unchanged" | "absent") {
         return Ok(());
     }
@@ -386,16 +396,8 @@ fn describe(targets: &[Target], name: &str, dry: bool) -> String {
             State::Absent => "absent",
             State::Blocked => "blocked",
         });
-        // Nothing happened yet, so never say that it did.
-        let (word, width) = match word {
-            _ if !dry => (word, 10),
-            "installed" => ("would install", 13),
-            "updated" => ("would update", 13),
-            "replaced" => ("would replace", 13),
-            "unchanged" => ("would keep", 13),
-            "removed" => ("would remove", 13),
-            _ => (word, 13),
-        };
+        let word = word.replace('_', " ");
+        let width = if dry { 13 } else { 10 };
         lines.push(format!(
             "{word:<width$}  {}  ({})",
             shown(&t.path),
@@ -430,6 +432,13 @@ mod tests {
             published(crate::GUIDE),
             "SKILL.md changed. Add its digest to PUBLISHED, or the next version takes this one for an edited file: {digest}"
         );
+    }
+
+    /// Agents pay for every word of it each time they load it.
+    #[test]
+    fn the_guide_stays_short() {
+        let count = engine::tokens(crate::GUIDE, "o200k_base").unwrap();
+        assert!(count <= 430, "{count} tokens");
     }
 
     #[test]

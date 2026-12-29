@@ -157,6 +157,20 @@ impl Store {
         Self::open_at(&files::home()?, workspace)
     }
 
+    /// Whether a view of this source would run on its options alone: its data
+    /// can be opened, and holds neither a filter nor a guard for it. A
+    /// workspace that does not exist yet is not made.
+    pub fn untouched(workspace: &str, source: &str) -> bool {
+        let found = files::home().and_then(|home| files::probe(&home, workspace));
+        match found {
+            Ok(true) => Self::open(workspace)
+                .and_then(|db| db.snapshot(source))
+                .is_ok_and(|s| s.profile.is_none() && s.guard.is_none()),
+            Ok(false) => true,
+            Err(_) => false,
+        }
+    }
+
     fn open_at(home: &Path, workspace: &str) -> Result<Self> {
         label(workspace)?;
         let db = files::open(home, workspace)?;

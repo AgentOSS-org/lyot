@@ -113,6 +113,12 @@ pub struct Costs {
     pub input_tokens: usize,
     pub rows: String,
     pub records: usize,
+    /// More lists of records in the same document, nearest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub other_lists: Vec<List>,
+    /// Top-level names beside the records, which --retain can keep.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outside_keys: Vec<String>,
     pub field_count: usize,
     pub fields: Vec<Field>,
     pub unlisted_tokens: usize,
@@ -125,13 +131,26 @@ pub struct Costs {
     pub note: Option<String>,
 }
 
+/// Where a list is, for --rows, and how many entries it has.
+#[derive(Debug, Serialize)]
+pub struct List {
+    pub rows: String,
+    pub records: usize,
+}
+
 struct Seen<'a> {
     field: Field,
     value: &'a str,
     constant: bool,
 }
 
+/// Lyot picks the records.
 pub fn costs(input: &str) -> Result<Costs, String> {
+    costs_at(input, None)
+}
+
+/// Lyot picks the records, unless `rows` points at them.
+pub fn costs_at(input: &str, rows: Option<&str>) -> Result<Costs, String> {
     check_size(input)?;
     let doc = Node::parse(input).map_err(|e| if by_line(input) { LINES.into() } else { e })?;
     let tokenizer = Tokenizer::O200k;
@@ -140,6 +159,8 @@ pub fn costs(input: &str) -> Result<Costs, String> {
         input_tokens: starts.len(),
         rows: String::new(),
         records: 0,
+        other_lists: Vec::new(),
+        outside_keys: Vec::new(),
         field_count: 0,
         fields: Vec::new(),
         unlisted_tokens: 0,
@@ -148,11 +169,15 @@ pub fn costs(input: &str) -> Result<Costs, String> {
         reshape: None,
         note: None,
     };
+    let found = match rows {
+        Some(rows) => chosen(&doc, rows)?,
+        None => subject(&doc),
+    };
     let Subject {
         path,
         records,
         keyed,
-    } = match subject(&doc) {
+    } = match found {
         Ok(found) => found,
         Err(note) => {
             out.note = Some(note);
@@ -164,6 +189,7 @@ pub fn costs(input: &str) -> Result<Costs, String> {
     let seen = measure(input, &spans, &starts, &data(&doc, &path)).ok_or(lost)?;
     out.rows = pointer(&path);
     out.records = records;
+    (out.other_lists, out.outside_keys) = beside(&doc, &path);
     out.field_count = seen.len();
     out.outside_tokens -= seen.iter().map(|s| s.field.tokens).sum::<usize>();
 
@@ -211,6 +237,51 @@ fn by_line(input: &str) -> bool {
     let mut lines = input.lines().filter(|l| !l.trim().is_empty());
     let mut object = || matches!(lines.next().map(Node::parse), Some(Ok(Node::Object(_))));
     object() && object()
+}
+
+/// What else is there, so that nobody takes the chosen records for all of it.
+fn beside(doc: &Node<'_>, path: &[String]) -> (Vec<List>, Vec<String>) {
+    let lists = record_lists(doc).into_iter().filter(|(p, _)| p != path);
+    let lists = lists.take(LISTED).map(|(path, items)| List {
+        rows: pointer(&path),
+        records: items.len(),
+    });
+    let keys = match (doc, path.first()) {
+        (Node::Object(fields), Some(first)) => {
+            // --retain splits on commas.
+            let named = |k: &&String| *k != first && printable(k) && !k.contains(',');
+            fields.keys().filter(named).take(LISTED).cloned().collect()
+        }
+        _ => Vec::new(),
+    };
+    (lists.collect(), keys)
+}
+
+/// The records at this pointer. The outer error is a pointer to nothing.
+fn chosen(doc: &Node<'_>, rows: &str) -> Result<Result<Subject, String>, String> {
+    let Some(node) = doc.at(rows) else {
+        let said = "The rows pointer does not resolve. Check its keys and array indexes.";
+        return Err(format!("{said}\n{}", super::guide::rows(doc, rows)));
+    };
+    let steps = rows.split('/').skip(1);
+    let path: Vec<_> = steps
+        .map(|s| s.replace("~1", "/").replace("~0", "~"))
+        .collect();
+    // jq needs another path through a list, so entries there stay one record.
+    let through = |n: usize| matches!(doc.at(&pointer(&path[..n])), Some(Node::Array(_)));
+    Ok(match node {
+        Node::Object(entries) if alike(entries) && !(0..path.len()).any(through) => Ok(Subject {
+            path,
+            records: entries.len(),
+            keyed: Some(spare_name(entries)),
+        }),
+        Node::Object(entries) if !entries.is_empty() => Ok(Subject {
+            path,
+            records: 1,
+            keyed: None,
+        }),
+        _ => subject(node).map(|found| Subject { path, ..found }),
+    })
 }
 
 struct Subject {
@@ -505,6 +576,16 @@ struct Span {
 fn spans(input: &str, path: &[String], keyed: bool) -> Result<Vec<Vec<Span>>, JiterError> {
     let mut parser = Jiter::new(input.as_bytes());
     for step in path {
+        if parser.peek()? == Peek::Array {
+            let mut left = step.parse().unwrap_or(0_usize);
+            let mut next = parser.known_array()?;
+            while let Some(kind) = next.filter(|_| left > 0) {
+                parser.known_skip(kind)?;
+                next = parser.array_step()?;
+                left -= 1;
+            }
+            continue;
+        }
         let mut found = parser.next_object()?.map(str::to_owned);
         while found.as_ref().is_some_and(|key| key != step) {
             parser.next_skip()?;
@@ -869,6 +950,13 @@ fn suggest(
 }
 
 impl Suggestion {
+    /// Run it without saved data, which would change what it prints or stop it.
+    pub fn without_state(&mut self) {
+        self.argv.insert(1, "--stateless".into());
+        let argv = std::mem::take(&mut self.argv);
+        *self = Self::new(argv, std::mem::take(&mut self.keep), self.output_tokens);
+    }
+
     fn new(argv: Vec<String>, keep: Vec<String>, output_tokens: usize) -> Self {
         let command = argv.iter().map(|a| shell(a)).collect::<Vec<_>>().join(" ");
         Self {
