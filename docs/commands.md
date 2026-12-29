@@ -77,7 +77,7 @@ kubectl get pods -o json | lyot pods
 lyot undo pods
 ```
 
-If no filter has the name you type, Lyot stops with exit code 4 and suggests the closest one. With `--rows`, `--keep` or another option that selects data it stops with exit code 2, because `--keep name result` with a space would otherwise leave `result` out. To label input that has no filter, use `--source NAME`.
+If no filter has the name you type, Lyot stops with exit code 4 and suggests the closest one. After `--rows`, `--keep` or another option that selects data it stops with exit code 2, because `--keep name result` with a space would otherwise leave `result` out. To label input that has no filter, use `--source NAME`.
 
 Errors name fields but never values. They reach captured stderr and `--json` too, so that a script or an agent can correct itself. If your field names are private, keep stderr out of shared logs. The [host hook](agent.md#automatic-views) keeps its shorter errors.
 

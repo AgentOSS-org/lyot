@@ -77,11 +77,21 @@ fn a_space_instead_of_a_comma_never_drops_a_field() {
         &["--retain", "checks"],
         &["--where", "name=lint"],
     ] {
-        lab.refused(&[&["mine"], view].concat(), 2);
+        let error = lab.refused(&[view, &["mine"]].concat(), 2);
+        assert!(error.contains("--source mine"), "{error}");
     }
+    // Before those options the word labels the input, as it always has.
+    let view = ["--rows", "/checks", "--keep", "name"];
+    for label in [&["label"][..], &["--stats", "label"]] {
+        let shown = lab.ok(&[label, &view].concat());
+        assert!(shown.contains("lint") && !shown.contains("canary"));
+    }
+    assert!(lab.ok(&["history"]).contains("label"));
     let error = lab.refused(&["--rows", "/checks", "--keep", "name", "\u{1b}[2J"], 2);
     assert!(!error.contains('\u{1b}'));
-    assert!(lab.ok(&["history"]).contains("No matching runs"));
+    // Options on both sides still leave the word after one that selects.
+    lab.refused(&["--rows", "/checks", "result", "--keep", "name"], 2);
+    assert!(!lab.ok(&["history"]).contains("result"));
     // A label and a saved filter both still work.
     lab.ok(&["--rows", "/checks", "--keep", "name", "--source", "mine"]);
     lab.ok(&[
@@ -119,6 +129,9 @@ fn a_file_in_place_of_a_filter_says_how_to_read_it() {
         lab.refused(&["--keep", "name", "c.json"], 4)
             .contains("lyot try c.json")
     );
+    // Before the options it is a label, even for a file of that name.
+    let labelled = lab.ok(&["c.json", "--rows", "/checks", "--keep", "name"]);
+    assert!(labelled.contains("lint"), "{labelled}");
     // Neither a folder nor a missing file, and a saved filter comes first.
     assert!(lab.refused(&["sub"], 4).contains("Saved filter not found"));
     assert!(
@@ -158,20 +171,73 @@ fn help_and_version_work_as_words() {
     let error = lab.refused(&["help", "tyr"], 2);
     assert!(error.contains("Did you mean try?"), "{error}");
     assert!(lab.refused(&["hepl"], 4).contains("lyot help?"));
-    // Nothing was opened for any of the above but the last.
     let settings = lab.ok(&["help", "settings"]);
     assert!(settings.contains("from 0 to 720") && settings.contains("from 1 to 10000"));
 }
 
 #[test]
+fn help_and_version_create_no_files() {
+    let lab = Lab::new();
+    for args in [
+        &["help"][..],
+        &["help", "try"],
+        &["help", "team", "sync"],
+        &["version"],
+        &["version", "--json"],
+        &["--help"],
+        &["--version"],
+    ] {
+        lab.ok(args);
+    }
+    lab.refused(&["help", "tyr"], 2);
+    // This folder is the working directory and HOME, and would hold LYOT_HOME.
+    let made: Vec<_> = fs::read_dir(&lab.root).unwrap().collect();
+    assert!(made.is_empty(), "{made:?}");
+}
+
+#[test]
 fn a_number_or_an_option_that_does_not_fit_says_why() {
     let lab = Lab::new();
+    // Each option without a sign, and whether it accepts 0.
+    for (command, flag, zero) in [
+        (&[][..], "--cache-hours", true),
+        (&["settings"], "--retention-hours", true),
+        (&["usage"], "--offset", true),
+        (&["profile", "list"], "--offset", true),
+        (&["team", "state"], "--offset", true),
+        (&["team", "status"], "--offset", true),
+        (&[], "--max-tokens", false),
+        (&["history"], "--limit", false),
+        (&["search", "x"], "--limit", false),
+        (&["usage"], "--limit", false),
+        (&["profile", "list"], "--limit", false),
+        (&["team", "state"], "--limit", false),
+        (&["team", "status"], "--limit", false),
+        (&["settings", "--yes"], "--max-entries", false),
+        (&["run"], "--timeout", false),
+        (&["team", "join"], "--port", false),
+    ] {
+        let given = |value: &str| {
+            let option = format!("{flag}={value}");
+            lab.run(&[command, &[&option]].concat())
+        };
+        let (code, _, error) = given("-1");
+        let wanted = if zero {
+            "Supply a non-negative integer (0 or greater) for"
+        } else {
+            "Supply a positive integer (1 or greater) for"
+        };
+        assert_eq!(code, 2);
+        assert!(error.contains(wanted), "{command:?} {flag}: {error}");
+        let (code, _, error) = given("0");
+        if zero {
+            assert!(!error.contains("integer"), "{command:?} {flag}: {error}");
+        } else {
+            assert_eq!(code, 2, "{command:?} {flag}: {error}");
+            assert!(!error.contains("smaller"), "{command:?} {flag}: {error}");
+        }
+    }
     for flag in ["--max-tokens", "--cache-hours"] {
-        let error = lab.refused(&[&format!("{flag}=-1")], 2);
-        assert!(
-            error.contains("Supply a non-negative integer (0 or greater) for"),
-            "{error}"
-        );
         let error = lab.refused(&[&format!("{flag}=x")], 2);
         assert!(error.contains("Supply an integer for"), "{error}");
         let error = lab.refused(&[&format!("{flag}={}", "9".repeat(30))], 2);

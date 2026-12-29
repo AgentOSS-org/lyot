@@ -56,6 +56,10 @@ pub struct Cli {
     /// Source for a stdin filter. Defaults to stdin.
     #[arg(value_name = "SOURCE")]
     pub name: Option<String>,
+    /// Whether that name follows an option that selects data, where it may be a
+    /// field after a space.
+    #[arg(skip)]
+    pub trailing: bool,
     /// Name the input source or filter history, search or suggestions.
     #[arg(
         long = "source",
@@ -175,7 +179,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, clap::Erro
     let mut matches = Cli::command()
         .mut_subcommands(|sub| sub.defer(scoped_help))
         .try_get_matches_from(args)?;
-    Cli::from_arg_matches_mut(&mut matches)
+    let trailing = matches.index_of("name").is_some_and(|name| {
+        ["rows", "keep", "exclude", "retain", "wheres"]
+            .into_iter()
+            .filter_map(|id| matches.index_of(id))
+            .any(|option| option < name)
+    });
+    let mut cli = Cli::from_arg_matches_mut(&mut matches)?;
+    cli.trailing = trailing;
+    Ok(cli)
 }
 
 /// Command names, for suggesting one.
@@ -242,6 +254,20 @@ fn listed(option: &str, unknown: &str, argv: &[OsString]) -> bool {
         .any(|a| !a.is_hide_set() && a.get_long() == option.strip_prefix("--"))
 }
 
+/// The number options that accept 0. For --expected and --base it means that no
+/// version exists yet.
+const ZERO: [&str; 5] = [
+    "--base",
+    "--cache-hours",
+    "--retention-hours",
+    "--offset",
+    "--expected",
+];
+
+fn positive(arg: &str) -> String {
+    format!("Supply a positive integer (1 or greater) for {arg}.")
+}
+
 // Never print the raw parser diagnostic. Unknown arguments and rejected
 // values can include credentials, private paths or the wrapped command.
 pub fn usage_error(error: &clap::Error, argv: &[OsString]) -> (String, String) {
@@ -283,10 +309,13 @@ pub fn usage_error(error: &clap::Error, argv: &[OsString]) -> (String, String) {
             } else {
                 let typed = context(ContextKind::InvalidValue);
                 let digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+                let zero = ZERO.iter().any(|flag| arg.split(' ').next() == Some(flag));
                 match typed.strip_prefix('-') {
-                    Some(rest) if digits(rest) => {
+                    Some(rest) if digits(rest) && zero => {
                         format!("Supply a non-negative integer (0 or greater) for {arg}.")
                     }
+                    Some(rest) if digits(rest) => positive(&arg),
+                    None if typed.bytes().all(|b| b == b'0') => positive(&arg),
                     None if digits(&typed) => format!("Supply a smaller integer for {arg}."),
                     _ => format!("Supply an integer for {arg}."),
                 }

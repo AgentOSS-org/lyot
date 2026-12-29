@@ -241,7 +241,8 @@ fn explain(input: &str, profile: &Profile, error: String) -> String {
 
 /// `lyot --keep name result` reads result as a source. Without a saved filter
 /// of that name it is almost surely a field, and dropping it in silence would
-/// hide it. A file name in that place is a habit from other tools.
+/// hide it. Before the options, as in `lyot ci --keep name`, it labels the input.
+/// A file name in either place is a habit from other tools.
 fn check_positional(opts: &Cli, db: Option<&Store>) -> Result<(), String> {
     let Some(name) = opts.name.as_deref().filter(|_| opts.rules.is_none()) else {
         return Ok(());
@@ -257,6 +258,10 @@ fn check_positional(opts: &Cli, db: Option<&Store>) -> Result<(), String> {
         || opts.exclude.is_some()
         || opts.retain.is_some()
         || opts.wheres.is_some();
+    // With input piped in, a label may share its name with a file.
+    if selecting && !opts.trailing && !io::stdin().is_terminal() {
+        return Ok(());
+    }
     let path = Path::new(name);
     // Only whether it is there. Nothing is read.
     if path.is_file() {
@@ -270,7 +275,7 @@ fn check_positional(opts: &Cli, db: Option<&Store>) -> Result<(), String> {
             reading(filter, path)
         ));
     }
-    if !selecting {
+    if !opts.trailing {
         return Ok(());
     }
     let mut hint = String::new();
@@ -291,7 +296,7 @@ fn check_positional(opts: &Cli, db: Option<&Store>) -> Result<(), String> {
         "Separate field names with commas. To label input that has no saved filter: --source {label}"
     );
     Err(format!(
-        "The word outside the options names no saved filter, so nothing was filtered.\n{hint}"
+        "The word after the options names no saved filter, so nothing was filtered.\n{hint}"
     ))
 }
 
