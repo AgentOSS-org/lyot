@@ -239,20 +239,102 @@ pub fn spelled_out(argv: &mut Vec<OsString>) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the help of the command being typed lists this option. View options
+/// The command being typed and the options that its help lists. View options
 /// parse everywhere, so the parser would suggest them for any command.
-fn listed(option: &str, unknown: &str, argv: &[OsString]) -> bool {
+fn typed(unknown: &str, argv: &[OsString]) -> (String, Vec<String>) {
     let mut root = Cli::command().mut_subcommands(|sub| sub.defer(scoped_help));
     root.build();
     let mut cmd = &root;
+    let mut name = "lyot".to_owned();
     for word in argv.iter().skip(1).filter_map(|w| w.to_str()) {
         if word == "--" || word.split('=').next() == Some(unknown) {
             break;
         }
-        cmd = cmd.find_subcommand(word).unwrap_or(cmd);
+        if let Some(next) = cmd.find_subcommand(word) {
+            cmd = next;
+            name.push(' ');
+            name.push_str(cmd.get_name());
+        }
     }
-    cmd.get_arguments()
-        .any(|a| !a.is_hide_set() && a.get_long() == option.strip_prefix("--"))
+    let shown = cmd.get_arguments().filter(|a| !a.is_hide_set());
+    let shown = shown.filter_map(|a| a.get_long().map(|long| format!("--{long}")));
+    (name, shown.collect())
+}
+
+/// What people and agents type from habit, the options that do the same here,
+/// and how. A guess only helps in a command that takes one of those options.
+const GUESSES: [(&[&str], &[&str], &str); 8] = [
+    (
+        &["--select", "--fields", "--columns"],
+        &["--keep"],
+        "Use --keep a,b (commas, no spaces).",
+    ),
+    (
+        &["--filter", "--query"],
+        &["--where"],
+        "Use --where 'field=value' (repeat --where for AND).",
+    ),
+    (&["--path"], &["--rows"], "Use --rows /pointer."),
+    (&["--drop"], &["--exclude"], "Use --exclude field."),
+    (
+        &["-o", "--output", "-f"],
+        &["--format"],
+        "Use --format compact|table|lines|json.",
+    ),
+    (
+        &["--limit"],
+        &["--where"],
+        "Lyot does not limit rows; use --where, or pipe --format lines into head.",
+    ),
+    (
+        &["--file"],
+        &["--keep", "--rows"],
+        "Redirect files with < FILE, or use lyot try FILE.",
+    ),
+    (
+        &["--save"],
+        &["--timeout"],
+        "To save a filter, pipe into it: your-command | lyot --keep a,b --save NAME.",
+    ),
+];
+
+/// An unknown option that is safe to repeat. Only a short, plain name is, never
+/// a value or anything that could be a secret or change the screen.
+fn repeatable(option: &str) -> bool {
+    let word = |s: &str| s.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+    match option.strip_prefix("--") {
+        Some(name) => {
+            option.len() <= 32 && name.starts_with(|c: char| c.is_ascii_lowercase()) && word(name)
+        }
+        None => {
+            let letter = option.strip_prefix('-').unwrap_or_default();
+            letter.len() == 1 && letter.bytes().all(|b| b.is_ascii_alphabetic())
+        }
+    }
+}
+
+/// Name an option that Lyot does not have, and the nearest thing that it does.
+/// Nothing in the second place means that the message says it all.
+fn unknown_option(option: &str, near: &str, argv: &[OsString]) -> (String, bool) {
+    let (command, shown) = typed(option, argv);
+    let named = if repeatable(option) {
+        format!("Unknown option \"{option}\".")
+    } else {
+        "Unknown option.".into()
+    };
+    let guess = GUESSES.iter().find(|(words, instead, _)| {
+        words.contains(&option) && instead.iter().any(|o| shown.iter().any(|s| s == o))
+    });
+    if let Some((_, _, hint)) = guess {
+        return (format!("{named} {hint}"), true);
+    }
+    if shown.iter().any(|s| s == near) {
+        return (format!("{named} Did you mean {near}?"), false);
+    }
+    (
+        format!("{named} Run {command} --help to see options."),
+        false,
+    )
 }
 
 /// The number options that accept 0. For --expected and --base it means that no
@@ -270,8 +352,10 @@ fn positive(arg: &str) -> String {
 }
 
 // Never print the raw parser diagnostic. Unknown arguments and rejected
-// values can include credentials, private paths or the wrapped command.
-pub fn usage_error(error: &clap::Error, argv: &[OsString]) -> (String, String) {
+// values can include credentials, private paths or the wrapped command. The
+// name of an unknown option is shown only if it is short and plain.
+pub fn usage_error(error: &clap::Error, argv: &[OsString]) -> (String, Option<String>) {
+    let mut complete = false;
     let context = |kind| error.get(kind).map(ToString::to_string).unwrap_or_default();
     let message = match error.kind() {
         ErrorKind::MissingRequiredArgument => {
@@ -322,14 +406,18 @@ pub fn usage_error(error: &clap::Error, argv: &[OsString]) -> (String, String) {
                 }
             }
         }
-        // Only ever repeats an option that Lyot has, never what was typed.
-        _ => match context(ContextKind::SuggestedArg) {
-            near if near.is_empty() => "Unexpected argument or option.".into(),
-            near if !listed(&near, &context(ContextKind::InvalidArg), argv) => {
-                "Unexpected option.".into()
+        _ => {
+            let option = context(ContextKind::InvalidArg);
+            let near = context(ContextKind::SuggestedArg);
+            let number = option[1.min(option.len())..].starts_with(|c: char| c.is_ascii_digit());
+            if option.starts_with('-') && !number {
+                let (message, answered) = unknown_option(&option, &near, argv);
+                complete = answered;
+                message
+            } else {
+                "Unexpected argument or option.".into()
             }
-            near => format!("Unexpected option. Did you mean {near}?"),
-        },
+        }
     };
     // The parser cannot require --agent, because LYOT_AGENT can stand in.
     let usage = context(ContextKind::Usage);
@@ -343,7 +431,7 @@ pub fn usage_error(error: &clap::Error, argv: &[OsString]) -> (String, String) {
     } else {
         usage
     };
-    (message, hint)
+    (message, (!complete).then_some(hint))
 }
 
 #[derive(Debug, Subcommand)]
@@ -467,8 +555,11 @@ The program runs once with your privileges. Check upstream state before retrying
     /// Retrieve one field by JSON Pointer from a retained input.
     Show {
         id: String,
-        #[arg(long)]
-        field: String,
+        /// The field, as in /checks/0/name. Also accepted as --field.
+        #[arg(value_name = "FIELD", conflicts_with = "field")]
+        pointer: Option<String>,
+        #[arg(long, required_unless_present = "pointer")]
+        field: Option<String>,
     },
     /// Print the original JSON for a retained run.
     Raw { id: String },

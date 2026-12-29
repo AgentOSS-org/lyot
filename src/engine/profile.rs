@@ -262,9 +262,12 @@ pub fn validate(p: &Profile) -> Result<(), String> {
     Ok(())
 }
 
+pub const NO_SLASH: &str =
+    "Start the JSON Pointer with a slash, like /checks. Leave it empty for the whole document.";
+
 pub(super) fn check_pointer(pointer: &str) -> Result<(), String> {
     if !pointer.is_empty() && !pointer.starts_with('/') {
-        return Err("Start the JSON Pointer with a slash, like /checks. Leave it empty for the whole document.".into());
+        return Err(NO_SLASH.into());
     }
     if pointer.len() > 2048
         || pointer.chars().any(unsafe_char)

@@ -36,6 +36,51 @@ fn set_format(p: &mut Profile, format: &str) {
     }
     p.format = format.to_owned();
 }
+/// The pointer meant by a path in the style of jq or JSONPath, such as
+/// $.data.items[*]. Nothing if it steps through every entry of a list on the
+/// way, because no single pointer does that.
+fn pointer(path: &str) -> Option<String> {
+    if path.len() > 200 || path.chars().any(engine::unsafe_char) {
+        return None;
+    }
+    let path = path.strip_prefix('$').unwrap_or(path);
+    let path = match path.strip_suffix("[]").or(path.strip_suffix("[*]")) {
+        Some(list) => list,
+        None => path,
+    };
+    let mut out = String::new();
+    for part in path.trim_matches('.').split('.') {
+        let (name, mut rest) = part.split_at(part.find('[').unwrap_or(part.len()));
+        let mut steps = vec![name];
+        while !rest.is_empty() {
+            let (step, more) = rest.strip_prefix('[')?.split_once(']')?;
+            steps.push(step.trim_matches(['"', '\'']));
+            rest = more;
+        }
+        for step in steps.into_iter().filter(|s| !s.is_empty()) {
+            if step == "*" {
+                return None;
+            }
+            out.push('/');
+            out.push_str(&step.replace('~', "~0"));
+        }
+        if part.contains("[]") {
+            return None;
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// A pointer without its slash is a habit from jq and JSONPath, so show the one
+/// that was meant.
+pub fn check_rows(rows: &str) -> Result<(), String> {
+    if rows.is_empty() || rows.starts_with('/') {
+        return Ok(());
+    }
+    let meant = pointer(rows).map(|p| format!("\nUse --rows {}", engine::shell(&p)));
+    Err(format!("{}{}", engine::NO_SLASH, meant.unwrap_or_default()))
+}
+
 pub fn apply(opts: &Cli, mut p: Profile) -> Result<Profile, String> {
     if let Some(path) = &opts.rules {
         p = read_profile(path)?;
@@ -60,6 +105,7 @@ pub fn apply(opts: &Cli, mut p: Profile) -> Result<Profile, String> {
         p.retain.clone_from(keys);
     }
     if let Some(rows) = &opts.rows {
+        check_rows(rows)?;
         p.rows.clone_from(rows);
     }
     if let Some(wheres) = &opts.wheres {

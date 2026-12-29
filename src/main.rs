@@ -723,7 +723,8 @@ fn execute(opts: &Cli) -> Result<String, String> {
             limit,
             since,
         } => recent(opts, db, Some(query), *limit, since.as_deref()),
-        Action::Show { id, field } => {
+        Action::Show { id, pointer, field } => {
+            let field = pointer.as_deref().or(field.as_deref()).unwrap_or_default();
             if field.is_empty() {
                 return Err(
                     "Choose a nonempty field pointer or use raw for the entire document.".into(),
@@ -915,7 +916,11 @@ fn execute(opts: &Cli) -> Result<String, String> {
 }
 fn report(message: &str, machine: bool, hint: Option<&str>) -> ExitCode {
     let lower = message.to_ascii_lowercase();
-    let (code, exit) = if lower.starts_with("schema drift detected") {
+    // These repeat a name that was typed, which must not decide the code.
+    let quoting = message.starts_with('"') || message.starts_with("Unknown option");
+    let (code, exit) = if quoting {
+        ("E_INVALID", 2)
+    } else if lower.starts_with("schema drift detected") {
         ("E_DRIFT", 2)
     } else if lower.starts_with("update failed") {
         ("E_UPDATE", 1)
@@ -987,7 +992,7 @@ fn main() -> ExitCode {
                     Some("Run lyot-server team --help on the server host."),
                 );
             }
-            return report(&message, machine, Some(&hint));
+            return report(&message, machine, hint.as_deref());
         }
     };
     let mut text = match execute(&opts) {
