@@ -182,7 +182,7 @@ pub fn capture(args: &[OsString], seconds: u64) -> Result<String, String> {
                         return Ok(data);
                     }
                     return Err(format!(
-                        "Command failed ({status}). Discarded output. Check the producer separately."
+                        "Command failed ({status}). Discarded stdout and stderr. Check the producer separately."
                     ));
                 }
                 None if tree.waits_for_terminal(&child) => return Err(TERMINAL.into()),
@@ -572,7 +572,7 @@ mod tests {
     fn captures_output_and_reports_failure() {
         assert_eq!(run("echo {}", 60).unwrap().trim(), "{}");
         let error = run("echo {}&& exit 3", 60).unwrap_err();
-        assert!(error.contains("Discarded output"), "{error}");
+        assert!(error.contains("Discarded stdout and stderr."), "{error}");
         let missing = [OsString::from("lyot-no-such-program")];
         assert!(capture(&missing, 60).unwrap_err().contains("PATH"));
     }
