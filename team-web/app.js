@@ -17,6 +17,7 @@ const icons = {
   queue:'M3 14l3-9h12l3 9v5H3zM3 14h5l2 2h4l2-2h5',
   profiles:'M12 3 2 8l10 5 10-5ZM2 12l10 5 10-5M2 16l10 5 10-5',
   decisions:'M3 11a9 9 0 1 1 1 6M3 5v6h6m3-4v6l3 2',
+  members:'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM2 20a7 7 0 0 1 14 0M16 3.4a4 4 0 0 1 0 7.2M18.5 14.6A7 7 0 0 1 22 20',
   search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6',
   dark:'M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z',
   light:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5',
@@ -46,14 +47,14 @@ matchMedia('(prefers-color-scheme:dark)').onchange = themeButton
 $('#reload').prepend(icon('reload'))
 $('#exit').prepend(icon('exit'))
 
-let token = '', state, busy = false, uncertain = false, view = 'usage', selected = null, search = ''
+let user = '', fresh = false, state, busy = false, uncertain = false, view = 'usage', selected = null, search = ''
 let local, identity, pendingKey = '', generation = 0
 let trend = null, series = null, cursor = null, watcher = null
 const initial = {group:'source', q:'', developer:'', offset:0, limit:25, sort:'calls'}
 let usage = initial, catalog = {q:'', offset:0, limit:25}
 const why = $('#reason')
-const nav = $('nav'), form = $('#credentials'), dialog = $('dialog')
-const titles = {usage:'Usage', queue:'Review queue', profiles:'Profiles', decisions:'Decisions'}
+const nav = $('nav'), form = $('#credentials'), dialog = $('dialog'), panel = $('#panel'), exchange = $('#exchange')
+const titles = {usage:'Usage', queue:'Review queue', profiles:'Profiles', decisions:'Decisions', members:'Members'}
 const queue = () => state.proposals.filter(p => p.status === 'pending')
 const current = source => state.revisions.find(r => r.source === source) || state.heads?.find(r => r.source === source)
 const canReview = () => ['reviewer','admin'].includes(state.role)
@@ -96,19 +97,27 @@ function command(text) {
 }
 
 // The person who starts the service has no administrator to ask.
-function firstToken() {
+function firstAccount() {
   const project = identity.project==='default' ? '' : 'LYOT_PROJECT='+identity.project+' '
   $('#first').append(
-    el('p','','Create your own administrator token on the computer and account that run lyot-server.'),
-    command(`(umask 077; ${project}lyot-server team grant "$USER" admin > lyot-admin.token)`),
-    el('p','','Paste the contents of lyot-admin.token above. Running this again replaces the earlier token.'))
+    el('p','','Create your own administrator account on the computer and account that run lyot-server. The command asks for a password and hides it.'),
+    command(`${project}lyot-server team user add "$USER" --role admin`),
+    el('p','','Then sign in above with that handle. To replace a forgotten password, run the same command with ',code('password'),' instead of ',code('add'),' and without the role.'))
   $('#first').hidden = false
+}
+// Say why a sign-in failed, right under the form it is about.
+function refuse(error, field) {
+  field.form.after($('#failure'))
+  $('#failure').textContent = error
+  field.setAttribute('aria-invalid','true')
+  field.focus()
 }
 
 function signOut(error='',retry=false) {
   generation++
   state = null
-  token = ''
+  user = ''
+  fresh = false
   selected = null
   search = ''
   view = 'usage'
@@ -117,17 +126,19 @@ function signOut(error='',retry=false) {
   trend = series = cursor = null
   uncertain = false
   dialog.close()
+  shut()
   form.reset()
+  exchange.reset()
   $('#login').hidden = false
   $('#console').hidden = nav.hidden = $('#exit').hidden = true
   for (const id of ['nav','.workspace-meta','#work','#identity','#when','#status','#error','#question','#summary','#confirm']) $(id).replaceChildren()
   $('#confirm').onclick = null
   why.value = ''
+  form.after($('#failure'))
   $('#failure').textContent = error
-  if (error && !local && !retry) $('#token').setAttribute('aria-invalid','true')
-  else $('#token').removeAttribute('aria-invalid')
-  form.hidden = local
-  if (!local && $('#first').hidden) firstToken()
+  for (const field of ['#handle','#password','#token']) $(field).removeAttribute('aria-invalid')
+  form.hidden = $('#bearer').hidden = local
+  if (!local && $('#first').hidden) firstAccount()
   // Only an unreachable server is worth another try. A missing or spent link needs a new one.
   $('#retry').hidden = !(local && retry)
   $('#fresh').replaceChildren(...(local && !retry ? [command('lyot-server ui')] : []))
@@ -135,40 +146,84 @@ function signOut(error='',retry=false) {
   $('#intro').textContent = local
     ? 'Run this command in your terminal and open the one-time link it prints. Keep the link private.'
     : 'Sign in to '+identity.project+' to inspect token usage and review changes to shared profiles.'
-  if (!local) $('#token').focus()
+  if (!local) $('#handle').focus()
 }
-$('#exit').onclick = () => signOut()
-window.addEventListener('pagehide', () => { generation++; token = pendingKey = ''; state = null })
+// The page forgets everything at once. The server ends the session.
+$('#exit').onclick = async () => {
+  if (busy) return
+  const leaving = request('auth/logout',{})
+  signOut()
+  lock(true,'Signing out…')
+  let ended = false
+  try { ended = (await leaving).ok } catch { /* Said below. */ }
+  lock(false)
+  if (!ended) $('#failure').textContent = 'The server did not end your session. Reload this page and sign out again.'
+  $('#handle').focus()
+}
+function lock(on,text='') {
+  busy = on
+  $('#progress').textContent = text
+  $('#reload').disabled = $('#exit').disabled = on
+  for (const b of document.querySelectorAll('#login form button')) b.disabled = on
+}
+window.addEventListener('pagehide', () => { generation++; user = pendingKey = ''; state = null })
 window.addEventListener('pageshow', e => { if (e.persisted) location.reload() })
 
-async function request(path,body,headers={}) {
+async function request(path,body,headers={},method=body?'POST':'GET') {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 12000)
   try {
     return await fetch('/api/'+path,{
-      method:body ? 'POST':'GET', mode:'same-origin', credentials:local?'same-origin':'omit', cache:'no-store',
+      method, mode:'same-origin', credentials:'same-origin', cache:'no-store',
       referrerPolicy:'strict-origin', redirect:'error', signal:controller.signal, body:body && JSON.stringify(body),
-      headers:body ? {'Content-Type':'application/json',...headers} : {},
+      headers:body ? {'Content-Type':'application/json',...headers} : headers,
     })
   } finally { clearTimeout(timer) }
 }
 const SPENT = 'This one-time link has already been used or expired. Run lyot-server ui again to generate a fresh link.'
-async function api(path,body,opened) {
-  const res = await request(path,body,local ? {'X-Lyot':'1'} :
-    {Authorization:'Bearer '+token,'X-Lyot-Project':identity.project,'X-Lyot-Project-Id':identity.project_id})
+const NO_COOKIE = 'Your browser did not keep the sign-in cookie. Allow cookies for this address and sign in again.'
+// The server refuses a request when another tab has signed in as somebody else.
+const scoped = () => ({'X-Lyot-Project':identity.project,'X-Lyot-Project-Id':identity.project_id,...(user?{'X-Lyot-User':user}:{})})
+async function api(path,body,opened,method) {
+  const res = await request(path,body,local ? {'X-Lyot':'1'} : scoped(),method)
   if (res.status===401) {
     signOut(local ? (opened===true ? 'Your browser did not return the session cookie. Allow cookies and open a fresh link.' : opened===false ? SPENT : '') :
-      'The token was rejected. Check it with your administrator and sign in again.')
+      fresh ? NO_COOKIE : 'Your session has ended. Sign in again.')
     throw Error('Sign in again.')
   }
   const data = await res.json()
   if (!res.ok) {
-    const error = Error(res.status===409 ? 'The proposal or published version changed.' :
-      typeof data.error==='string' && token && !data.error.includes(token) ? data.error : 'Request refused.')
+    const account = /^(team|auth)\//.test(path)
+    const error = Error(res.status===409 && !account ? 'The proposal or published version changed.' :
+      typeof data.error==='string' ? data.error : 'Request refused.')
     error.refused = res.status >= 400 && res.status < 500
     throw error
   }
   return data
+}
+// Exchange a password or a CLI token for a session cookie that scripts cannot read.
+async function enter(body, field) {
+  if (busy) return
+  $('#failure').textContent = ''
+  field.removeAttribute('aria-invalid')
+  if (!navigator.cookieEnabled) return refuse(NO_COOKIE,field)
+  lock(true,'Signing in…')
+  let error = ''
+  try {
+    const res = await request('auth/login',body)
+    if (res.ok) user = (await res.json()).user
+    else if (res.status===401) error = body.token ? 'The token was rejected. Check it with your administrator.' : 'Invalid handle or password.'
+    else if (res.status===429 && Number(res.headers.get('Retry-After'))>1) error = 'Too many attempts. Try again in '+Number(res.headers.get('Retry-After'))+'s.'
+    else error = (await res.json()).error || 'Sign-in refused.'
+  } catch { error = 'Could not reach the Lyot service. Check the server and try again.' }
+  lock(false)
+  if (error) return refuse(error,field)
+  form.reset()
+  exchange.reset()
+  $('#bearer').open = false
+  fresh = true
+  await sync()
+  fresh = false
 }
 function captureLink() {
   const hash = location.hash
@@ -187,10 +242,14 @@ async function start() {
     $('#scope').textContent = local?'Local':'Team'
     if (local) sync()
     else {
-      // A refused token is explained beside its field.
-      $('#token').after($('#failure'))
       pendingKey = ''
-      signOut()
+      // The cookie is out of reach for this script. The server says whether one came along.
+      const res = identity.session && await request('auth/me',undefined,scoped())
+      if (res?.ok) {
+        user = (await res.json()).user
+        sync()
+      } else if (!res || res.status===401) signOut(res ? 'Your session has ended. Sign in again.' : '')
+      else throw Error()
     }
   } catch {
     $('#welcome').textContent = 'Console unavailable'
@@ -207,18 +266,16 @@ window.addEventListener('hashchange',()=>{
 $('#retry').onclick = start
 start()
 
-async function sync(mutation, next=view, filters={}) {
+async function sync(mutation, next=view, filters={}, notice='') {
   if (busy) return
   const ticket = generation
-  const analytics = next==='usage', timeline = next==='trend'
+  const analytics = next==='usage', timeline = next==='trend', people = next==='members'
   let params = analytics ? {...usage,...filters} : timeline ? {...trend,...filters} :
     next==='profiles' ? {...catalog,...filters} : {q:'',offset:0,limit:25}
-  busy = true
   $('#work').inert = nav.inert = true
-  $('#reload').disabled = $('#exit').disabled = form.querySelector('button').disabled = true
+  lock(true,state ? '' : 'Signing in…')
   $('#status').classList.toggle('loading',!mutation)
   $('#status').textContent = mutation ? 'Recording decision…' : 'Loading…'
-  if (!state) $('#progress').textContent = 'Signing in…'
   $('#error').textContent = $('#failure').textContent = ''
   let saved = false
   try {
@@ -237,7 +294,7 @@ async function sync(mutation, next=view, filters={}) {
       if (!result.ok) throw Error('Could not verify the result.')
       saved = true
     }
-    const read = () => api(timeline?'trend':analytics?'usage':'catalog',params,opened)
+    const read = () => people ? api('team/members') : api(timeline?'trend':analytics?'usage':'catalog',params,opened)
     let data = await read()
     if (!timeline && params.offset && params.offset>=data.total) {
       params.offset = 0
@@ -245,7 +302,7 @@ async function sync(mutation, next=view, filters={}) {
     }
     if (ticket!==generation) return
     const count = n => Number.isSafeInteger(n) && n>=0
-    if (timeline ? !Array.isArray(data.points) || !data.points.length || !Array.isArray(data.changes) ||
+    if (people ? !Array.isArray(data.members) || !Array.isArray(data.roles) : timeline ? !Array.isArray(data.points) || !data.points.length || !Array.isArray(data.changes) ||
         !data.points.every(p=>p && Number.isSafeInteger(p.day) && count(p.calls) && count(p.input) && count(p.output)) ||
         !data.changes.every(c=>c && Number.isSafeInteger(c.created))
       : !Number.isSafeInteger(data.total) || (analytics ? !data.totals || !Array.isArray(data.rows)
@@ -267,7 +324,8 @@ async function sync(mutation, next=view, filters={}) {
     $('#login').hidden = true
     $('#console').hidden = false
     nav.hidden = $('#exit').hidden = local
-    $('#status').textContent = saved ? mutation.message : ''
+    if (notice) $('#status').classList.remove('loading')
+    $('#status').textContent = saved ? mutation.message : notice
     draw()
     let target = $('#title')
     if (timeline && from==='trend' && 'days' in filters) target = $('.range [aria-pressed=true]')
@@ -284,7 +342,7 @@ async function sync(mutation, next=view, filters={}) {
     if (ticket!==generation) return
     const detail = error.name === 'Error' ? error.message : 'Could not reach the Lyot service.'
     if (!state) {
-      signOut(detail+' Check the server and try again.',true)
+      signOut(detail+(local?' Check the server and try again.':' Check the server and reload this page.'),true)
     } else {
       uncertain = true
       $('#status').textContent = ''
@@ -302,21 +360,26 @@ async function sync(mutation, next=view, filters={}) {
       $('#error').focus()
     }
   } finally {
-    busy = false
-    $('#progress').textContent = ''
+    lock(false)
     $('#work').inert = nav.inert = false
-    $('#reload').disabled = $('#exit').disabled = form.querySelector('button').disabled = false
     if (pendingKey && local) sync()
   }
 }
 form.onsubmit = event => {
   event.preventDefault()
+  const field = $('#password'), body = {handle:$('#handle').value.trim(),password:field.value}
   if (busy) return
-  token = $('#token').value.trim()
-  form.reset()
-  if (!token) return signOut('Enter a token.')
-  if (!/^[a-fA-F0-9]{64}$/.test(token)) return signOut('The token was rejected. Paste all 64 characters from your administrator.')
-  sync()
+  // A wrong password is typed again. The handle stays.
+  field.value = ''
+  enter(body,field)
+}
+exchange.onsubmit = event => {
+  event.preventDefault()
+  const field = $('#token'), token = field.value.trim()
+  if (busy) return
+  exchange.reset()
+  if (!/^[a-fA-F0-9]{64}$/.test(token)) return refuse('The token was rejected. Paste all 64 characters from your administrator.',field)
+  enter({token},field)
 }
 $('#reload').onclick = () => sync()
 $('#cancel').onclick = () => dialog.close()
@@ -1134,12 +1197,303 @@ function timeline(work) {
   watcher.observe(plot)
   paint()
 }
+// Members. The server decides what each role may do and sends the same table that it enforces.
+const rights = {view:'View usage and reviews, sync approved filters',propose:'Propose filters',
+  review:'Approve or reject proposals from others',rollback:'Restore an earlier version',
+  members:'Manage members, roles, passwords and CLI tokens'}
+const roleHints = {reader:'Can view usage and sync approved filters.',writer:'Can also propose filters.',
+  reviewer:'Can also approve or reject proposals from others and restore versions.',
+  admin:'Can do everything a writer and a reviewer can, and manage members.'}
+let closing = null
+function shut() {
+  // Whatever was typed or shown here goes with the dialog.
+  panel.close()
+  panel.replaceChildren()
+}
+panel.onclose = () => {
+  panel.replaceChildren()
+  const next = closing
+  closing = null
+  next?.()
+}
+let serial = 0
+function field(label,input,hint) {
+  input.id = 'field-'+(++serial)
+  const name = el('label','',label)
+  name.htmlFor = input.id
+  const box = el('div','field',name,input)
+  if (hint) {
+    const note = el('p','',hint)
+    note.id = input.id+'-hint'
+    input.setAttribute('aria-describedby',note.id)
+    box.append(note)
+  }
+  return box
+}
+function secret(label,autocomplete,hint) {
+  const input = el('input')
+  input.type = 'password'
+  input.autocomplete = autocomplete
+  input.required = true
+  const box = field(label,input,hint)
+  // An administrator hands this password over, so it must be readable once.
+  if (autocomplete==='new-password') {
+    const show = button('Show',()=>{
+      const hidden = input.type==='password'
+      input.type = hidden ? 'text' : 'password'
+      show.textContent = hidden ? 'Hide' : 'Show'
+    },'quiet show')
+    show.setAttribute('aria-label','Show or hide '+label.toLowerCase())
+    const row = el('div','reveal')
+    input.replaceWith(row)
+    row.append(input,show)
+  }
+  return [box,input]
+}
+function roles(value) {
+  const select = el('select')
+  for (const {role} of state.roles) select.add(new Option(role,role,false,role===value))
+  const box = field('Role',select,roleHints[value])
+  select.onchange = ()=>{ box.querySelector('p').textContent = roleHints[select.value]||'' }
+  return [box,select]
+}
+const checkPassword = input => {
+  const text = input.value
+  input.setCustomValidity([...text].length<10 ? 'Use at least 10 characters.' :
+    new TextEncoder().encode(text).length>1024 ? 'Use at most 1,024 bytes.' : '')
+  return input.reportValidity()
+}
+// One dialog for every account change. It stays open and says why when the server refuses.
+function ask(title,nodes,verb,cls,submit) {
+  const heading = el('h2','',title)
+  heading.id = 'panel-title'
+  const problem = el('div','problem')
+  problem.setAttribute('role','alert')
+  const go = el('button',cls,verb), cancel = button('Cancel',()=>panel.close())
+  const body = el('form','',heading,...nodes,problem,el('div','actions',cancel,go))
+  body.oninput = e => e.target.setCustomValidity?.('')
+  body.onsubmit = async e => {
+    e.preventDefault()
+    if (busy || go.disabled) return
+    problem.textContent = ''
+    go.disabled = true
+    try { await submit(body) } catch(error) {
+      if (!state) return
+      problem.textContent = error.refused || error.local ? error.message :
+        'The outcome is unknown. Close this dialog and refresh the roster before you try again.'
+    }
+    go.disabled = false
+  }
+  panel.replaceChildren(body)
+  if (!panel.open) panel.showModal()
+  body.querySelector('input:not([hidden]),select')?.focus()
+}
+const stop = text => { throw Object.assign(Error(text),{local:true}) }
+function finish(message) {
+  closing = null
+  shut()
+  sync(null,'members',{},message)
+}
+// A new token is on this screen once. Closing the dialog removes it.
+function handOver(handle,token,message,replaced=false) {
+  const heading = el('h2','','CLI token for '+handle)
+  heading.id = 'panel-title'
+  const done = button('Done',()=>panel.close(),'primary')
+  panel.replaceChildren(heading,
+    el('p','warning','Shown once. Copy it now and send it over a private channel.'+(replaced?' The previous token no longer works.':'')),
+    command(token),
+    el('p','','Save it in a private file and join from a workspace:'),
+    command(`lyot team join --project ${identity.project} --port ${location.port||443} --project-id ${identity.project_id} --token-file "$HOME/lyot.token"`),
+    el('div','actions',done))
+  closing = () => sync(null,'members',{},message)
+  done.focus()
+}
+const account = handle => 'team/members/'+encodeURIComponent(handle)
+async function update(handle,body,message,replaced) {
+  const result = await api(account(handle),body,undefined,'PATCH')
+  if (result.token) handOver(handle,result.token,message,replaced)
+  else finish(message)
+}
+function addMember() {
+  const handle = el('input')
+  handle.required = true
+  handle.maxLength = 96
+  handle.autocomplete = 'off'
+  handle.autocapitalize = 'none'
+  handle.spellcheck = false
+  handle.pattern = '[A-Za-z0-9][A-Za-z0-9._\\-]*'
+  handle.title = 'Letters, digits, dots, hyphens and underscores'
+  const [roleBox,role] = roles('reader')
+  const [passwordBox,password] = secret('Password','new-password','At least 10 characters. Send it privately. They can change it after signing in. Leave it empty for an agent that only uses the CLI.')
+  password.required = false
+  const issue = el('input')
+  issue.type = 'checkbox'
+  const box = el('label','check',issue,'Also issue CLI token')
+  ask('Add member',[field('Handle',handle,'They sign in with it. It is also the author name on their proposals.'),roleBox,passwordBox,box],'Add member','primary',async()=>{
+    const name = handle.value.trim().toLowerCase()
+    if (state.members.some(m=>!m.revoked && m.handle.toLowerCase()===name)) stop(name+' is already a member. Use the actions beside that name.')
+    if (password.value ? !checkPassword(password) : false) return
+    if (!password.value && !issue.checked) stop('Set a password, issue a CLI token or both.')
+    const result = await api('team/members',{handle:name,role:role.value,issue_token:issue.checked,...(password.value?{password:password.value}:{})})
+    const message = 'Added '+result.member.handle+' as '+result.member.role+'.'
+    if (result.token) handOver(result.member.handle,result.token,message)
+    else finish(message)
+  })
+}
+function changeRole(m) {
+  const [box,role] = roles(m.role)
+  const nodes = [el('p','','It applies from the next request on, also in browsers that are already signed in.'),box]
+  if (m.handle===state.user) nodes.push(el('p','warning','This is your own account. Without the admin role you can no longer manage members.'))
+  ask('Change role of '+m.handle,nodes,'Change role','primary',async()=>{
+    if (role.value===m.role) stop(m.handle+' already has this role.')
+    await update(m.handle,{role:role.value},m.handle+' is now '+role.value+'.')
+  })
+}
+function resetPassword(m) {
+  const [box,password] = secret('New password','new-password','At least 10 characters. Send it privately. They can change it after signing in.')
+  const own = m.handle===state.user
+  ask((m.has_password?'Reset':'Set')+' password for '+m.handle,[
+    el('p','',own?'You are signed out and sign in again with the new password.':'Every browser of '+m.handle+' is signed out.'+(m.has_token?' The CLI token keeps working.':'')),box],
+  m.has_password?'Reset password':'Set password','primary',async()=>{
+    if (!checkPassword(password)) return
+    const message = (m.has_password?'Reset':'Set')+' the password for '+m.handle+'.'
+    if (!own) return update(m.handle,{password:password.value},message)
+    await api(account(m.handle),{password:password.value},undefined,'PATCH')
+    signOut('Password set. Sign in with it now.')
+  })
+}
+function rotateToken(m) {
+  ask((m.has_token?'Rotate':'Issue')+' CLI token for '+m.handle+'?',[el('p','',m.has_token ?
+    'The current token stops working at once, in every CLI, agent and browser that uses it.' :
+    'The token lets the lyot command and agents act as '+m.handle+'. You see it once.')],
+  m.has_token?'Rotate CLI token':'Issue CLI token','primary',()=>
+    update(m.handle,{rotate_token:true},(m.has_token?'Rotated':'Issued')+' the CLI token for '+m.handle+'.',m.has_token))
+}
+function revoke(m) {
+  ask('Revoke '+m.handle+'?',[el('p','','Every browser of '+m.handle+' is signed out and the CLI token stops working at once. Their proposals and decisions stay. Filters that they already synced stay on their computer.'),
+    ...(m.handle===state.user?[el('p','warning','This is your own account. You are signed out at once.')]:[])],
+  'Revoke access','reject',()=>update(m.handle,{revoked:true},'Revoked '+m.handle+'.'))
+}
+function reactivate(m) {
+  ask('Reactivate '+m.handle+'?',[el('p','',m.has_password ?
+    m.handle+' can sign in again as '+m.role+' with the earlier password. The earlier CLI token stays invalid.' :
+    m.handle+' returns as '+m.role+' with a new CLI token. You see it once.')],
+  'Reactivate','primary',()=>update(m.handle,{revoked:false,...(m.has_password?{}:{rotate_token:true})},'Reactivated '+m.handle+'.'))
+}
+function changeMine() {
+  const name = el('input')
+  name.autocomplete = 'username'
+  name.value = state.user
+  name.hidden = name.readOnly = true
+  const [oldBox,old] = secret('Current password','current-password')
+  const [newBox,next] = secret('New password','new-password','At least 10 characters.')
+  const [againBox,again] = secret('Repeat the new password','new-password')
+  ask('Change my password',[el('p','','Your other browsers are signed out. This one stays signed in.'),name,oldBox,newBox,againBox],'Change password','primary',async()=>{
+    if (!checkPassword(next)) return
+    if (next.value!==again.value) {
+      again.setCustomValidity('Repeat the same password.')
+      return again.reportValidity()
+    }
+    await api('auth/password',{current_password:old.value,new_password:next.value})
+    finish('Changed your password.')
+  })
+}
+const hint = text => el('span','sr',text)
+function team(work) {
+  const admin = state.role==='admin', {members} = state
+  const admins = members.filter(m=>m.role==='admin' && !m.revoked && (m.has_password || m.has_token))
+  const active = members.filter(m=>!m.revoked).length
+  const tools = el('div','tools',el('h2','','Team roster'),el('span','count',fmt(active)+' active'+(active<members.length?' · '+fmt(members.length-active)+' revoked':'')))
+  if (admin) tools.append(button('Add member',addMember,'primary'))
+  const head = el('tr'), body = el('tbody')
+  for (const name of ['Handle','Role','Signs in with','Status',...(admin?['Actions']:[])]) {
+    const th = el('th','',name)
+    th.scope = 'col'
+    head.append(th)
+  }
+  const cell = (label,cls,...nodes)=>el('td',cls,el('span','mobile-label',label),...nodes)
+  for (const m of members) {
+    const own = m.handle===state.user, last = admins.length===1 && admins[0]===m
+    const name = el('th','',el('span','who',visible(m.handle)))
+    name.scope = 'row'
+    if (own) name.append(badge('You'))
+    const ways = el('span','tags')
+    if (m.has_password) ways.append(badge('Password',m.revoked?'':'good'))
+    if (m.has_token) ways.append(badge('CLI token','good'))
+    if (!ways.children.length) ways.append(el('span','meta','None'))
+    const row = el('tr',m.revoked?'revoked':'',name,cell('Role','role',badge(m.role,m.role==='admin'?'strong':'')),
+      cell('Signs in with','ways',ways),cell('Status','status',badge(m.revoked?'Revoked':'Active',m.revoked?'bad':'good')))
+    if (admin) {
+      const actions = el('div','row-actions')
+      const add = (label,run,cls='quiet')=>{
+        const b = button(label,()=>run(m),cls)
+        b.setAttribute('aria-label',label+': '+m.handle)
+        actions.append(b)
+        return b
+      }
+      if (m.revoked) add('Reactivate',reactivate)
+      else {
+        const role = add('Change role',changeRole)
+        // Your own password has its own form, which asks for the current one.
+        if (!own || !m.has_password) add(m.has_password?'Reset password':'Set password',resetPassword)
+        add(m.has_token?'Rotate CLI token':'Issue CLI token',rotateToken)
+        const end = add('Revoke',revoke,'quiet reject')
+        if (last) for (const b of [role,end]) {
+          b.disabled = true
+          b.setAttribute('aria-describedby','last-admin')
+        }
+      }
+      row.append(cell('Actions','manage',actions))
+    }
+    body.append(row)
+  }
+  const table = el('table','roster',el('thead','',head),body)
+  table.setAttribute('aria-label','Team roster')
+  const roster = el('section','',tools,el('div','sheet',table))
+  if (admin && admins.length===1) {
+    const note = el('p','meta note',admins[0].handle+' is the only administrator. Make another member an administrator before you change this role or revoke access.')
+    note.id = 'last-admin'
+    roster.append(note)
+  }
+
+  const top = el('tr','',el('th','','Permission')), lines = el('tbody')
+  top.firstChild.scope = 'col'
+  for (const {role} of state.roles) {
+    const th = el('th',role===state.role?'mine':'',role)
+    if (role===state.role) th.append(el('small','','You'))
+    th.scope = 'col'
+    top.append(th)
+  }
+  for (const [right,label] of Object.entries(rights)) {
+    const row = el('tr','',el('th','',label))
+    row.firstChild.scope = 'row'
+    for (const {role,can} of state.roles) {
+      const yes = can.includes(right), mark = el('span',yes?'yes':'no',yes?'✓':'–')
+      mark.setAttribute('aria-hidden','true')
+      row.append(el('td',role===state.role?'mine':'',mark,hint(yes?'Yes':'No')))
+    }
+    lines.append(row)
+  }
+  const matrix = el('table','matrix',el('thead','',top),lines)
+  matrix.setAttribute('aria-label','Permissions by role')
+  const mine = members.find(m=>m.handle===state.user)
+  const card = el('section','card mine-card',el('h2','','Your account'),el('p','',el('b','',state.user),' · '+state.role))
+  if (mine?.has_password) card.append(el('p','','You sign in with a password.'),button('Change my password',changeMine))
+  else card.append(el('p','','You signed in with a CLI token and have no password. '+(admin?'Set one in the roster above.':'Ask an administrator to set one.')))
+  work.append(roster,el('div','members-row',el('section','',el('h2','','Permissions'),el('p','meta','Nobody can approve their own proposal, whatever the role.'),el('div','sheet',matrix)),card))
+}
+
 function draw() {
   watcher?.disconnect()
   watcher = null
   nav.replaceChildren()
   if (!local) for (const [id,label] of Object.entries(titles)) {
     const b = button(label,()=>sync(null,id))
+    // The narrowest screens show the first word only.
+    if (id==='queue') {
+      b.replaceChildren(el('span','','Review',el('span','wide','\u00a0queue')))
+      b.setAttribute('aria-label',label)
+    }
     if (view===id || (id==='usage' && view==='trend')) b.setAttribute('aria-current','page')
     b.prepend(icon(id))
     nav.append(b)
@@ -1149,9 +1503,10 @@ function draw() {
   $('#identity').replaceChildren(...(local?[el('b','',state.project),' · Local · Read only']:[el('b','',state.project),' · '+state.user+' · '+state.role]))
   const work = $('#work')
   work.replaceChildren()
-  work.className = view==='usage'?'analytics':view==='trend'?'analytics trend':'review'
+  work.className = view==='usage'?'analytics':view==='trend'?'analytics trend':view==='members'?'members':'review'
   if (view==='usage') return analytics(work)
   if (view==='trend') return timeline(work)
+  if (view==='members') return team(work)
   const pending = queue()
   const published=view==='profiles'
   const entries = published ? [...new Set(state.revisions.map(r=>r.source))].map(current) :

@@ -16,6 +16,7 @@ resolver = "3"
 workspace = true
 
 [dependencies]
+argon2 = { version = "0.5", default-features = false, features = ["alloc","password-hash"] }
 sha2 = "0.10.9"
 ureq = { version = "=3.5.2", default-features = false }
 flate2 = "1"

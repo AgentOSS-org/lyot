@@ -14,6 +14,12 @@ mod files;
 mod guards;
 pub use guards::{Guard, Snapshot, Stamp};
 mod history;
+mod members;
+pub use members::{
+    BAD_TOKEN, Caller, Change, Changed, Credential, DENIED, EXISTS, LAST_ADMIN, NO_MEMBER, Opened,
+    Principal, REVOKED, SESSION_SECONDS, SIGNED_OUT, Target, WRONG_PASSWORD,
+};
+pub mod password;
 mod profiles;
 pub use profiles::agent_note;
 mod recap;

@@ -29,15 +29,24 @@
     <h1 id="welcome">Opening Lyot…</h1>
     <p id="intro"></p>
     <div id="fresh"></div>
-    <form id="credentials" autocomplete="off" hidden>
-      <label for="token">Access token</label>
-      <input id="token" type="password" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="failure help">
-      <p id="help">Use the 64-character token from your administrator. Reloading signs you out.</p>
+    <form id="credentials" method="post" action="/" hidden>
+      <label for="handle">Handle</label>
+      <input id="handle" name="handle" type="text" autocomplete="username" required maxlength="96" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="failure">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required aria-describedby="failure">
       <button class="primary">Sign in</button>
     </form>
-    <details id="first" hidden><summary>Setting up this service?</summary></details>
-    <div role="status" id="progress"></div>
     <div role="alert" aria-live="assertive" id="failure"></div>
+    <div role="status" id="progress"></div>
+    <details id="bearer" hidden><summary>Sign in with a CLI access token instead</summary>
+      <form id="exchange" method="post" action="/" autocomplete="off">
+        <label for="token">Access token</label>
+        <input id="token" type="password" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="failure help">
+        <p id="help">The 64-character token from your administrator. This page does not keep it.</p>
+        <button>Sign in with token</button>
+      </form>
+    </details>
+    <details id="first" hidden><summary>Setting up this service?</summary></details>
     <button id="retry" hidden>Try again</button>
     <noscript>Enable JavaScript to use the console.</noscript>
   </div></section>
@@ -62,5 +71,6 @@
   </div>
   <div class="actions"><button id="cancel" autofocus>Cancel</button><button id="confirm"></button></div>
 </dialog>
+<dialog id="panel" aria-labelledby="panel-title"></dialog>
 </body>
 </html>

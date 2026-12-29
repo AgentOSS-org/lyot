@@ -77,7 +77,7 @@ header{border-bottom:1px solid var(--rule);background:var(--side)}
 .brand span{color:var(--soft);font-size:11.5px;font-weight:560;letter-spacing:0;border:1px solid var(--rule);background:var(--subtle);border-radius:99px;padding:1px 9px}
 .brand span:empty{display:none}
 nav{display:flex;align-self:stretch;gap:2px}
-nav button{position:relative;align-self:stretch;border-radius:0;color:var(--soft);padding-inline:11px;font-weight:540}
+nav button{position:relative;white-space:nowrap;align-self:stretch;border-radius:0;color:var(--soft);padding-inline:11px;font-weight:540}
 nav button:hover{background:none;color:var(--ink)}
 nav button[aria-current]{color:var(--ink);font-weight:620}
 nav button[aria-current]:after{content:"";position:absolute;inset:auto 11px -1px;height:2px;border-radius:2px;background:var(--key)}
@@ -108,17 +108,25 @@ main{padding-block:26px 64px}
 .entry h1{font-size:22px}
 #intro{margin-top:8px;font-size:14px;line-height:1.55}
 #credentials{margin-top:24px}
-#token{margin:7px 0 0;font:13px var(--mono);min-height:42px}
-#token[aria-invalid]{border-color:var(--danger)}
-#token+#failure:not(:empty){margin:8px 0 0}
+#login input{margin:7px 0 0;min-height:42px}
+#login input+label{margin-top:16px}
+#token{font:13px var(--mono)}
+#login [aria-invalid]{border-color:var(--danger)}
+#login form+#failure:not(:empty){margin:14px 0 0}
 #help{margin-top:8px}
 #login button{width:100%;margin-top:18px;min-height:42px}
 .blank .cmd+p{margin-top:18px}
-#credentials button:disabled{cursor:progress}
+#login form button:disabled{cursor:progress}
 #progress:not(:empty){margin-top:12px;color:var(--key);font-size:13.5px}
 #failure:not(:empty){margin-bottom:0}
 #fresh .cmd{margin-top:18px}
-#first{margin-top:22px;border-top:1px solid var(--rule);padding-top:14px;font-size:13.5px}
+#login details{margin-top:14px;border-top:1px solid var(--rule);padding-top:12px;font-size:13.5px}
+#login form~details{margin-top:22px}
+#login details~details{margin-top:12px}
+#login summary{font-weight:500;color:var(--soft)}
+#login summary:hover{color:var(--key)}
+#exchange{padding-block:12px 6px}
+#exchange button{margin-top:14px}
 #first p{margin-top:8px}
 #login #first .cmd{flex-direction:column}
 #login .cmd .copy{margin-top:0;width:auto;min-height:var(--h)}
@@ -454,6 +462,50 @@ dialog .actions{justify-content:flex-end}
 #confirm.reject{background:var(--danger);color:light-dark(#fff,#2b0a12);border-color:var(--danger)}
 #confirm.reject:hover{background:light-dark(#9f1239,#fecdd3)}
 
+/* Members: the roster leads. Permissions and the reader's own account share the row below. */
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.members .tools h2{font-size:16px}
+.members td,.members th{text-align:left}
+.members td{vertical-align:middle}
+.roster .who{font:600 13px/1.5 var(--mono);word-spacing:0;margin-right:10px}
+.roster tbody th{white-space:nowrap}
+.roster .revoked .who{color:var(--muted);text-decoration:line-through}
+.label.strong{color:var(--surface);background:var(--ink);border-color:var(--ink)}
+.row-actions{display:flex;flex-wrap:wrap;gap:4px;margin-left:-10px}
+.row-actions button{min-height:30px;padding:0 10px;font-size:12.5px;color:var(--soft)}
+.row-actions button:hover:enabled{color:var(--ink);border-color:var(--line)}
+.row-actions .reject:hover:enabled{color:var(--danger);border-color:var(--roseedge)}
+.members .note{margin-top:10px}
+.members-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(240px,300px);gap:18px;margin-top:32px;align-items:start}
+.members-row h2{font-size:16px}
+.members-row .sheet{margin-top:12px}
+.mine-card{padding:20px 22px 22px;font-size:13.5px}
+.mine-card b{color:var(--ink)}
+.mine-card button{margin-top:16px;width:100%}
+.matrix tbody th{font-size:13.5px}
+.matrix td,.matrix thead th:not(:first-child){text-align:center;padding-inline:6px;width:92px}
+.matrix thead small{display:block;font-size:11px;font-weight:500;line-height:1;color:inherit}
+.matrix thead th{height:42px}
+.matrix .mine{background:var(--here)}
+.matrix thead .mine{color:var(--ink);font-weight:640}
+.yes{color:var(--key);font-weight:700}
+.no{color:var(--faint)}
+#panel{width:min(520px,92%)}
+#panel p{margin-block:8px 0}
+#panel .warning{margin-block:14px 0}
+#panel .field{margin-top:18px}
+#panel .field input,#panel .field select{width:100%;margin-top:7px;min-height:40px}
+#panel .field>p{margin-top:7px;font-size:12.5px;line-height:1.45}
+#panel .check{display:flex;align-items:center;gap:10px;margin-top:18px;min-height:32px;font-weight:560;cursor:pointer}
+#panel .check input{width:17px;height:17px;min-height:0;margin:0;accent-color:var(--fill)}
+.reveal{position:relative}
+.reveal input{padding-right:66px}
+.reveal .show{position:absolute;right:4px;bottom:4px;min-height:32px;padding:0 12px;font-size:12.5px;color:var(--soft)}
+.problem:not(:empty){margin-top:18px;border-radius:8px;border:1px solid var(--roseedge);background:var(--rose);color:var(--danger);padding:10px 14px;font-size:13.5px;line-height:1.45}
+#panel .actions{margin-top:24px}
+#panel .actions .reject{background:var(--danger);color:light-dark(#fff,#2b0a12);border-color:var(--danger)}
+#panel .actions .reject:hover{background:light-dark(#9f1239,#fecdd3)}
+
 @media(min-width:801px){
  thead th{position:sticky;top:0;z-index:2}
  tbody button{scroll-margin-block:60px}
@@ -478,6 +530,8 @@ dialog .actions{justify-content:flex-end}
  .metrics>.lead{grid-column:1/-1;grid-row:auto}
  .top{gap:12px}
  nav button{padding-inline:9px}
+ .members-row{grid-template-columns:minmax(0,1fr)}
+ .mine-card button{width:auto}
 }
 @media(max-width:900px){
  .review{grid-template-columns:1fr}
@@ -510,6 +564,23 @@ dialog .actions{justify-content:flex-end}
  .events-table tr[aria-current] th{box-shadow:none}
  .hint{display:none}
  .chart{padding:14px 14px 10px}
+ .members .tools{display:flex}
+ .members .tools .primary{margin-left:auto}
+ .roster tbody tr{grid-template-columns:minmax(0,1fr) auto;gap:10px 14px}
+ .roster tbody th:first-child{grid-column:1}
+ .roster .status{grid-area:1/2;justify-self:end}
+ .roster .status .mobile-label{display:none}
+ .roster .ways{justify-self:end;text-align:right}
+ .roster .manage{grid-column:1/-1}
+ .roster .manage .mobile-label{display:none}
+ /* The matrix stays a table. Its columns are short enough for a phone. */
+ .matrix{display:table;table-layout:fixed}
+ .matrix thead{display:table-header-group}
+ .matrix tbody{display:table-row-group}
+ .matrix tbody tr{display:table-row}
+ .matrix th,.matrix td{padding:10px 4px;border-bottom:1px solid var(--rule)}
+ .matrix th:first-child{padding-left:14px}
+ .matrix td,.matrix thead th:not(:first-child){width:15%}
 }
 @media(max-width:760px){
  :root{--h:40px}
@@ -532,6 +603,10 @@ dialog .actions{justify-content:flex-end}
 }
 @media(max-width:560px){
  h1{font-size:21px}
+ .matrix thead th:not(:first-child){font-size:11px;letter-spacing:-.02em;padding-inline:1px;width:16.5%}
+ .matrix tbody th{font-size:12.5px}
+ .row-actions button{min-height:36px}
+ #panel .actions button{flex:1 1 auto;padding-inline:10px;white-space:nowrap}
  .metrics>div,.metrics>div:nth-child(n){grid-column:span 3;padding:12px 16px}
  .metrics>.lead:nth-child(n){grid-column:1/-1;padding:18px 16px 20px}
  .metrics>div:last-child:nth-child(even){grid-column:1/-1}
@@ -577,7 +652,8 @@ dialog .actions{justify-content:flex-end}
  .tools{display:flex}
  .tools select,.tools .find,.groups{width:100%}
  .groups button{flex:1}
- nav button{font-size:13px;padding-inline:4px}
+ nav button{font-size:12.5px;padding-inline:3px}
+ nav .wide{display:none}
 }
 @media(forced-colors:active){
  button,.groups [aria-pressed=true]{border:1px solid ButtonText}
@@ -601,7 +677,7 @@ dialog .actions{justify-content:flex-end}
 .workspace-meta,nav svg{display:none}
 @media(min-width:1200px) {
  body:has(nav:not([hidden])){display:grid;grid-template-columns:224px minmax(0,1fr);align-items:start}
- body:has(nav:not([hidden])) main.wrap{width:100%;max-width:1600px;padding-inline:36px;padding-block-start:28px}
+ body:has(nav:not([hidden])) main.wrap{width:100%;max-width:1600px;margin-block:0;padding-inline:36px;padding-block-start:28px}
  header:has(nav:not([hidden])){min-height:100dvh;position:sticky;inset-block-start:0;border:0;border-inline-end:1px solid light-dark(#e5e7e4,#1e2421)}
  header:has(nav:not([hidden])) .top{padding:24px 14px 16px;display:flex;flex-direction:column;gap:22px;height:100dvh;overflow-y:auto}
  header:has(nav:not([hidden])) .brand{padding-inline:10px}

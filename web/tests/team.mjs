@@ -6,8 +6,10 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 // For the optional multi-role cases, also supply TEAM_TEST_ROLES as JSON with
 // reader, writer and admin tokens in the same disposable builds project.
-const {TEAM_URL,TEAM_TOKEN,TEAM_TEST_APPROVE,TEAM_TEST_ROLES,LYOT_SCREENSHOTS} = process.env
-assert(TEAM_URL && TEAM_TOKEN, 'Set TEAM_URL and TEAM_TOKEN')
+// The browser itself signs in with the passwords in TEAM_PASSWORDS, by handle.
+const {TEAM_URL,TEAM_TOKEN,TEAM_PASSWORDS,TEAM_TEST_APPROVE,TEAM_TEST_ROLES,LYOT_SCREENSHOTS} = process.env
+assert(TEAM_URL && TEAM_TOKEN && TEAM_PASSWORDS, 'Set TEAM_URL, TEAM_TOKEN and TEAM_PASSWORDS')
+const passwords = JSON.parse(TEAM_PASSWORDS)
 const url = new URL(TEAM_URL)
 assert.equal(url.protocol,'http:')
 assert.equal(url.hostname,'127.0.0.1')
@@ -28,6 +30,10 @@ try {
   await page.addInitScript({path:fileURLToPath(new URL('../node_modules/axe-core/axe.min.js',import.meta.url))})
   page.setDefaultTimeout(7000)
   page.on('pageerror',()=>problems.push('Script error'))
+  // Browsers log each refused or aborted request. This suite causes a few on purpose.
+  page.on('console',m=>{
+    if (m.type()==='error' && !/Failed to load resource: .*(40[139]|ERR_FAILED)/.test(m.text())) problems.push(m.text())
+  })
   await page.route('**/*',async r=>{
     if(new URL(r.request().url()).origin !== url.origin){
       problems.push('Cross origin request')
@@ -47,37 +53,39 @@ try {
     if (violations.length) problems.push([name,violations])
   }
   await page.goto(url.href)
-  await page.locator('#token').waitFor()
+  await page.locator('#handle').waitFor()
   await check('signin')
-  // The operator of a new service has no administrator to ask for a token.
+  // The operator of a new service has no administrator to ask for an account.
   await page.locator('#first summary').click()
-  await page.getByText('(umask 077; LYOT_PROJECT=builds lyot-server team grant "$USER" admin > lyot-admin.token)',{exact:true}).waitFor()
+  await page.getByText('LYOT_PROJECT=builds lyot-server team user add "$USER" --role admin',{exact:true}).waitFor()
   await check('signin-first')
   await page.setViewportSize({width:320,height:800})
   await check('signin-first-mobile')
   await page.setViewportSize({width:1360,height:930})
-  const token = page.getByLabel('Access token')
+  const token = page.getByLabel('Access token'), handle = page.getByLabel('Handle'), password = page.getByLabel('Password')
   const go = async name=>{
     await btn(name).click()
     await page.locator('#work:not([inert])').waitFor()
   }
-  const signIn = async (value,openQueue=true)=>{
+  const signIn = async (name,openQueue=true)=>{
     const before = reads.length
-    await token.fill(value)
+    await handle.fill(name)
+    await password.fill(passwords[name])
     await btn('Sign in').click()
     await btn('Refresh').waitFor()
-    assert.equal(await token.inputValue(),'')
+    assert.equal(await handle.inputValue()+await password.inputValue(),'')
     assert.deepEqual(reads.slice(before).map(r=>r.path),['/api/usage'])
     if(openQueue) await go('Review queue')
   }
   const focused = locator=>locator.evaluate(b=>b===document.activeElement)
   const choose = source=>page.locator('.item').filter({has:page.getByText(source,{exact:true})}).first().click()
+  await page.locator('#bearer summary').click()
   await token.fill('incomplete')
   await token.press('Enter')
   await page.getByText(/Paste all 64/).waitFor()
   assert.ok(await focused(token))
-  // The refusal sits directly under the field it is about.
-  assert.equal(await token.evaluate(field=>field.nextElementSibling.id),'failure')
+  // The refusal sits directly under the form it is about.
+  assert.equal(await token.evaluate(field=>field.form.nextElementSibling.id),'failure')
   assert.equal(await token.getAttribute('aria-invalid'),'true')
   if (TEAM_TEST_APPROVE==='1' && TEAM_TEST_ROLES) {
     const {writer,admin} = JSON.parse(TEAM_TEST_ROLES)
@@ -95,7 +103,7 @@ try {
     await report(writer,[{source:'ci.checks',calls:120,input:36000,output:12000,
       days:[[Math.floor(Date.now()/86400000)*86400,120,36000,12000]]}])
   }
-  await signIn(TEAM_TOKEN,false)
+  await signIn('riley',false)
   await page.getByText(/Model billing can differ/).waitFor()
   await page.locator('.count-info summary').press('Enter')
   await page.getByText('lyot team watch --report',{exact:true}).waitFor()
@@ -341,11 +349,11 @@ try {
     await go('Clear')
   }
   await btn('Sign out').click()
-  await page.getByLabel('Access token').waitFor()
+  await handle.waitFor()
   assert.equal(await page.locator('#work').textContent(),'')
   assert.equal(await page.locator('.workspace-meta').textContent(),'')
   if (TEAM_TEST_APPROVE==='1' && TEAM_TEST_ROLES) {
-    const {reader,writer,admin}=JSON.parse(TEAM_TEST_ROLES)
+    const {writer,admin}=JSON.parse(TEAM_TEST_ROLES)
     const post=async (key,path,data)=>{
       const result=await page.request.post(url.origin+'/api/'+path,{
         headers:{Authorization:'Bearer '+key,'X-Lyot-Project':'builds'},data,maxRedirects:0})
@@ -359,11 +367,11 @@ try {
     await page.setViewportSize({width:390,height:844})
     await btn('Use dark theme').click()
     await check('signin-mobile')
-    for (const key of [reader,writer,admin]) {
-      await signIn(key)
+    for (const name of ['bob','alice','casey']) {
+      await signIn(name)
       // The admin authored the selected proposal and cannot decide on it.
       assert.equal(await page.locator('.decision button').count(),0)
-      if (key===admin) await page.getByText(/Another reviewer/).waitFor()
+      if (name==='casey') await page.getByText(/Another reviewer/).waitFor()
       else {
         await go('Profiles')
         await page.locator('[data-version="1"]').click()
@@ -374,7 +382,7 @@ try {
     }
 
     // Another reviewer publishes a competing proposal while the dialog is open.
-    await signIn(TEAM_TOKEN)
+    await signIn('riley')
     await btn('Approve & publish').click()
     await page.getByText(/1 other proposal out of date/).waitFor()
     await post(admin,'review',{id:first.id,approve:true})
@@ -426,7 +434,7 @@ try {
     const turned = await post(writer,'propose',{source:'ci.deploy',base:1,reason:'Show failures only.',
       profile:{format:'table',rows:'/jobs',keep:['job','status'],where:['status!=passed','note=a=b'],rename:{job:'name'}}})
     await post(TEAM_TOKEN,'review',{id:turned.id,approve:false,reason:'Keep every deployment.'})
-    await signIn(TEAM_TOKEN)
+    await signIn('riley')
     await go('Decisions')
     await page.locator('.reason').getByText('Keep every deployment.',{exact:true}).waitFor()
     // A condition drops whole records, so the reviewer must see it.
@@ -443,7 +451,7 @@ try {
     await btn('Sign out').click()
 
     await propose(writer,1,['job','status','run'],'Keep the run ID for each deployment.')
-    await signIn(TEAM_TOKEN)
+    await signIn('riley')
     // The decision stays in view beside a long diff. An approval asks for no reason.
     await page.setViewportSize({width:1360,height:640})
     const dock=await page.locator('.decision').boundingBox()
@@ -454,7 +462,7 @@ try {
     await btn('Publish v2').click()
     await page.getByText(/^Approved proposal .* for ci.deploy\. Published v2/).waitFor()
     await btn('Sign out').click()
-    await signIn(admin)
+    await signIn('casey')
     await go('Profiles')
     await choose('ci.deploy')
     await page.locator('[data-version="1"]').click()
@@ -481,12 +489,18 @@ try {
       headers:{...route.request().headers(),authorization:'Bearer '+'0'.repeat(64)}
     }),{times:1})
     await btn('Refresh').click()
-    await page.getByText(/token was rejected/).waitFor()
-    assert.ok(await focused(token))
+    await page.getByText('Your session has ended. Sign in again.',{exact:true}).waitFor()
+    assert.ok(await focused(handle))
     assert.equal(await page.locator('#work').textContent(),'')
-    await signIn(reader)
+    await signIn('bob')
+    // A reload keeps the session, and scripts still cannot see it.
     await page.reload()
-    await token.waitFor()
+    await page.locator('.metrics').waitFor()
+    assert.equal(await page.evaluate(()=>document.cookie),'')
+    await btn('Sign out').click()
+    await handle.waitFor()
+    await page.reload()
+    await handle.waitFor()
     assert.equal(await page.locator('#work').textContent(),'')
     assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0)
     console.log('Four roles, conflicting approval, rejection, rollback and lost response passed.')

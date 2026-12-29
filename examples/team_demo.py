@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -35,6 +36,7 @@ class Lab:
             raise RuntimeError("This demo needs lyot-server next to the client.")
         self.port = "0"
         self.tokens = {}
+        self.passwords = {}
 
     def env(self, user):
         env = {k:v for k,v in os.environ.items() if not k.startswith(("LYOT_", "FIELDKEEP_"))}
@@ -57,6 +59,17 @@ class Lab:
 
     def grant(self, name, role):
         self.tokens[name] = self._call(self.server, "server", "team", "grant", name, role)["token"]
+
+    def password(self, name, role=None):
+        """Give a member a disposable password. With a role, add the member first."""
+        self.passwords[name] = secrets.token_urlsafe(12)
+        command = ["add", name, "--role", role] if role else ["password", name]
+        self._call(self.server, "server", "team", "user", *command, "--password-stdin",
+                   data=self.passwords[name].encode())
+
+    def credentials(self, *names):
+        for name in names:
+            print(f"  Handle {name:<6} Password {self.passwords[name]}")
 
     def revoke(self, name):
         self._call(self.server, "server", "team", "revoke", name)
@@ -135,8 +148,9 @@ def main():
             if team.run("bob", "ci.checks", data=CHECKS)["output"]["text"] != initial:
                 raise RuntimeError("Approval changed Bob's view before sync")
         else:
-            print("Open",team.url,"and sign in with this disposable reviewer token")
-            print(team.tokens["riley"])
+            team.password("riley")
+            print("Open",team.url,"and sign in with this disposable reviewer account")
+            team.credentials("riley")
             input("Open Review queue. Approve or reject Alice's new view, then press Enter here to sync and close. ")
         report = team.run("bob","team","sync")
         print("Bob's local view after sync")

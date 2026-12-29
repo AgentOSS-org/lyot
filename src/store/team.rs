@@ -1,14 +1,15 @@
 //! Team data lives in a separate project database. All rights and version
 //! checks happen inside the same transaction as the change they authorize.
-use super::{Checked, Profile, Result, Store, files, label, profiles};
+use super::{
+    Checked, DENIED, Profile, Result, Store, files, label,
+    members::{self, Caller, may},
+    profiles,
+};
 use crate::engine;
-use rand::{RngCore, rngs::OsRng};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
-const DENIED: &str = "Permission denied.";
 const CONFLICT: &str = "Version conflict. Refresh the team state before retrying.";
 /// The service answers these two with 404 and 409.
 const NO_PROPOSAL: &str = "Proposal not found.";
@@ -228,11 +229,20 @@ impl Store {
         s.db.execute_batch("CREATE TABLE IF NOT EXISTS members(name TEXT PRIMARY KEY, role TEXT NOT NULL, digest BLOB UNIQUE NOT NULL) STRICT;
           CREATE TABLE IF NOT EXISTS proposals(id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL,status TEXT NOT NULL,reviewer TEXT NOT NULL) STRICT;
           CREATE TABLE IF NOT EXISTS published(source TEXT NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL, PRIMARY KEY(source,version)) STRICT;").checked()?;
+        members::ensure(&s)?;
         // Serialize first open, including upgrades from databases without an identity.
         // Once it exists the identity never changes, so later opens need no lock.
         if !s.db.table_exists(None, c"team_identity").checked()? {
             s.write(|tx| {
-                if !tx.table_exists(None, c"team_identity").checked()? {
+                // Ask the database and not the cached schema, which can be out of date here.
+                let made: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='team_identity')",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .checked()?;
+                if !made {
                     tx.execute_batch("CREATE TABLE team_identity(id INTEGER PRIMARY KEY CHECK(id=1), project_id TEXT UNIQUE NOT NULL) STRICT;
                     INSERT INTO team_identity VALUES(1,lower(hex(randomblob(16))));
                     CREATE TRIGGER immutable_identity BEFORE UPDATE ON team_identity BEGIN SELECT raise(ABORT,'immutable identity'); END;
@@ -246,55 +256,16 @@ impl Store {
     pub fn project_id(&self) -> Result<String> {
         project_id(&self.db)
     }
-    pub fn grant(&self, name: &str, role: &str) -> Result<String> {
-        label(name)?;
-        if !matches!(role, "reader" | "writer" | "reviewer" | "admin") {
-            return Err("Unknown team role.".into());
-        }
-        let mut bytes = [0u8; 32];
-        OsRng
-            .try_fill_bytes(&mut bytes)
-            .map_err(|_| "Cannot generate a token.")?;
-        let token: String = bytes.iter().map(|n| format!("{n:02x}")).collect();
-        self.db.execute("INSERT INTO members VALUES(?1,?2,?3) ON CONFLICT(name) DO UPDATE SET role=excluded.role,digest=excluded.digest",
-             params![name, role, Sha256::digest(token.as_bytes()).to_vec()]).checked()?;
-        Ok(token)
-    }
-    pub fn revoke(&self, name: &str) -> Result<()> {
-        label(name)?;
-        if self
-            .db
-            .execute("DELETE FROM members WHERE name=?1", [name])
-            .checked()?
-            == 0
-        {
-            return Err("Unknown member.".into());
-        }
-        Ok(())
-    }
     pub fn team_request(
         &self,
         project: &str,
-        token: &str,
-        expected_user: Option<&str>,
+        caller: &Caller,
         route: &str,
         bytes: &[u8],
     ) -> Result<Value> {
         let now = self.now()?;
         let serve = |tx: &Connection| {
-            let (user, role): (String, String) = tx
-                .query_row(
-                    "SELECT name,role FROM members WHERE digest=?1",
-                    [Sha256::digest(token.as_bytes()).to_vec()],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .checked()?
-                .ok_or("Invalid team token.")?;
-            if expected_user.is_some_and(|expected| expected != user) {
-                return Err("Invalid team token.".into());
-            }
-            let reviewer = matches!(role.as_str(), "admin" | "reviewer");
+            let members::Principal { user, role } = members::authenticate(tx, caller, now)?;
             match route {
                 "state" | "published" | "catalog" | "fetch" => {
                     catalog::read(tx, project, &user, &role, route, bytes)
@@ -302,15 +273,13 @@ impl Store {
                 "trend" => super::trend::read(tx, now, bytes, false),
                 "usage" => super::usage::overview(tx, project, &user, &role, bytes),
                 "report" => super::usage::receive(tx, &user, now, bytes),
-                "propose" if matches!(role.as_str(), "admin" | "writer") => {
-                    propose(tx, &user, now, &parse(bytes)?)
-                }
-                "review" if reviewer => review(tx, &user, now, &parse(bytes)?),
-                "rollback" if reviewer => rollback(tx, &user, now, &parse(bytes)?),
+                "propose" if may(&role, "propose") => propose(tx, &user, now, &parse(bytes)?),
+                "review" if may(&role, "review") => review(tx, &user, now, &parse(bytes)?),
+                "rollback" if may(&role, "rollback") => rollback(tx, &user, now, &parse(bytes)?),
                 _ => Err(DENIED.into()),
             }
         };
-        // A read checks the token and reads the data in one snapshot. It takes no
+        // A read checks the credential and reads the data in one snapshot. It takes no
         // write lock, so it neither waits for a writer nor makes other readers wait.
         if matches!(
             route,
@@ -329,7 +298,7 @@ impl Store {
     /// SQLite starts its log file again only at a moment when nobody reads from it. With
     /// readers that always overlap there is no such moment, and every write makes the file
     /// longer. Past the size it is kept at anyway, wait for the readers and empty it.
-    fn restart_log(&self) {
+    pub(super) fn restart_log(&self) {
         const KEPT: u64 = 8 * 1024 * 1024;
         let long = self
             .db
