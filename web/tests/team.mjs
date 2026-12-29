@@ -415,6 +415,8 @@ try {
     }
     await refused('é'.repeat(201))
     await refused('Looks safe\u202e')
+    // Firefox lays its own message over the buttons until the reason is edited.
+    await why.fill('Looks safe')
     await btn('Cancel').click()
     await btn('Reject').click()
     assert.equal(await why.inputValue(),'')

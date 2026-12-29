@@ -1,13 +1,14 @@
 //! Who belongs to a team, what each role may do and which browsers are signed
 //! in. Rights are read again inside the transaction that uses them.
 use super::{
-    Checked, Result, Store, label,
+    Checked, Result, Store, files, label,
     password::{self, Hashed},
 };
 use rand::{RngCore, rngs::OsRng};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::path::Path;
 
 pub const BAD_TOKEN: &str = "Invalid team token.";
 pub const SIGNED_OUT: &str = "Sign in again.";
@@ -123,7 +124,7 @@ fn secret() -> Result<String> {
 }
 
 /// Add what a database from 0.1.5 or earlier lacks. Its members keep their tokens.
-pub(super) fn ensure(store: &Store) -> Result<()> {
+pub(super) fn ensure(store: &Store, home: &Path, project: &str) -> Result<()> {
     let ready = |db: &Connection| -> Result<bool> {
         Ok(db.table_exists(None, c"sessions").checked()?
             && db
@@ -133,17 +134,22 @@ pub(super) fn ensure(store: &Store) -> Result<()> {
     if ready(&store.db)? {
         return Ok(());
     }
-    store.write(|tx| {
-        // The driver answers column_exists from its cached schema. Only a query
-        // sees what another program changed just before this lock.
-        let changed: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('members') WHERE name='password_hash')",
-                [],
-                |r| r.get(0),
-            )
-            .checked()?;
-        if !changed {
+    // The driver answers column_exists from its cached schema. Only a query
+    // sees what another program changed just before this lock.
+    let ask = |db: &Connection, question: &str| -> Result<bool> {
+        db.query_row(&format!("SELECT EXISTS({question})"), [], |r| r.get(0))
+            .checked()
+    };
+    const CHANGED: &str = "SELECT 1 FROM pragma_table_info('members') WHERE name='password_hash'";
+    let mut copy = None;
+    let done = store.write(|tx| {
+        if !ask(tx, CHANGED)? {
+            // A new project has nothing to go back to.
+            if ask(tx, "SELECT 1 FROM members")?
+                || ask(tx, "SELECT 1 FROM sqlite_schema WHERE name='team_identity'")?
+            {
+                copy = Some(files::copy(home, project, "before-passwords")?);
+            }
             tx.execute_batch(
                 "ALTER TABLE members ADD COLUMN password_hash TEXT;
                 ALTER TABLE members ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0;
@@ -162,7 +168,18 @@ pub(super) fn ensure(store: &Store) -> Result<()> {
             CREATE INDEX IF NOT EXISTS sessions_by_member ON sessions(member);",
         )
         .checked()
-    })
+    });
+    if let Some(name) = copy {
+        if done.is_ok() {
+            eprintln!(
+                "Updated the team database for passwords. A copy from before is in {name}, in the same folder."
+            );
+        } else if ask(&store.db, CHANGED) == Ok(false) {
+            // Nothing changed, so the next attempt makes its own copy.
+            let _ = std::fs::remove_file(home.join(name));
+        }
+    }
+    done
 }
 
 struct Member {

@@ -225,11 +225,12 @@ mod catalog;
 impl Store {
     pub fn team(project: &str) -> Result<Self> {
         label(project)?;
-        let s = Self::open_at(&files::home()?.join("teams"), project)?;
+        let home = files::home()?.join("teams");
+        let s = Self::open_at(&home, project)?;
         s.db.execute_batch("CREATE TABLE IF NOT EXISTS members(name TEXT PRIMARY KEY, role TEXT NOT NULL, digest BLOB UNIQUE NOT NULL) STRICT;
           CREATE TABLE IF NOT EXISTS proposals(id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL,status TEXT NOT NULL,reviewer TEXT NOT NULL) STRICT;
           CREATE TABLE IF NOT EXISTS published(source TEXT NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL, PRIMARY KEY(source,version)) STRICT;").checked()?;
-        members::ensure(&s)?;
+        members::ensure(&s, &home, project)?;
         // Serialize first open, including upgrades from databases without an identity.
         // Once it exists the identity never changes, so later opens need no lock.
         if !s.db.table_exists(None, c"team_identity").checked()? {

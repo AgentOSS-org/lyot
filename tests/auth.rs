@@ -791,3 +791,114 @@ fn host_commands_never_take_or_show_a_password() {
         assert!(!data.windows(plain.len()).any(|w| w == plain.as_bytes()));
     }
 }
+
+/// The names of the copies that an update made, and of unfinished ones.
+fn copies(team: &Team) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(team.home.path().join("teams"))
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains('@'))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn an_older_database_is_copied_once_before_the_update() {
+    const COPY: &str = "builds@before-passwords.sqlite3";
+    let columns = |db: &Connection| -> i64 {
+        db.query_row(
+            "SELECT count(*) FROM pragma_table_info('members')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let team = Team::new();
+    older(&team, &[7; 32]);
+    let teams = team.home.path().join("teams");
+    // A program that was stopped halfway left this.
+    std::fs::write(teams.join("builds@before-passwords.partial"), "SQLite").unwrap();
+    let told: usize = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..6)
+            .map(|_| scope.spawn(|| team.run(&["team", "user", "list"], "")))
+            .collect();
+        all.into_iter()
+            .map(|one| {
+                let done = one.join().unwrap();
+                let error = String::from_utf8(done.stderr).unwrap();
+                assert!(done.status.success(), "{error}");
+                error.matches(COPY).count()
+            })
+            .sum()
+    });
+    assert_eq!((told, copies(&team)), (1, vec![COPY.to_owned()]));
+    assert_eq!(columns(&team.database()), 7);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = teams.join(COPY).metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o600);
+    }
+    let copy = Connection::open(teams.join(COPY)).unwrap();
+    assert_eq!(columns(&copy), 3);
+    let kept: (String, String, Vec<u8>, i64, String) = copy
+        .query_row(
+            "SELECT name,role,digest,application_id,integrity_check
+             FROM members,pragma_application_id,pragma_integrity_check",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    let digest = vec![7; 32];
+    let app = 1_179_332_657;
+    assert_eq!(
+        kept,
+        ("Alice".into(), "admin".into(), digest, app, "ok".into())
+    );
+    drop(copy);
+    // Later changes and starts leave the copy alone.
+    let before = std::fs::read(teams.join(COPY)).unwrap();
+    team.user("casey", "admin");
+    assert_eq!(copies(&team), [COPY]);
+    assert_eq!(std::fs::read(teams.join(COPY)).unwrap(), before);
+    // Go back to the copy as docs/team.md describes, then update again.
+    for suffix in ["", "-wal", "-shm"] {
+        let name = format!("builds.sqlite3{suffix}");
+        let _ = std::fs::rename(teams.join(&name), teams.join(format!("later-{name}")));
+    }
+    std::fs::copy(teams.join(COPY), teams.join("builds.sqlite3")).unwrap();
+    let list = team.ok(&["user", "list"], "");
+    assert_eq!(list["members"].as_array().unwrap().len(), 1);
+    assert_eq!(copies(&team), ["builds@before-passwords-2.sqlite3", COPY]);
+    assert_eq!(std::fs::read(teams.join(COPY)).unwrap(), before);
+}
+
+#[test]
+fn without_a_copy_nothing_changes_and_a_new_project_needs_none() {
+    let team = Team::new();
+    team.user("casey", "admin");
+    assert!(copies(&team).is_empty());
+    let team = Team::new();
+    older(&team, &[7; 32]);
+    // Something of the same name is in the way.
+    let part = team
+        .home
+        .path()
+        .join("teams/builds@before-passwords.partial");
+    std::fs::create_dir(&part).unwrap();
+    let error = team.refused(&["user", "list"], "");
+    assert!(error.contains("Nothing changed"), "{error}");
+    let changed: bool = team
+        .database()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('members') WHERE name='password_hash')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!changed);
+    std::fs::remove_dir(&part).unwrap();
+    team.ok(&["user", "list"], "");
+    assert_eq!(copies(&team), ["builds@before-passwords.sqlite3"]);
+}

@@ -13,7 +13,8 @@ from team_demo import sandbox, CHECKS
 BIN = Path(sys.argv[1]).resolve()
 
 
-def console():
+def console(browser):
+    """Reviews, usage and each role, then what the CLI syncs afterwards."""
     with sandbox(BIN) as lab:
         lab.grant("casey","admin")
         for name in ("riley","casey","alice","bob"):
@@ -22,7 +23,7 @@ def console():
         env = dict(os.environ, TEAM_URL=lab.url, TEAM_TOKEN=lab.tokens["riley"], TEAM_TEST_APPROVE="1",
                    TEAM_PASSWORDS=json.dumps(lab.passwords),
                    TEAM_TEST_ROLES=json.dumps({"admin":lab.tokens["casey"],"reader":lab.tokens["bob"],
-                                               "writer":lab.tokens["alice"]}))
+                                               "writer":lab.tokens["alice"]}), LYOT_BROWSER=browser)
         subprocess.run(["node","tests/team.mjs"],cwd=ROOT/"web",env=env,timeout=180,check=True)
         result=lab.run("bob","team","sync","ci.checks")
         assert result["profiles"][0]["team"] == 2
@@ -46,6 +47,6 @@ def accounts(browser):
 
 
 # Firefox alone sends "Origin: null" under some referrer policies, so it always runs too.
-with ThreadPoolExecutor(3) as pool:
-    for run in [pool.submit(console), pool.submit(accounts,"chromium"), pool.submit(accounts,"firefox")]:
+with ThreadPoolExecutor(4) as pool:
+    for run in [pool.submit(check,browser) for check in (console,accounts) for browser in ("chromium","firefox")]:
         run.result()
