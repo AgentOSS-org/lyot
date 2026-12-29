@@ -10,7 +10,7 @@ lyot try report.json
 lyot --stateless --rows /failures --keep job,error --format table < report.json
 ```
 
-`--stateless` saves nothing and works in a sandbox. To save and use a filter:
+`--stateless` saves nothing and works in a sandbox. Add `--save NAME` to a working filter instead to save it and reuse as `lyot NAME`. To change a saved one:
 
 ```sh
 lyot profile update NAME --rows /LIST --keep a,b --where 'k=v' --format compact
@@ -19,9 +19,9 @@ lyot NAME < FILE
 
 - `--rows`: JSON Pointer to the list. Omit if the input is the list.
 - `--keep`: also nested, like `user.login`. `'note?'` may be absent.
-- `--where job!=search` or `job=search` picks records, `note!=null` those that have one. An empty list counts as having one. `--clear-where` clears saved ones.
+- `--where job!=search` or `job=search` picks records. Repeat it for AND. `'note?=val'` allows records without the field, `note!=null` skips them. `--clear-where` clears saved ones.
 - `--retain status,metadata` adds top-level fields.
-- `--format compact` (or `json`) prints JSON, `lines` one object per line for pipes, `table` one line of `{"columns":[...],"rows":[...]}`.
+- Output is JSON objects or a `{"columns":[...],"rows":[...]}` table, whichever is shorter. For raw JSON every time use `--format json`, not `--json`. `lines` prints one object per line.
 - Use `jq` to compute or sort.
 
 A missing field exits 2 and lists the real names. Don't repeat a command that changes something.

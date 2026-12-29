@@ -20,7 +20,7 @@ lyot skill uninstall
 
 - `--agent claude,codex` picks agents: `claude`, `codex`, `opencode`, `cursor`, `gemini`, `antigravity` or `all`.
 - `--project` uses the current folder, to share the skill with everyone on a project. Commit the `.claude/skills/lyot` and `.agents/skills/lyot` folders it makes.
-- `--dry-run` shows what would change. `--json` is for scripts.
+- `--dry-run` shows what would change. `--json` is for scripts. There a dry run says `would_install`, `would_update` or `would_keep`.
 
 Lyot won't replace or remove a file you edited unless you add `--force`. It never follows a link in place of the skill or its folder. `blocked` means there is one, so move it away first. If any place is refused, none of them change.
 
@@ -84,7 +84,7 @@ The agent should run a `lyot` command and read three rows. That is 30 tokens ins
 ### If it does not work
 
 - **`lyot: command not found`.** The agent’s shell needs `~/.local/bin` on its PATH. Add it to your shell profile and restart the agent. On Windows the installer adds its folder for you, and programs that were already open need a restart to see it.
-- **`Other accounts can write to a parent of the Lyot data directory`.** Lyot will not save data under a folder that other accounts can write to. The message names the folders and the `chmod go-w` command that fixes them.
+- **`Other accounts can write to a parent of the Lyot data directory`.** Lyot will not save data under a folder that other accounts can write to. The message names the folders and the `chmod go-w` command that fixes them. Or add `--stateless` to run without saving.
 - **`Lyot can't confirm who owns the path to its saved data`.** The Codex sandbox on Linux hides folder owners, so saved filters and history do not work there. Use `--stateless`, which the skill does by default.
 
 ## When to use jq or gh instead

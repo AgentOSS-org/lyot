@@ -64,6 +64,16 @@ try {
   const [example] = body.match(/^lyot --stateless .+(?= < report\.json$)/m)
   assert.equal(invoke(example.split(' ').slice(1), large).trim(),
     '{"columns":["job","error"],"rows":[["checkout","Payment timeout"],["search","Index missing"],["deploy","Health check failed"]]}')
+  // The same filter, saved while it is used, then by name alone.
+  assert.match(body, /`--save NAME`/)
+  const kept = spawnSync(bin, [...example.split(' ').slice(1).filter(a => a !== '--stateless'), '--save', 'kept'],
+    { input: large, env, encoding: 'utf8' })
+  assert.match(kept.stderr, /^Saved kept as version 1\./)
+  assert.equal(invoke(['kept'], large), kept.stdout)
+  const [sparse] = body.match(/'note\?=val'/)
+  const none = spawnSync(bin, ['--stateless', '--where', sparse.slice(1, -1)],
+    { input: '[{"id":1,"note":"val"},{"id":2}]', env, encoding: 'utf8' })
+  assert.equal(none.stderr, 'Note: 1 of 2 records match.\n')
   const [retain] = body.match(/--retain \S+(?=`)/)
   assert.ok(invoke([...example.split(' ').slice(1), ...retain.split(' ')], large).includes('"next_page":null'))
   const [where] = body.match(/--where \S+(?=`)/)

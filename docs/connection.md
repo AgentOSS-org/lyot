@@ -21,7 +21,7 @@ lyot team preview ci.checks < examples/checks.json
 lyot team sync ci.checks
 ```
 
-Join checks the project before sending the token. Omitting `--project-id` trusts the first project ID at that listener. The client sends credentials only to IPv4 loopback, disables HTTP redirects and proxies, and saves the path, port, account, role at join, name and ID. Join reads published profiles and installs nothing. Preview processes your sample locally. See [team review](team.md) before sharing a proposal.
+`lyot team join` alone is enough if `LYOT_PROJECT`, `LYOT_TEAM_PORT` and `LYOT_TEAM_TOKEN_FILE` are set. Without them the project is `default` and the port 17731. Join checks the project before sending the token. Omitting `--project-id` trusts the first project ID at that listener. The client sends credentials only to IPv4 loopback, disables HTTP redirects and proxies, and saves the path, port, account, role at join, name and ID. Join reads published profiles and installs nothing. Preview processes your sample locally. See [team review](team.md) before sharing a proposal.
 
 Status shows the current authenticated user and role. Compare each source's `team` (last installed team revision) with `latest` (latest approval) and `local` (workspace revision). A missing local revision means the source is available to install. `installed_at` is Unix time in seconds. Personal edits and pins pause replacement. Inspect `lyot profile show ci.checks` before explicitly replacing an edit or resuming updates with `lyot team sync ci.checks --expected LOCAL_VERSION`. For polling, run `lyot team watch ci.checks` in the foreground. Stop with Ctrl+C. Filtering stays local even while disconnected.
 

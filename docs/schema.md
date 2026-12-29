@@ -25,13 +25,13 @@ lyot resolve --source ci.release
 lyot ci.release < examples/build-report.json
 ```
 
-The initial learn requires a saved profile and a sample it can render. Supply populated rows. Lyot stores the local contract, its fingerprint, profile version, time and sample counts. An agent supplies `--agent NAME --reason TEXT` for enrollment and later changes. The guard also applies to normal stdin, wrapped commands, rules files, replays under current rules and measured team proposals for that source. A profile change or sync never replaces a guard.
+The initial learn requires a saved profile and a sample it can render. A guard refuses a filter that hides a warning, an error or a pagination field. The error names each one, such as `top-level "next_cursor"`, and the `--retain` that keeps it. Supply populated rows. Lyot stores the local contract, its fingerprint, profile version, time and sample counts. An agent supplies `--agent NAME --reason TEXT` for enrollment and later changes. The guard also applies to normal stdin, wrapped commands, rules files, replays under current rules and measured team proposals for that source. A profile change or sync never replaces a guard.
 
 An existing guard can only be replaced through `schema learn` with both `--guard CURRENT_ID --expected PROFILE_VERSION`. Review a representative trusted sample before replacing it. Automatic relearning from an unexpected payload would silently accept the very change the guard detected.
 
 ## Investigate an interruption
 
-Ordinary filtering returns exit 2 and `E_DRIFT` for a shape mismatch. The error names up to five missing or changed fields and up to five new ones, and suggests a close match for a missing one. New names that look secret, and new entries in a map of similar records, are only counted. There is no filtered stdout, successful usage event, cache entry or automatic retry. Unsafe omissions, incompatible transforms, malformed JSON, schema limits and token budgets can independently prevent rendering. A producer may already have changed state. Never repeat a consuming pull to recover a sample. Preserve the input independently when necessary and authorized.
+Ordinary filtering returns exit 2 and `E_DRIFT` for a shape mismatch. The error names up to five missing or changed fields and up to five new ones, and suggests a close match for a missing one. If the saved filter itself can no longer find a field, the error says which and lists the names that are there. New names that look secret, and new entries in a map of similar records, are only counted. There is no filtered stdout, successful usage event, cache entry or automatic retry. Unsafe omissions, incompatible transforms, malformed JSON, schema limits and token budgets can independently prevent rendering. A producer may already have changed state. Never repeat a consuming pull to recover a sample. Preserve the input independently when necessary and authorized.
 
 Inspect a privately retained input with the following commands. Replace `changed.json` with its path.
 
