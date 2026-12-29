@@ -10,6 +10,9 @@ use sha2::{Digest, Sha256};
 
 const DENIED: &str = "Permission denied.";
 const CONFLICT: &str = "Version conflict. Refresh the team state before retrying.";
+/// The service answers these two with 404 and 409.
+const NO_PROPOSAL: &str = "Proposal not found.";
+const DECIDED: &str = "Version conflict. This proposal was already decided.";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Proposal {
@@ -141,15 +144,18 @@ fn review(db: &Connection, user: &str, now: i64, r: &Review) -> Result<Value> {
     {
         return Err("Use a short one-line reason, and only to reject.".into());
     }
-    let body: String = db
+    let (body, pending): (String, bool) = db
         .query_row(
-            "SELECT body FROM proposals WHERE id=?1 AND status='pending'",
+            "SELECT body,status='pending' FROM proposals WHERE id=?1",
             [r.id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .checked()?
-        .ok_or(CONFLICT)?;
+        .ok_or(NO_PROPOSAL)?;
+    if !pending {
+        return Err(DECIDED.into());
+    }
     let mut item: Value = serde_json::from_str(&body).map_err(|_| "Invalid stored proposal.")?;
     if item["author"] == user {
         return Err("Separate reviewer required.".into());
@@ -439,11 +445,17 @@ fn install(
         row["replace_with"] = json!(format!("lyot team sync {source} --expected {current}"));
         row
     };
+    // The team approved exactly the rule that is here, often because its author
+    // proposed it. Following it changes no view, and later versions arrive.
+    let agreed = link
+        .as_ref()
+        .is_none_or(|(team, v, _, pinned)| team == project && *v < remote && !pinned)
+        && store.recent(source, 1)?.first().map(|n| &n.profile) == Some(&revision.profile);
     if let Some(n) = expected {
         if n != current {
             return Err(CONFLICT.into());
         }
-    } else if current != 0 {
+    } else if current != 0 && !agreed {
         let Some((team, v, local, pinned)) = link else {
             return Ok(personal());
         };

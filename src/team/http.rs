@@ -219,6 +219,7 @@ async fn handle(team: Arc<Team>, req: Request) -> Response {
                 {
                     Status::TOO_MANY_REQUESTS
                 }
+                "Proposal not found." => Status::NOT_FOUND,
                 _ if e.contains("conflict") => Status::CONFLICT,
                 _ => Status::BAD_REQUEST,
             },
