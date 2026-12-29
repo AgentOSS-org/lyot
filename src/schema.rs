@@ -5,7 +5,7 @@ use crate::{
     encoded,
     engine::{
         self, Profile,
-        contract::{Drift, NESTED, Shape},
+        contract::{Drift, NESTED, Shape, UNFIXED},
     },
     explain, read_input,
     store::{self, Stamp, Store},
@@ -51,11 +51,13 @@ Use --expected PROFILE_VERSION --guard GUARD_ID --agent NAME --reason TEXT with 
     )]
     Repair {
         source: String,
+        /// The selected field that is gone.
         #[arg(long)]
         from: String,
+        /// The new field that replaces it.
         #[arg(long)]
         to: String,
-        /// Save only if the profile and guard still match the preview.
+        /// Save the repair. Needs --expected and --guard from the preview, and --agent and --reason.
         #[arg(long,requires_all=["expected","guard","reason"])]
         apply: bool,
         #[arg(long)]
@@ -153,8 +155,11 @@ fn suggestion(
     Some(json!({"from":from,"to":to,"tokens":tokens,"requires_meaning_check":true}))
 }
 
-/// A nested rename takes two commands. Write them out, ready to run.
+/// Say which commands get past a refusal, ready to run.
 fn by_hand(error: String, source: &str, stamp: Stamp, p: &Profile, from: &str, to: &str) -> String {
+    if error == UNFIXED {
+        return format!("{error}\nRun: lyot format {source} table (or compact/lines), then retry.");
+    }
     if error != NESTED {
         return error;
     }
@@ -179,6 +184,21 @@ fn by_hand(error: String, source: &str, stamp: Stamp, p: &Profile, from: &str, t
         "{error}\nIf the new name means the same, select it and accept the new shape with a trusted sample:\n  lyot profile update {source} --keep {keep}\n  lyot schema learn {source} --guard {} --expected {next} < sample.json",
         stamp.guard
     )
+}
+
+/// Undo changes the view but not its guard. Say so when no input can pass both.
+pub fn unmatched(db: &Store, source: &str) -> Result<Option<String>, String> {
+    let snap = db.snapshot(source)?;
+    let stamp = snap.stamp();
+    let (Some(guard), Some(saved)) = (snap.guard, snap.profile) else {
+        return Ok(None);
+    };
+    Ok((!guard.shape.serves(&saved.profile)).then(|| {
+        format!(
+            "Schema guard {0} does not fit this view, so {source} will refuse its input. To restore a guard with its view, pick an ID from lyot schema history {source} and run lyot schema rollback {source} --to ID --guard {0} --expected {1}.",
+            stamp.guard, stamp.profile
+        )
+    }))
 }
 
 pub fn execute(db: &Store, cmd: &Command, machine: bool) -> Result<String, String> {

@@ -239,6 +239,64 @@ fn explain(input: &str, profile: &Profile, error: String) -> String {
     }
 }
 
+/// `lyot --keep name result` reads result as a source. Without a saved filter
+/// of that name it is almost surely a field, and dropping it in silence would
+/// hide it. A file name in that place is a habit from other tools.
+fn check_positional(opts: &Cli, db: Option<&Store>) -> Result<(), String> {
+    let Some(name) = opts.name.as_deref().filter(|_| opts.rules.is_none()) else {
+        return Ok(());
+    };
+    if let Some(db) = db.filter(|_| valid_name(name)) {
+        let saved = db.snapshot(name)?;
+        if saved.profile.is_some() || saved.guard.is_some() {
+            return Ok(());
+        }
+    }
+    let selecting = opts.rows.is_some()
+        || opts.keep.is_some()
+        || opts.exclude.is_some()
+        || opts.retain.is_some()
+        || opts.wheres.is_some();
+    let path = Path::new(name);
+    // Only whether it is there. Nothing is read.
+    if path.is_file() {
+        let shown = Some(name).filter(|n| n.len() <= 200 && !n.contains(engine::unsafe_char));
+        let path = shown.map_or(Path::new("FILE"), Path::new);
+        let filter = if selecting { "lyot [OPTIONS]" } else { "lyot" };
+        return Err(format!(
+            "{NO_FILTER}{}, but that file exists.\nTry: lyot try {} or {}",
+            shown.map_or_else(|| " has that name".into(), |n| format!(" \"{n}\"")),
+            engine::shell(&path.to_string_lossy()),
+            reading(filter, path)
+        ));
+    }
+    if !selecting {
+        return Ok(());
+    }
+    let mut hint = String::new();
+    let field = Some(name).filter(|n| n.len() <= 200 && !n.contains(engine::unsafe_char));
+    if let (Some(name), Some(keep)) = (field, &opts.keep) {
+        let names = [keep.as_slice(), &[name.to_owned()]].concat().join(",");
+        if names.len() <= 1000 && !names.contains(engine::unsafe_char) {
+            let _ = writeln!(
+                hint,
+                "To keep that field too: --keep {}",
+                engine::shell(&names)
+            );
+        }
+    }
+    let label = Some(name).filter(|n| valid_name(n)).unwrap_or("NAME");
+    let _ = write!(
+        hint,
+        "Separate field names with commas. To label input that has no saved filter: --source {label}"
+    );
+    Err(format!(
+        "The word outside the options names no saved filter, so nothing was filtered.\n{hint}"
+    ))
+}
+
+const NO_FILTER: &str = "No saved filter";
+
 /// A mistyped filter name must never print the whole input. Naming the fields
 /// in the same command, or using --source, says that no saved filter is meant.
 fn check_name(opts: &Cli, db: Option<&Store>, resolution: &Resolution) -> Result<(), String> {
@@ -431,6 +489,12 @@ fn execute(opts: &Cli) -> Result<String, String> {
             )
         )
     {
+        if matches!(&opts.command, Some(Action::Benchmark { .. })) {
+            return Err(
+                "--source cannot be combined with a retained run ID. The run has its own source."
+                    .into(),
+            );
+        }
         return Err("This command does not accept --source. If it takes a source, pass the name positionally. No changes were made.".into());
     }
     if opts.cache_hours.is_some()
@@ -593,6 +657,7 @@ fn execute(opts: &Cli) -> Result<String, String> {
     };
     let command = match &opts.command {
         None => {
+            check_positional(opts, db.as_ref())?;
             let resolution = Resolution::new(opts, db.as_ref(), &[])?;
             check_name(opts, db.as_ref(), &resolution)?;
             return filter(opts, db.as_ref(), &resolution, None);
@@ -797,9 +862,23 @@ fn execute(opts: &Cli) -> Result<String, String> {
         }
         _ => {
             let done = profiles::edit(db, opts, command)?;
+            let undone = match command {
+                Action::Undo { source, .. }
+                | Action::Profile {
+                    action: Edit::Undo { source, .. },
+                } => schema::unmatched(db, source)?,
+                _ => None,
+            };
             if machine {
-                encoded(&done, true)
+                let mut reply = json!(done);
+                if let Some(note) = undone {
+                    reply["note"] = json!(note);
+                }
+                encoded(&reply, true)
             } else {
+                if let Some(note) = undone {
+                    let _ = writeln!(io::stderr().lock(), "Note: {note}");
+                }
                 Ok(profiles::saved(&done))
             }
         }
@@ -811,7 +890,10 @@ fn report(message: &str, machine: bool, hint: Option<&str>) -> ExitCode {
         ("E_DRIFT", 2)
     } else if lower.starts_with("update failed") {
         ("E_UPDATE", 1)
-    } else if lower.contains("not found") || lower.contains("not cached") {
+    } else if message.starts_with(NO_FILTER)
+        || lower.contains("not found")
+        || lower.contains("not cached")
+    {
         ("E_ABSENT", 4)
     } else if lower.contains("conflict") || lower.contains("busy") {
         ("E_CONFLICT", 5)
@@ -846,6 +928,10 @@ fn main() -> ExitCode {
     let mut argv = env::args_os().collect::<Vec<_>>();
     if (argv.len() == 1 && io::stdin().is_terminal()) || (argv.len() == 2 && argv[1] == "team") {
         argv.push("--help".into());
+    }
+    match args::spelled_out(&mut argv) {
+        Ok(()) => (),
+        Err(hint) => return report("Unknown command.", false, Some(&hint)),
     }
     let opts = match args::parse(argv.clone()) {
         Ok(o) => o,

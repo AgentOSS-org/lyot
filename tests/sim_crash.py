@@ -276,7 +276,7 @@ class Crash(unittest.TestCase):
         home = current(self.tmp / "home")
         self.sweep(home, ("checks",), CHECKS)
         self.sweep(home, ("checks", "--cache-hours", "1"), CHECKS)
-        self.sweep(home, ("other.source", "--cache-hours", "2", "--rows", "/checks", "--keep", "name"), CHECKS)
+        self.sweep(home, ("--source", "other.source", "--cache-hours", "2", "--rows", "/checks", "--keep", "name"), CHECKS)
 
     def test_reading_a_field_and_learning_a_schema(self):
         home = current(self.tmp / "home")

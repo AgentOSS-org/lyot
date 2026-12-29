@@ -701,9 +701,9 @@ pub fn select(doc: &Json, rows: &str, keep: &[String], wheres: &[String]) -> Opt
         .iter()
         .map(|text| Condition::read(text, records))
         .collect::<Option<_>>()?;
-    // A field that no record has always stops, so a renamed field never looks
-    // like zero matches.
-    let gone = |c: &Condition| c.lenient() && c.field.unseen(records);
+    // A field that no record has stops, so a renamed field never looks like
+    // zero matches. With a ? it reads as null.
+    let gone = |c: &Condition| c.lenient() && !c.field.optional && c.field.unseen(records);
     if conditions.iter().any(gone) {
         return None;
     }

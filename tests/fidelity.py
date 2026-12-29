@@ -211,13 +211,13 @@ class Fidelity(unittest.TestCase):
     def test_budget_fails_closed_and_replay_recovers(self):
         data = encode({"rows": [{"name": PRIVATE, "id": 2**70 + 1}], "page": None})
         args = ("--rows", "/rows", "--keep", "id,name", "--retain", "page", "--format", "compact")
-        saved = self.cli("jobs", "--cache-hours", "1", *args, data=data)
+        saved = self.cli("--source", "jobs", "--cache-hours", "1", *args, data=data)
         ident = saved["entry"]["id"]
         tokens = saved["output"]["output_tokens"]
         low = ("--max-tokens", str(tokens - 1))
         history = self.cli("history")
-        for command in [("jobs",), ("benchmark", ident), ("replay", ident)]:
-            error = self.cli(*command, *args, *low, data=data if command == ("jobs",) else b"", status=2)
+        for command in [("--source", "jobs"), ("benchmark", ident), ("replay", ident)]:
+            error = self.cli(*command, *args, *low, data=data if "jobs" in command else b"", status=2)
             self.assertIn("budget", error.lower())
             self.assertIn(str(tokens), error)
         self.assertEqual(self.cli("history"), history)

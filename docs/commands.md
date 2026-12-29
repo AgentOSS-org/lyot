@@ -55,7 +55,7 @@ lyot --rows /items --keep 'metadata.name,status.phase,status.reason?' --where 's
 
 An exact field name always wins over a path or a `?`, so a field that is really called `a.b` keeps working. `?` also works in `--exclude` and `--retain`. Only `--keep` and `--where` accept dots. Quote names that contain `?`, because some shells treat it as a file pattern.
 
-`--where` compares numbers by value, so `23` matches `23.0`, and never rounds long IDs. Text must match exactly, and `code=7` finds both the number and the text. Put double quotes inside the single quotes for text only, as in `'code="7"'`. A list matches if any of its entries does. Lyot prints how many records matched on stderr. `note!=null` finds the records that have a `note`, and `note=null` the others. An empty list counts as having one. Any other comparison stops if a record lacks the field, unless you add `?`. If no record has it, Lyot always stops, so a renamed field never looks like zero matches. For larger, smaller, sorting or arithmetic use `jq`.
+`--where` compares numbers by value, so `23` matches `23.0`, and never rounds long IDs. Text must match exactly, and `code=7` finds both the number and the text. Put double quotes inside the single quotes for text only, as in `'code="7"'`. A list matches if any of its entries does. Lyot prints how many records matched on stderr. `note!=null` finds the records that have a `note`, and `note=null` the others. An empty list counts as having one. Any other comparison stops if a record lacks the field, unless you add `?`. If no record has the field, Lyot stops, so a renamed field never looks like zero matches. With `?` it reads the field as null instead and says so on stderr, as in `'status.reason?=Evicted'` when nothing was evicted. For larger, smaller, sorting or arithmetic use `jq`.
 
 A saved filter can hold conditions too. Conditions you add when you use it come on top of the saved ones, up to 16 in total, and are not saved.
 
@@ -77,7 +77,7 @@ kubectl get pods -o json | lyot pods
 lyot undo pods
 ```
 
-If no filter has the name you type, Lyot stops with exit code 4 and suggests the closest one. To label input that has no filter, use `--source NAME`.
+If no filter has the name you type, Lyot stops with exit code 4 and suggests the closest one. With `--rows`, `--keep` or another option that selects data it stops with exit code 2, because `--keep name result` with a space would otherwise leave `result` out. To label input that has no filter, use `--source NAME`.
 
 Errors name fields but never values. They reach captured stderr and `--json` too, so that a script or an agent can correct itself. If your field names are private, keep stderr out of shared logs. The [host hook](agent.md#automatic-views) keeps its shorter errors.
 

@@ -182,7 +182,48 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, clap::Erro
 pub fn commands() -> Vec<String> {
     let cli = Cli::command();
     let shown = cli.get_subcommands().filter(|c| !c.is_hide_set());
-    shown.map(|c| c.get_name().to_owned()).collect()
+    let words = ["help", "version"].map(str::to_owned);
+    shown
+        .map(|c| c.get_name().to_owned())
+        .chain(words)
+        .collect()
+}
+
+/// Read `lyot help [COMMAND]...` and `lyot version` as --help and --version.
+/// Fails with a hint for a command that does not exist.
+pub fn spelled_out(argv: &mut Vec<OsString>) -> Result<(), String> {
+    match argv.get(1).and_then(|word| word.to_str()) {
+        Some("version") if argv[2..].iter().all(|word| word == "--json") => {
+            argv.splice(1.., ["--version".into()]);
+        }
+        Some("help") => {
+            let root = Cli::command();
+            let mut cmd = &root;
+            for word in argv[2..]
+                .iter()
+                .take_while(|w| !w.to_string_lossy().starts_with('-'))
+            {
+                let word = word.to_string_lossy();
+                let Some(next) = cmd.find_subcommand(word.as_ref()) else {
+                    let names: Vec<_> = cmd
+                        .get_subcommands()
+                        .map(|c| c.get_name().to_owned())
+                        .collect();
+                    let near = lyot::engine::nearest(&word, names.iter());
+                    let near = near.map(|name| format!("Did you mean {name}? "));
+                    return Err(format!(
+                        "{}See all of them with lyot --help.",
+                        near.unwrap_or_default()
+                    ));
+                };
+                cmd = next;
+            }
+            argv.remove(1);
+            argv.push("--help".into());
+        }
+        _ => (),
+    }
+    Ok(())
 }
 
 /// Whether the help of the command being typed lists this option. View options
@@ -240,7 +281,15 @@ pub fn usage_error(error: &clap::Error, argv: &[OsString]) -> (String, String) {
             } else if context(ContextKind::InvalidValue).is_empty() {
                 format!("Missing value for {arg}.")
             } else {
-                format!("Supply an integer for {arg}.")
+                let typed = context(ContextKind::InvalidValue);
+                let digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+                match typed.strip_prefix('-') {
+                    Some(rest) if digits(rest) => {
+                        format!("Supply a non-negative integer (0 or greater) for {arg}.")
+                    }
+                    None if digits(&typed) => format!("Supply a smaller integer for {arg}."),
+                    _ => format!("Supply an integer for {arg}."),
+                }
             }
         }
         // Only ever repeats an option that Lyot has, never what was typed.
@@ -252,7 +301,13 @@ pub fn usage_error(error: &clap::Error, argv: &[OsString]) -> (String, String) {
             near => format!("Unexpected option. Did you mean {near}?"),
         },
     };
+    // The parser cannot require --agent, because LYOT_AGENT can stand in.
     let usage = context(ContextKind::Usage);
+    let usage = if usage.contains(" schema repair ") && usage.contains("--apply") {
+        usage.replace("--reason <REASON>", "--agent <AGENT> --reason <REASON>")
+    } else {
+        usage
+    };
     let hint = if usage.is_empty() {
         "Run lyot --help or append --help to the command.".into()
     } else {
@@ -471,11 +526,14 @@ for retained history only. Use lyot usage to see each source."
     },
     /// Read or change local retention and maximum history size.
     Settings {
-        #[arg(long)]
+        /// Hours to keep inputs and results, from 0 to 720. 0 keeps metadata only and deletes
+        /// saved inputs.
+        #[arg(long, value_name = "HOURS")]
         retention_hours: Option<u32>,
-        #[arg(long)]
+        /// Runs to keep in history, from 1 to 10000. The oldest go first.
+        #[arg(long, value_name = "RUNS")]
         max_entries: Option<usize>,
-        /// Acknowledge possible deletion when changing limits.
+        /// Confirm a lower limit, which can delete saved runs or inputs.
         #[arg(long)]
         yes: bool,
     },

@@ -149,6 +149,27 @@ class Guarded(unittest.TestCase):
         view=json.loads(self.cli(SOURCE,data=rows("handle"))["output"]["text"])
         self.assertEqual(view["rows"],[[1,"private-value"],[2,"x"]])
 
+    def test_the_way_out_of_a_refused_repair_or_a_lone_undo(self):
+        self.cli("profile","update",SOURCE,"--rows","/failures","--keep","job,error")
+        self.cli("schema","learn",SOURCE,data=REPORT)
+        error=self.cli(*REPAIR,data=UPDATED,exit=2)
+        self.assertEqual(error["message"],"Repair needs a fixed format.")
+        self.assertIn(f"lyot format {SOURCE} table (or compact/lines)",error["hint"])
+        self.cli("format",SOURCE,"table")
+        preview=self.cli(*REPAIR,data=UPDATED)
+        usage=self.cli(*REPAIR,"--apply",exit=2)["hint"]
+        self.assertIn("--agent <AGENT> --reason <REASON>",usage)
+        self.cli(*REPAIR,"--apply","--guard",str(preview["guard"]),"--expected",str(preview["profile_version"]),*AGENT,data=UPDATED)
+        # Undo brings back the old field, which the repaired guard refuses.
+        undone=self.cli("undo",SOURCE)
+        self.assertIn(f"lyot schema rollback {SOURCE} --to ID --guard 2 --expected 4",undone["note"])
+        self.assertEqual(self.cli(SOURCE,data=UPDATED,exit=2)["code"],"E_INVALID")
+        self.cli("schema","rollback",SOURCE,"--to","1","--guard","2","--expected","4",*AGENT)
+        self.cli(SOURCE,data=REPORT)
+        # An ordinary undo needs no note.
+        self.cli("remove",SOURCE,"job")
+        self.assertNotIn("note",self.cli("undo",SOURCE))
+
     def test_no_learning_from_failure_or_raw_values(self):
         first={"failures":[dict(ROW,error="private-value-001")]}
         base=self.setup_guard(first)

@@ -481,6 +481,11 @@ fn conditions_pick_records_and_never_guess() {
         (&["extra?=x"], "2"),
         (&["extra?!=x"], "1,3"),
         (&["state=opne"], ""),
+        // Nobody has it, and the ? says that this is fine.
+        (&["gone?=x"], ""),
+        (&["gone?=null", "state=open"], "1"),
+        (&["gone?!=null"], ""),
+        (&["gone?!=x"], "1,2,3"),
     ] {
         let view = ids(wheres, "id").unwrap();
         let rows: Vec<Value> = serde_json::from_str(&view.text).unwrap();
@@ -493,7 +498,6 @@ fn conditions_pick_records_and_never_guess() {
     for (wheres, keep) in [
         (&["sate=open"][..], "id"),
         (&["state=opne"], "gone"),
-        (&["sate?!=open"], "id"),
         (&["gone=null"], "id"),
         (&["extra=x"], "id"),
         // Nothing but nulls says nothing.
@@ -849,7 +853,7 @@ fn a_rename_repair_is_refused_unless_every_guard_passes() {
         let result = old.rename(&new, &profile(&saved), "name", "title");
         assert_eq!(
             result.err().as_deref(),
-            Some("Repair needs a fixed format. Set one with --format table, compact or lines."),
+            Some(super::contract::UNFIXED),
             "format {fmt}"
         );
     }
@@ -1190,4 +1194,52 @@ fn drift_stays_short_whatever_changed() {
     assert!(text.len() < 300, "{text}");
     let text = drift(&json!([{"id": 1}]), &json!([wide("new_field_")]));
     assert!(text.len() < 300, "{text}");
+}
+
+#[test]
+fn an_optional_condition_may_ask_for_what_no_record_has() {
+    let pod = |name: &str| {
+        json!({"metadata":{"name":name},
+            "status":{"containerStatuses":[{"state":{"running":{"startedAt":"x"}}}]}})
+    };
+    let input = json!({"items":[pod("a"), pod("b")]}).to_string();
+    let field = "status.containerStatuses.state.waiting.reason";
+    let ask = |field: &str| {
+        let wanted = format!("{field}=CrashLoopBackOff");
+        let p = json!({"rows":"/items","keep":["metadata.name"],"where":[wanted]});
+        render(&input, &profile(&p.to_string()))
+    };
+    let view = ask(&format!("{field}?")).unwrap();
+    assert_eq!(view.text, "[]");
+    let notes = view.warnings.join(" ");
+    assert!(notes.contains("0 of 2 records match."), "{notes}");
+    assert!(notes.contains("reads it as null"), "{notes}");
+    // Without the mark, a renamed field still stops. A typo gets a hint.
+    assert!(ask(field).unwrap_err().starts_with("Missing field"));
+    let typo = ask("metadata.nmae?").unwrap().warnings.join(" ");
+    assert!(typo.contains(r#"Did you mean "metadata.name"?"#), "{typo}");
+}
+
+#[test]
+fn a_shape_knows_which_views_it_can_serve() {
+    let doc = json!({"runs":[{"id":1,"a.b":2,"user":{"login":"x"},"tags":[{"k":"a"}]}]});
+    let shape = super::contract::Shape::inspect(&doc.to_string()).unwrap();
+    for (view, fits) in [
+        ("{}", true),
+        (
+            r#"{"rows":"/runs","keep":["id","a.b","user.login","tags.k"]}"#,
+            true,
+        ),
+        (
+            r#"{"rows":"/runs","keep":["id","gone?"],"where":["tags.k!=b"]}"#,
+            true,
+        ),
+        (r#"{"rows":"/runs/0","keep":["id"]}"#, true),
+        (r#"{"rows":"/runs","keep":["user.name"]}"#, false),
+        (r#"{"rows":"/runs","where":["gone=1"]}"#, false),
+        (r#"{"rows":"/runs","remove":["gone"]}"#, false),
+        (r#"{"rows":"/jobs","keep":["id"]}"#, false),
+    ] {
+        assert_eq!(shape.serves(&profile(view)), fits, "{view}");
+    }
 }

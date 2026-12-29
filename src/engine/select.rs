@@ -163,6 +163,8 @@ fn present(value: &Value<'_>) -> bool {
 /// One test that a record must pass, such as conclusion!=success.
 pub(super) struct Condition<'a> {
     pub column: Column<'a>,
+    /// Written with a ?, so it may be missing from every record.
+    pub marked: bool,
     equal: bool,
     value: Wanted<'a>,
 }
@@ -231,6 +233,11 @@ impl Number {
     }
 }
 
+/// The field that this condition tests, as it is written.
+pub(super) fn tested(text: &str) -> Option<&str> {
+    condition(text).map(|(field, _, _)| field)
+}
+
 pub(super) fn readable(text: &str) -> bool {
     condition(text).is_some()
 }
@@ -241,10 +248,12 @@ impl<'a> Condition<'a> {
         parts
             .map(|(field, equal, value)| {
                 let mut column = Column::new(field, records);
+                let marked = column.optional;
                 // Asking about null is asking which records have the field.
                 column.optional |= matches!(value, Wanted::Null);
                 Self {
                     column,
+                    marked,
                     equal,
                     value,
                 }

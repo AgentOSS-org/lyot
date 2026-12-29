@@ -6,6 +6,7 @@ use super::{
     document::{Fields, Node},
     guide::{nearest, printable, quote},
     private::looks_secret,
+    select::tested as tested_field,
     unsafe_char,
 };
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const LIMIT: &str = "Schema exceeds inspection limits. Use a smaller, representative input. No partial schema was accepted.";
 const MAX_BYTES: usize = 128 * 1024;
+/// Why a repair stops when the saved format may change with the data.
+pub const UNFIXED: &str = "Repair needs a fixed format.";
 /// Why a repair of a nested field stops. The caller adds what to do instead.
 pub const NESTED: &str =
     "Repair cannot rename a nested field yet, only one directly in each record. Nothing changed.";
@@ -454,10 +457,7 @@ impl Shape {
     ) -> Result<(Self, Profile), String> {
         let reject = "Unsafe repair. Require one missing selected scalar and one new field of the same type in every row. Inspect schema diff and the saved profile.";
         if !matches!(p.format.as_str(), "table" | "compact" | "lines") {
-            return Err(
-                "Repair needs a fixed format. Set one with --format table, compact or lines."
-                    .into(),
-            );
+            return Err(UNFIXED.into());
         }
         let mut parent = String::new();
         // An array index would conflate a single row's subtree with every
@@ -548,6 +548,42 @@ impl Shape {
         }
         super::validate(&fixed)?;
         Ok((expected, fixed))
+    }
+
+    /// Whether every field that this view needs is in the shape. If not, no
+    /// input can pass both the guard and the view.
+    pub fn serves(&self, p: &Profile) -> bool {
+        if p.format == "chat" {
+            return true;
+        }
+        let mut at = String::new();
+        for raw in p.rows.split('/').skip(1) {
+            let index = raw.bytes().all(|b| b.is_ascii_digit()) && !raw.is_empty();
+            if index && self.0.contains_key(&format!("{at}/*")) {
+                at.push_str("/*");
+            } else {
+                at.push('/');
+                at.push_str(&raw.replace('*', "~2"));
+            }
+        }
+        let rules = p.rename.keys().chain(p.transform.keys());
+        let rules = rules.filter(|_| p.keep.is_empty()).map(String::as_str);
+        let kept = p.keep.iter().chain(&p.remove).map(String::as_str);
+        let tested = p.wheres.iter().filter_map(|text| tested_field(text));
+        let mut needed = kept.chain(tested).chain(rules);
+        self.0.contains_key(&at) && needed.all(|key| bare(key) != key || self.resolves(&at, key))
+    }
+
+    /// Follow a dotted name from here, through lists.
+    fn resolves(&self, at: &str, key: &str) -> bool {
+        let has = |name: &str| self.0.contains_key(&format!("{at}/{}", escape(name)));
+        let items = format!("{at}/*");
+        has(key)
+            || key.match_indices('.').any(|(i, _)| {
+                let next = format!("{at}/{}", escape(&key[..i]));
+                has(&key[..i]) && self.resolves(&next, &key[i + 1..])
+            })
+            || self.0.contains_key(&items) && self.resolves(&items, key)
     }
 
     fn only(&self, path: &str, kind: Kind) -> bool {
