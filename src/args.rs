@@ -40,8 +40,8 @@ New to your JSON? your-command | lyot try shows what each field costs.",
   lyot run -- gh pr list --json number,title
 A wrong name in --rows or --keep lists the names that exist.
 
-Save a filter as pods, use it, then undo it
-  lyot profile update pods --rows /items --keep metadata,status
+Save a filter as pods once it works, use it, then undo it
+  kubectl get pods -o json | lyot --rows /items --keep metadata,status --save pods
   kubectl get pods -o json | lyot pods
   lyot undo pods
 
@@ -56,6 +56,10 @@ pub struct Cli {
     /// Source for a stdin filter. Defaults to stdin.
     #[arg(value_name = "SOURCE")]
     pub name: Option<String>,
+    /// Save this filter under a name once it has worked on this input. Use it later as
+    /// lyot NAME.
+    #[arg(long = "save", id = "save_as", value_name = "NAME")]
+    pub save: Option<String>,
     /// Whether that name follows an option that selects data, where it may be a
     /// field after a space.
     #[arg(skip)]
@@ -112,6 +116,17 @@ pub struct Cli {
     /// Preserve top-level keys alongside selected records. Use next? for one that can be absent.
     #[arg(long, global = true, value_delimiter = ',')]
     pub retain: Option<Vec<String>>,
+}
+
+impl Cli {
+    /// Whether an option chooses which data to show, and not only how.
+    pub fn selects(&self) -> bool {
+        self.rows.is_some()
+            || self.keep.is_some()
+            || self.exclude.is_some()
+            || self.retain.is_some()
+            || self.wheres.is_some()
+    }
 }
 
 // Clap propagates globals before calling deferred builders. Keep flags usable
@@ -189,6 +204,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, clap::Erro
     let mut cli = Cli::from_arg_matches_mut(&mut matches)?;
     cli.trailing = trailing;
     Ok(cli)
+}
+
+/// Whether a filter with this name could never be used by its name, because
+/// Lyot reads the word as a command of its own.
+pub fn is_command(name: &str) -> bool {
+    // The last two moved to lyot-server and still say so.
+    ["help", "version", "ui", "site"].contains(&name)
+        || Cli::command().find_subcommand(name).is_some()
 }
 
 /// Command names, for suggesting one.

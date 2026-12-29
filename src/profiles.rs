@@ -122,6 +122,16 @@ pub fn current(db: Option<&Store>, source: &str) -> Result<Profile, String> {
         .map(|n| n.profile)
         .unwrap_or_default())
 }
+/// A filter named like a command would save, and then run the command instead.
+/// One that an older version saved can still be edited, and used with --source.
+pub fn check_new(db: &Store, name: &str) -> Result<(), String> {
+    if crate::args::is_command(name) && db.profile(name)?.is_none() {
+        return Err(format!(
+            "\"{name}\" is a Lyot command. Choose another name, such as {name}-json."
+        ));
+    }
+    Ok(())
+}
 pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
     let note = |a: &crate::args::Attribution| {
         crate::store::agent_note(
@@ -149,7 +159,10 @@ pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
                 source,
                 attribution,
             },
-        } => return db.save_with(source, &Profile::default(), None, note(attribution)?),
+        } => {
+            check_new(db, source)?;
+            return db.save_with(source, &Profile::default(), None, note(attribution)?);
+        }
         Action::Profile {
             action:
                 Edit::Import {
@@ -158,7 +171,10 @@ pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
                     attribution,
                     expected,
                 },
-        } => return db.save_with(source, &read_profile(file)?, *expected, note(attribution)?),
+        } => {
+            check_new(db, source)?;
+            return db.save_with(source, &read_profile(file)?, *expected, note(attribution)?);
+        }
         Action::Profile {
             action: Edit::Update(u),
         } => (&u.source, &u.attribution),
@@ -189,6 +205,7 @@ pub fn edit(db: &Store, opts: &Cli, action: &Action) -> Result<Named, String> {
         } => (source, attribution),
         _ => return Err("Choose a profile edit.".into()),
     };
+    check_new(db, name)?;
     let existing = db.profile(name)?;
     let mut expected = existing.as_ref().map_or(0, |n| n.version);
     let mut p = existing.map(|n| n.profile).unwrap_or_default();
@@ -356,11 +373,13 @@ pub fn suggestions(db: &Store, source: Option<&str>) -> Result<Vec<Suggestion>, 
     Ok(out)
 }
 
-/// The rules as options, so one line shows a filter and can recreate most of it.
-fn options(p: &Profile) -> String {
+/// The rules that have an option, as a command line.
+fn flags(p: &Profile) -> Vec<String> {
     let mut out = Vec::new();
     let mut add = |name: &str, value: String| {
-        if !value.is_empty() {
+        if value.starts_with('-') {
+            out.push(format!("{name}={}", engine::shell(&value)));
+        } else if !value.is_empty() {
             out.push(format!("{name} {}", engine::shell(&value)));
         }
     };
@@ -381,6 +400,12 @@ fn options(p: &Profile) -> String {
         "--max-tokens",
         p.max_tokens.map(|n| n.to_string()).unwrap_or_default(),
     );
+    out
+}
+
+/// The rules as options, so one line shows a filter and can recreate most of it.
+fn options(p: &Profile) -> String {
+    let mut out = flags(p);
     for (word, rules) in [("renames", &p.rename), ("transforms", &p.transform)] {
         for (field, to) in rules {
             out.push(format!(
@@ -395,6 +420,39 @@ fn options(p: &Profile) -> String {
     } else {
         out.join(" ")
     }
+}
+
+/// The filter being typed as a command to copy, with this name or none. Falls
+/// back to a placeholder for options that are not safe or short enough to show.
+pub fn command(opts: &Cli, name: Option<&str>) -> String {
+    let mut out = vec!["lyot".to_owned()];
+    out.extend(name.map(engine::shell));
+    let plain = |w: &String| crate::valid_name(w);
+    let place = "[OPTIONS]".to_owned();
+    out.extend(opts.workspace.as_ref().map(|w| match plain(w) {
+        true => format!("--workspace {w}"),
+        false => place.clone(),
+    }));
+    for (flag, on) in [
+        ("--stateless", opts.stateless),
+        ("--json", opts.json),
+        ("--stats", opts.stats),
+    ] {
+        out.extend(on.then(|| flag.to_owned()));
+    }
+    out.extend(opts.cache_hours.map(|h| format!("--cache-hours {h}")));
+    let view = apply(opts, Profile::default()).map(|p| flags(&p).join(" "));
+    match view {
+        Ok(text) if text.len() <= 1000 => out.extend((!text.is_empty()).then_some(text)),
+        _ => out.push(place),
+    }
+    out.extend(
+        opts.save
+            .as_ref()
+            .filter(|n| plain(n))
+            .map(|n| format!("--save {n}")),
+    );
+    out.join(" ")
 }
 
 /// What changed, for a person or an agent. --json has the complete record.

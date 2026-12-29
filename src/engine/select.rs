@@ -150,6 +150,17 @@ fn partly(node: &Node<'_>, path: &str) -> bool {
     }
 }
 
+/// Whether any object in this input has a field that this name could mean.
+pub(super) fn mentions(node: &Node<'_>, name: &str) -> bool {
+    match node {
+        Node::Array(items) => items.iter().any(|item| mentions(item, name)),
+        Node::Object(fields) => {
+            partly(node, name) || fields.values().any(|inner| mentions(inner, name))
+        }
+        _ => false,
+    }
+}
+
 /// Whether there is a value. For a path that crosses a list, one entry with a
 /// value is enough.
 fn present(value: &Value<'_>) -> bool {

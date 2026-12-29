@@ -101,6 +101,15 @@ pub fn extract(input: &str, pointer: &str) -> Result<String, String> {
     encode(item)
 }
 
+/// Whether a field anywhere in this input has this name, with or without a
+/// trailing ?. Input that Lyot refuses has none.
+pub fn mentions(input: &str, name: &str) -> bool {
+    check_size(input).is_ok()
+        && Node::parse(input).is_ok_and(|doc| {
+            select::mentions(&doc, name) || select::mentions(&doc, select::bare(name))
+        })
+}
+
 /// Render the configured view, returning no text if it cannot fit the budget.
 pub fn render(input: &str, profile: &Profile) -> Result<Output, String> {
     guarded(input, profile, None)
