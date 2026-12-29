@@ -105,11 +105,11 @@ try {
     [large, command, 'completed', { exit: 1 }], [large, command, 'completed', { truncated: true }]]) {
     assert.equal(await execute(...call), large)
   }
-  const unsafe = large.replace('{', '{"warnings":["private-value"],')
+  const unsafe = JSON.stringify({ warnings: ['private-value'], ...JSON.parse(large) })
   for (const data of [unsafe, '{"private-value":', '{"a":1,"a":2}']) {
     const shown = await execute(data)
-    assert.match(shown, /^Lyot E_INVALID/)
-    assert.match(shown, /only reads.+lyot --stateless --format compact/)
+    assert.match(shown, /^Lyot E_INVALID for ci\.release\./)
+    assert.match(shown, /only reads.+`lyot try`.+without reading values.+lyot --stateless --format compact/)
     assert.ok(!shown.includes('private-value'))
   }
   assert.equal(invoke(['usage', '--json']), original)
@@ -120,7 +120,7 @@ try {
   process.env.LYOT_AWARE = '1'
   assert.equal(await (await install())(large), normal.text)
   invoke(['schema', 'learn', source, '--agent', 'test', '--reason', 'Guard the report'], large)
-  assert.match(await execute(large.replace('{', '{"unknown":true,')), /^Lyot E_DRIFT/)
+  assert.match(await execute(JSON.stringify({ unknown: true, ...JSON.parse(large) })), /^Lyot E_DRIFT/)
   process.env.LYOT_BIN = resolve(root, 'missing')
   assert.match(await (await install())(large), /^Lyot E_RUNTIME/)
   console.log('Agent results passed token, cache, omission, guard, routing, failure and concurrent session checks.')

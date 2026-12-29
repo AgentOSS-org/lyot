@@ -218,7 +218,10 @@ class FirstRun(unittest.TestCase):
         self.assertIn("skips saved filters", self.cli("--stateless", "ci.runs", data=data, status=2))
         self.assertIn("private-1", self.cli("ci.runs", data=data))
         self.assertIn("private-1", self.cli("--source", "something", data=data))
+        self.assertIn("private-1", self.cli("--source", "something", "--rows", "/runs", data=data))
         self.assertIn("private-1", self.cli("something", "--rows", "/runs", data=data))
+        # After the options, a bare word may be a field after a space, so it is refused.
+        self.assertIn("--source something", self.cli("--rows", "/runs", "something", data=data, status=2))
         # An option close to a real one is named. What was typed never is.
         err = self.cli("--kep", "id", data=data, status=2)
         self.assertIn("Did you mean --keep?", err)

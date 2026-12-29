@@ -35,7 +35,8 @@ pub fn guide(input: &str, p: &Profile) -> Option<String> {
     let selection = Selection::new(p, records);
     let conditions = Condition::all(p, records);
     let gone = |c: &&Column<'_>| c.optional && !c.seen(records);
-    let tested = conditions.iter().map(|c| &c.column);
+    let needed = conditions.iter().filter(|c| !c.marked);
+    let tested = needed.map(|c| &c.column);
     let every = selection.columns.iter().all(|c| gone(&c));
     let kept = selection.columns.first().filter(|_| every);
     if !records.is_empty()
@@ -84,14 +85,15 @@ pub fn guide(input: &str, p: &Profile) -> Option<String> {
 /// Name optional fields that nothing in this input has. A typo looks the same.
 pub(super) fn unseen(doc: &Node<'_>, p: &Profile) -> Vec<String> {
     let mut out = Vec::new();
-    let mut note = |place: &str, key: &str, like: &[Node<'_>]| {
-        let mut text = format!("No {place} has {}, so it shows null.", quote(key));
+    let mut note = |place: &str, key: &str, so: &str, like: &[Node<'_>]| {
+        let mut text = format!("No {place} has {}, so {so}.", quote(key));
         text.push_str(&did_you_mean(&similar(key, like)));
         out.push(text);
     };
     for key in p.retain.iter().filter(|k| bare(k) != k.as_str()) {
         if doc.field(key).is_none() && doc.field(bare(key)).is_none() {
-            note("top-level field", bare(key), std::slice::from_ref(doc));
+            let like = std::slice::from_ref(doc);
+            note("top-level field", bare(key), "it shows null", like);
         }
     }
     let records = match doc.at(&p.rows) {
@@ -104,7 +106,14 @@ pub(super) fn unseen(doc: &Node<'_>, p: &Profile) -> Vec<String> {
     }
     for column in Selection::new(p, records).columns {
         if column.optional && !column.seen(records) {
-            note("record here", column.path, records);
+            note("record here", column.path, "it shows null", records);
+        }
+    }
+    for condition in Condition::all(p, records) {
+        let column = condition.column;
+        if condition.marked && !column.seen(records) {
+            let so = "the condition reads it as null";
+            note("record here", column.path, so, records);
         }
     }
     out

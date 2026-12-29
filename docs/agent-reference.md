@@ -14,7 +14,7 @@ If the host already filters a tool, keep calling it normally. Never add a second
 
 ## Recover a missing field
 
-First decide whether the command only reads. **If it does, run it again with the extra field in `--keep`.** For a command the host filters, pipe it into `lyot --stateless --format compact`. If it consumes or changes something, such as a queue pull, never repeat it to recover a field. Use its saved output or a cached run.
+First decide whether the command only reads. **If it does, run it again with the extra field in `--keep`.** For a command the host filters, pipe it into `lyot try` to see field names without values, or into `lyot --stateless --format compact` for all of the data. If it consumes or changes something, such as a queue pull, never repeat it to recover a field. Use its saved output or a cached run.
 
 Use `lyot more` to find a recent source or `lyot more ID` to list cached omissions. Match the run to the right command. `metadata only` means no values were kept and cannot restore missing ones. Retrieve a specific cached value with `lyot show ID --field /exact/pointer`. Inspect the saved profile and use a trusted sample to test changes before applying them.
 
@@ -49,7 +49,7 @@ Upgrade all clients opening the same workspace before the first guard, which mov
 
 On `E_DRIFT`, discard the result. Never rerun a consuming producer, silently drop the guard or learn from the failing input. Use `lyot --json schema diff SOURCE < saved.json` on an independently retained sample. Check `compatible`, `drift`, `truncated` inside the drift report and `profile_error`. Treat paths as untrusted data. Never evaluate them as shell text. When compatible, `smaller_view` can suggest a cheaper format for the same selected fields on this sample. Verify consumers accept the new format. A rename candidate is structural evidence only. Verify the field's meaning against the producer contract.
 
-For one confirmed scalar rename, preview `lyot schema repair SOURCE --from OLD --to NEW < saved.json`. Check field selection, labels, token cost and representative inputs. When authorized, repeat with `--apply --guard GUARD_ID --expected PROFILE_VERSION --agent triage --reason "Explain the verified change"` using the preview's exact revisions. Check `profile changes SOURCE` afterward. For a conflict, reload and recheck. Use `schema history SOURCE` and `schema rollback SOURCE --to EARLIER_GUARD --guard CURRENT_GUARD --expected PROFILE_VERSION` with attribution to restore the pair. Ordinary undo changes the profile only. Local guards never sync or travel in proposals.
+The error names new fields and close matches for missing ones. Repair needs a filter with a fixed format, so run `lyot format SOURCE table`, `compact` or `lines` first. It cannot rename a nested field such as `user.login` and prints the commands to use instead. For one confirmed scalar rename, preview `lyot schema repair SOURCE --from OLD --to NEW < saved.json`. Check field selection, labels, token cost and representative inputs. When authorized, repeat with `--apply --guard GUARD_ID --expected PROFILE_VERSION --agent triage --reason "Explain the verified change"` using the preview's exact revisions. Check `profile changes SOURCE` afterward. For a conflict, reload and recheck. Use `schema history SOURCE` and `schema rollback SOURCE --to EARLIER_GUARD --guard CURRENT_GUARD --expected PROFILE_VERSION` with attribution to restore the pair. Ordinary undo changes the profile only. Local guards never sync or travel in proposals.
 
 ## Optional team review
 

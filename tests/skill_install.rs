@@ -178,14 +178,29 @@ fn a_dry_run_changes_nothing() {
     let lab = Lab::new();
     let plan = lab.json(&["install", "--dry-run"]);
     assert_eq!(plan[0], ("absent".into(), "installed".into()));
-    assert!(
-        lab.ok(&["skill", "install", "--dry-run"])
-            .contains("Dry run")
-    );
+    let told = |args: &[&str], word: &str| {
+        let text = lab.ok(args);
+        let lines: Vec<_> = text.lines().collect();
+        let (last, rest) = lines.split_last().unwrap();
+        assert_eq!(*last, "Dry run. Nothing changed.");
+        assert!(rest.iter().all(|l| l.starts_with(word)), "{text}");
+    };
+    told(&["skill", "install", "--dry-run"], "would install  ");
     assert!(files(&lab.home).is_empty());
     lab.ok(&["skill", "install"]);
     let plan = lab.json(&["uninstall", "--dry-run"]);
     assert_eq!(plan[0], ("installed".into(), "removed".into()));
+    told(&["skill", "uninstall", "--dry-run"], "would remove  ");
+    told(&["skill", "install", "--dry-run"], "would keep  ");
+    for file in [AGENTS, CLAUDE] {
+        fs::write(lab.home.join(file), "mine").unwrap();
+    }
+    let force = ["skill", "install", "--dry-run", "--force"];
+    told(&force, "would replace  ");
+    for file in [AGENTS, CLAUDE] {
+        fs::write(lab.home.join(file), include_str!("skill-0.1.5.md")).unwrap();
+    }
+    told(&["skill", "install", "--dry-run"], "would update  ");
     assert_eq!(files(&lab.home), [AGENTS, CLAUDE]);
 }
 

@@ -196,23 +196,40 @@ pub fn costs(c: &Costs, file: bool, wrap: bool, style: bool) -> Result<String, S
     );
 
     let mark = |f: &engine::Field| if f.records < c.records { "*" } else { "" };
+    // Longer ones are rare, and cut short here. --json has them.
+    let long = |name: &str| name.len() > 64;
+    let shown_name = |f: &engine::Field| {
+        if long(&f.name) && !f.shortened {
+            engine::shorten(&f.name)
+        } else {
+            f.name.clone()
+        }
+    };
     let mut rows = Vec::with_capacity(LINES + 2);
     let mut partial = None;
     let (mut top, mut listed) = (0, 0);
     // A person gets one screen. Captured output has room for a little more.
     let lines = if wrap { LINES - 3 } else { LINES };
     for f in &c.fields {
-        if rows.len() >= lines || top >= FIELDS {
+        // The last one takes the line that would only count it.
+        let last = c.field_count == top + 1;
+        if (rows.len() >= lines || top >= FIELDS) && !last {
             break;
         }
         top += 1;
-        partial = partial.or((f.records < c.records).then_some(&f.name));
-        rows.push((format!("{}{}", f.name, mark(f)), count(f.tokens)?));
+        partial = partial.or((f.records < c.records && !long(&f.name)).then_some(&f.name));
+        rows.push((format!("{}{}", shown_name(f), mark(f)), count(f.tokens)?));
         listed += count(f.tokens)?;
         // Part of the line above, so these never count towards the total.
         let large = |i: &&engine::Field| i.tokens * 20 >= c.input_tokens;
         let large = f.inside.iter().filter(large);
-        for inner in large.take(if wrap { 1 } else { 3 }) {
+        for inner in large.take(if last {
+            0
+        } else if wrap {
+            1
+        } else {
+            3
+        }) {
             rows.push((
                 format!("  {}{}", inner.name, mark(inner)),
                 count(inner.tokens)?,
@@ -264,7 +281,7 @@ pub fn costs(c: &Costs, file: bool, wrap: bool, style: bool) -> Result<String, S
         let names: Vec<_> = rest
             .iter()
             .take(NAMES)
-            .map(|f| format!("{}{}", f.name, mark(f)))
+            .map(|f| format!("{}{}", shown_name(f), mark(f)))
             .collect();
         let list = |n: usize| {
             let more = match c.field_count - top - n {
@@ -277,7 +294,7 @@ pub fn costs(c: &Costs, file: bool, wrap: bool, style: bool) -> Result<String, S
         let most = (1..=names.len()).rev().find(fits).unwrap_or(1);
         partial = partial.or(rest[..most]
             .iter()
-            .find(|f| f.records < c.records)
+            .find(|f| f.records < c.records && !long(&f.name))
             .map(|f| &f.name));
         let _ = writeln!(text, "{}", wrapped(&list(most), wrap));
     }
@@ -379,8 +396,14 @@ Picked by size and common name. Nothing was saved or sent.",
             },
             fold(&match left {
                 Some(f) => format!(
-                    "Biggest field left out: {}, {} of the input. You decide what matters.",
-                    f.name,
+                    "Biggest {}field left out: {}, {} of the input. You decide what matters.",
+                    // A name that is not safe to print is only counted.
+                    if c.unlisted_tokens > f.tokens {
+                        "listed "
+                    } else {
+                        ""
+                    },
+                    shown_name(f),
                     crate::usage::share(count(f.tokens)?, input)
                 ),
                 None => "You decide what matters.".into(),
@@ -397,7 +420,7 @@ pub fn stats(recap: &Recap, retained: Stats, style: bool) -> String {
         return "Nothing counted yet.
 
 Name a source to start counting. Runs with --stateless are never counted.
-  your-command | lyot my.source --keep id,status"
+  your-command | lyot --source my.source --keep id,status"
             .into();
     }
     let mut text = format!(
@@ -540,6 +563,49 @@ mod tests {
     }
 
     #[test]
+    fn a_long_name_is_cut_short_and_never_left_out() {
+        let long = "très_long_nom_de_champ_".repeat(20);
+        let row = |i: usize| {
+            format!(
+                r#"{{"id":{i},"plant":"p{i}","supplier":{{"name":"n","city":"c"}},"{long}":{{"x":1}}}}"#
+            )
+        };
+        let rows: Vec<_> = (0..9).map(row).collect();
+        let found = engine::costs(&format!("[{}]", rows.join(","))).unwrap();
+        let first = &found.fields[0];
+        assert!(first.shortened && first.name.starts_with("très_long"));
+        assert!(first.name.ends_with('…') && first.inside.is_empty());
+        assert_eq!((found.unlisted_tokens, found.fields.len()), (0, 4));
+        for wrap in [true, false] {
+            let text = costs(&found, false, wrap, false).unwrap();
+            fits(&text);
+            let said = format!("Biggest field left out: {}", first.name);
+            assert!(text.replace('\n', " ").contains(&said), "{text}");
+            assert!(!text.contains("more field"), "{text}");
+        }
+        // A filter can still name this one, so --json has all of it.
+        let name = "n".repeat(200);
+        let input = format!("[{}]", rows.join(",")).replace(&long, &name);
+        let found = engine::costs(&input).unwrap();
+        assert!(found.fields.iter().any(|f| f.name == name && !f.shortened));
+        assert!(!costs(&found, false, false, false).unwrap().contains(&name));
+    }
+
+    #[test]
+    fn the_last_field_is_named_and_not_counted() {
+        for (count, wrap) in [(6, true), (7, false)] {
+            let row = (0..count).map(|i| format!(r#""field_{i}":"some words here {i}""#));
+            let row = row.collect::<Vec<_>>().join(",");
+            let found = engine::costs(&format!("[{{{row}}},{{{row}}}]")).unwrap();
+            let text = costs(&found, false, wrap, false).unwrap();
+            assert!(!text.contains("more field"), "{text}");
+            assert!(!text.contains("Also here"), "{text}");
+            let last = format!("\nfield_{} ", count - 1);
+            assert!(text.contains(&last), "{text}");
+        }
+    }
+
+    #[test]
     fn costs_fit_the_screen_and_name_no_values() {
         let long = "n".repeat(60);
         let mut record = format!(
@@ -568,12 +634,7 @@ mod tests {
         }
         // Whoever captures this may need any name, so it lists them all.
         let text = costs(&engine::costs(&input).unwrap(), false, false, false).unwrap();
-        for part in [
-            "38 more fields",
-            "extra_39, ",
-            "maybe*.",
-            "as in \"maybe?\"",
-        ] {
+        for part in ["38 more fields", "extra_39, ", "maybe*", "as in \"maybe?\""] {
             assert!(text.contains(part), "{part}\n{text}");
         }
         assert!(!text.contains("canary"));

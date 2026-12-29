@@ -6,7 +6,7 @@ use super::{
     guide::{pointer, printable, record_lists, shell},
     private::{holds_secret, looks_secret},
     tokens::Tokenizer,
-    validate,
+    unsafe_char, validate,
 };
 use jiter::{Jiter, JiterError, Peek};
 use serde::Serialize;
@@ -19,6 +19,9 @@ const LISTED: usize = 200;
 /// the input.
 const INSIDE: usize = 30;
 const DEEP: usize = 60;
+/// Nested fields listed for all of the smaller fields together. One of them
+/// is often what a reader wants, such as customer.name beside a large log.
+const BESIDE: usize = 60;
 /// Names that usually say what a record is or how it went, most useful first.
 const COMMON: [&str; 26] = [
     "id",
@@ -53,6 +56,9 @@ const COMMON: [&str; 26] = [
 #[derive(Debug, Clone, Serialize)]
 pub struct Field {
     pub name: String,
+    /// The name is longer than a filter accepts, so this is only its start.
+    #[serde(skip_serializing_if = "is_false")]
+    pub shortened: bool,
     pub tokens: usize,
     /// How many records have it. If some lack it, --keep needs a ? after it.
     pub records: usize,
@@ -71,6 +77,24 @@ pub struct Field {
 #[allow(clippy::trivially_copy_pass_by_ref)] // Serde passes a reference.
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(flag: &bool) -> bool {
+    !flag
+}
+
+/// Up to this many bytes, --keep takes a name.
+const LONGEST: usize = 256;
+
+/// The start of a long name, and a mark that there is more. It fits the column
+/// of names on a screen.
+pub fn shorten(name: &str) -> String {
+    const SHOWN: usize = 37;
+    let mut start: String = name.chars().take(SHOWN).collect();
+    if start.len() < name.len() {
+        start.push('…');
+    }
+    start
 }
 
 /// A command and the size of exactly what it prints.
@@ -166,7 +190,16 @@ pub fn costs(input: &str) -> Result<Costs, String> {
     let mut fields: Vec<_> = seen.into_iter().map(|s| s.field).collect();
     fields.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.name.cmp(&b.name)));
     let total: usize = fields.iter().map(|f| f.tokens).sum();
-    fields.retain(|f| printable(&f.name));
+    // A long name can hold most of the input, so it is listed all the same.
+    fields.retain(|f| !f.name.is_empty() && !f.name.chars().any(unsafe_char));
+    for field in fields.iter_mut().filter(|f| !printable(&f.name)) {
+        field.inside_unlisted += field.inside.len();
+        field.inside.clear();
+        if field.name.len() > LONGEST {
+            field.name = shorten(&field.name);
+            field.shortened = true;
+        }
+    }
     fields.truncate(LISTED);
     out.unlisted_tokens = total - fields.iter().map(|f| f.tokens).sum::<usize>();
     out.fields = fields;
@@ -294,7 +327,7 @@ fn keyed<'a>(
 }
 
 /// Whether the names inside look like data, such as versions or languages.
-fn by_name(entries: &Fields<'_>) -> bool {
+pub(super) fn by_name(entries: &Fields<'_>) -> bool {
     let lists = |n: &Node<'_>| matches!(n, Node::Array(_));
     alike(entries) || entries.len() >= 5 && entries.values().all(lists)
 }
@@ -557,7 +590,12 @@ fn measure<'a>(
     let cost = |span: &Span| before(span.end) - before(span.start);
     let mut seen: Vec<Seen<'a>> = Vec::new();
     let mut index: HashMap<&str, usize> = HashMap::new();
+    // Fields that hold an object, with every value of theirs.
+    let mut holders: HashMap<&str, Vec<&Span>> = HashMap::new();
     for span in records.iter().flatten() {
+        if span.objects > 0 && !holders.contains_key(span.name.as_str()) {
+            holders.insert(&span.name, Vec::new());
+        }
         let value = input
             .get(span.start..span.end)?
             .trim_start_matches(|c: char| c == ',' || c.is_ascii_whitespace());
@@ -574,34 +612,49 @@ fn measure<'a>(
         entry.field.records += 1;
         entry.constant &= entry.value == value;
     }
-    let total = starts.len();
-    for entry in &mut seen {
-        if entry.field.tokens * 10 >= total {
-            let (mut found, count) = inside(records, &entry.field.name, &cost);
-            let most = if data.contains(entry.field.name.as_str()) {
-                entry.field.keyed = true;
-                found.retain(|f| f.tokens * 20 >= total);
-                3
-            } else if entry.field.tokens * 2 >= total {
-                DEEP
-            } else {
-                INSIDE
-            };
-            found.truncate(most);
-            entry.field.inside_unlisted = count - found.len();
-            entry.field.inside = found;
+    // Sort the values once. Looking through all of them for each field took
+    // the square of the input.
+    for span in records.iter().flatten() {
+        if let Some(values) = holders.get_mut(span.name.as_str()) {
+            values.push(span);
         }
+    }
+    let total = starts.len();
+    let mut largest: Vec<_> = holders.into_iter().map(|(n, v)| (index[n], v)).collect();
+    largest.sort_unstable_by_key(|(slot, _)| (std::cmp::Reverse(seen[*slot].field.tokens), *slot));
+    let mut beside = BESIDE;
+    for (slot, values) in largest {
+        let field = &mut seen[slot].field;
+        let small = field.tokens * 10 < total;
+        if small && beside == 0 {
+            break;
+        }
+        let (mut found, count) = inside(&values, &field.name, &cost);
+        let most = if data.contains(field.name.as_str()) {
+            field.keyed = true;
+            found.retain(|f| f.tokens * 20 >= total);
+            3
+        } else if field.tokens * 2 >= total {
+            DEEP
+        } else if small {
+            INSIDE.min(beside)
+        } else {
+            INSIDE
+        };
+        found.truncate(most);
+        if small {
+            // Each one looked at costs something, also if no name is usable.
+            beside -= found.len().max(1);
+        }
+        field.inside_unlisted = count - found.len();
+        field.inside = found;
     }
     Some(seen)
 }
 
-/// The largest fields inside one field, and how many names it has. Leave out
+/// The largest fields inside one field with these values, and how many names it has. Leave out
 /// those that very few records share, because they are more like data.
-fn inside(
-    records: &[Vec<Span>],
-    parent: &str,
-    cost: &impl Fn(&Span) -> usize,
-) -> (Vec<Field>, usize) {
+fn inside(values: &[&Span], parent: &str, cost: &impl Fn(&Span) -> usize) -> (Vec<Field>, usize) {
     #[derive(Default)]
     struct Uses {
         tokens: usize,
@@ -611,7 +664,7 @@ fn inside(
     // Null and empty lists have nothing inside, but a path still reads them.
     let (mut empty, mut full) = (0, 0);
     let mut names: BTreeMap<&str, Uses> = BTreeMap::new();
-    for span in records.iter().flatten().filter(|s| s.name == parent) {
+    for span in values {
         if span.objects == 0 {
             empty += usize::from(!span.plain);
             continue;
@@ -646,6 +699,7 @@ impl Field {
     fn new(name: &str) -> Self {
         Self {
             name: name.to_owned(),
+            shortened: false,
             tokens: 0,
             records: 0,
             inside: Vec::new(),
@@ -887,6 +941,38 @@ mod tests {
             (c.fields[0].inside.len(), c.fields[0].inside_unlisted),
             (0, 90)
         );
+    }
+
+    #[test]
+    fn a_large_log_does_not_hide_the_names_in_a_small_object() {
+        let words = "some words here ".repeat(90);
+        let row = |i| {
+            format!(
+                r#"{{"id":{i},"log":"{words}","customer":{{"name":"n{i}","tier":"gold"}},"at":{{"x":{i}}}}}"#
+            )
+        };
+        let c = costs(&format!("[{},{},{}]", row(1), row(2), row(3))).unwrap();
+        assert!(c.fields[1].tokens * 10 < c.input_tokens);
+        let inside = |name: &str| {
+            let field = c.fields.iter().find(|f| f.name == name).unwrap();
+            let names = field.inside.iter().map(|f| f.name.as_str());
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(inside("customer"), ["customer.name", "customer.tier"]);
+        assert_eq!(inside("at"), ["at.x"]);
+        assert!(inside("log").is_empty());
+
+        // Many small objects list a bounded number of names between them.
+        let object = |i| {
+            let names = (0..40).map(|j| format!(r#""n{j}":{i}"#));
+            format!(r#""o{i}":[{{{}}}]"#, names.collect::<Vec<_>>().join(","))
+        };
+        let objects = (0..50).map(object).collect::<Vec<_>>().join(",");
+        let c = costs(&format!(r#"[{{{objects}}},{{{objects}}}]"#)).unwrap();
+        assert!(c.fields.iter().all(|f| f.tokens * 10 < c.input_tokens));
+        let listed: Vec<_> = c.fields.iter().map(|f| f.inside.len()).collect();
+        assert_eq!(listed.iter().sum::<usize>(), BESIDE);
+        assert_eq!((listed[0], c.fields[0].inside_unlisted), (INSIDE, 10));
     }
 
     #[test]

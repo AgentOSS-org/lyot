@@ -191,6 +191,9 @@ pub fn recovery(cmd: &Command, error: &str) -> Option<&'static str> {
         _ if error.starts_with("Team (403)") => Some(
             "Check LYOT_PROJECT and your role in lyot team state. A different reviewer must decide proposals.",
         ),
+        _ if error.ends_with("Proposal not found.") => {
+            Some("Check lyot team state. Use an id from proposals with status pending.")
+        }
         _ if error.starts_with("Team (400) Invalid request") => Some(
             "The service may be older than this client. Saved --where conditions and reject --reason need lyot-server 0.1.5 or newer.",
         ),

@@ -146,6 +146,32 @@ class TeamSync(unittest.TestCase):
         t.run("bob", "undo", "ci.checks")
         self.assertEqual(self.sync()["status"], "pinned")
 
+    def test_an_author_follows_the_rule_the_team_approved(self):
+        t = self.lab
+        t.grant("bob", "writer")
+        # Made here and never synced, then approved as it is.
+        t.run("bob", "profile", "update", "ci.new", "--rows", "/checks", "--keep", "name")
+        first = t.run("bob", "team", "propose", "ci.new", "--reason", "Names")["id"]
+        t.run("riley", "team", "approve", str(first))
+        self.assertEqual(self.sync("ci.new")["status"], "installed")
+        self.assertEqual(self.sync("ci.new")["status"], "unchanged")
+        # The same for an edit of a rule that came from the team.
+        t.run("bob", "add", "ci.new", "result")
+        second = t.run("bob", "team", "propose", "ci.new", "--reason", "Results")["id"]
+        self.assertEqual(self.sync("ci.new")["status"], "personal")
+        t.run("riley", "team", "approve", str(second))
+        self.assertEqual(self.sync("ci.new")["status"], "installed")
+        # Later versions arrive without --expected.
+        t.run("riley", "team", "rollback", "ci.new", "1", "--expected", "2")
+        self.assertEqual((self.sync("ci.new")["status"], self.sync("ci.new")["status"]), ("installed", "unchanged"))
+        # Anything that differs is still yours, and so is a pin.
+        t.run("bob", "add", "ci.new", "run")
+        self.assertEqual(self.sync("ci.new")["status"], "personal")
+        t.run("bob", "team", "sync", "ci.new", "--version", "1", "--expected", "6")
+        t.run("bob", "add", "ci.new", "result")
+        t.run("riley", "team", "rollback", "ci.new", "2", "--expected", "3")
+        self.assertEqual(self.sync("ci.new")["status"], "personal")
+
     def test_token_file_permissions_and_child_environment(self):
         t=self.lab
         path=t.root/"private.token"

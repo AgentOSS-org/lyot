@@ -242,8 +242,18 @@ class TeamPolicy(unittest.TestCase):
                 self.check(403, user, "review", {"id": pending, "approve": approve})
         self.assertEqual(self.state()["revisions"], [])
         self.check(200, "riley", "review", {"id": pending, "approve": False})
-        self.check(409, "riley", "review", {"id": pending, "approve": True})
+        decided = self.check(409, "riley", "review", {"id": pending, "approve": True})
+        self.assertIn("already decided", str(decided))
         self.assertEqual(self.state()["proposals"][0]["status"], "rejected")
+        # An id that never was is not a conflict. Only a reviewer learns that.
+        for approve in (True, False):
+            self.check(404, "riley", "review", {"id": 99, "approve": approve})
+            self.check(403, "alice", "review", {"id": 99, "approve": approve})
+        for command in (("reject", "99", "--reason", "x"), ("approve", "99")):
+            error = self.lab.run("riley", "team", *command, success=False)["error"]
+            self.assertEqual(error["code"], "E_ABSENT")
+            self.assertIn("Proposal not found", error["message"])
+            self.assertIn("lyot team state", error["hint"])
         self.assertEqual(self.state()["revisions"], [])
 
     def race_decisions(self, ids, approvals):
