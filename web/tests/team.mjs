@@ -85,7 +85,7 @@ try {
   await page.getByText(/Paste all 64/).waitFor()
   assert.ok(await focused(token))
   // The refusal sits directly under the form it is about.
-  assert.equal(await token.evaluate(field=>field.form.nextElementSibling.id),'failure')
+  assert.equal(await token.evaluate(field=>field.form.firstElementChild.id),'failure')
   assert.equal(await token.getAttribute('aria-invalid'),'true')
   if (TEAM_TEST_APPROVE==='1' && TEAM_TEST_ROLES) {
     const {writer,admin} = JSON.parse(TEAM_TEST_ROLES)

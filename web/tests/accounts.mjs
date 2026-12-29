@@ -101,7 +101,25 @@ try {
   assert.deepEqual(casey.errors,[])
   assert.deepEqual([await handle.getAttribute('autocomplete'),await password.getAttribute('autocomplete')],['username','current-password'])
 
-  // The same answer for a wrong password and an unknown handle, under the form.
+  // The page names its own address and prints commands that fit this project and port.
+  const {host,port} = new URL(origin)
+  assert.equal(await page.locator('h1:visible').count(),1)
+  assert.equal(await page.locator('#served').textContent(),'Loopback · '+host)
+  assert.equal(await page.locator('#place').innerText(),'builds · '+host)
+  assert.deepEqual(await page.locator('#connect code').allTextContents(),
+    [`lyot team join --project builds --port ${port} --token-file "$HOME/.config/lyot/builds.token"`,'lyot team sync'])
+  // One note at a time. Opening it leaves the form where it was.
+  const top = ()=>page.locator('#credentials').evaluate(n=>n.getBoundingClientRect().top+scrollY)
+  const before = await top()
+  await page.getByText('Reset a password',{exact:true}).click()
+  await page.getByText('LYOT_PROJECT=builds lyot-server team user password <handle>',{exact:true}).waitFor()
+  await page.getByText('Setting up this service?',{exact:true}).click()
+  assert.deepEqual(await page.locator('#login details[open]').evaluateAll(all=>all.map(n=>n.id)),['first'])
+  assert.equal(await top(),before)
+  await everywhere(casey,'signin-help')
+  await page.getByText('Setting up this service?',{exact:true}).click()
+
+  // The same answer for a wrong password and an unknown handle, inside the form.
   for (const name of ['casey','nobody']) {
     await casey.enter(name,'wrong password')
     await page.locator('#failure').getByText('Invalid handle or password.',{exact:true}).waitFor()
@@ -109,7 +127,7 @@ try {
     assert.equal(await handle.inputValue(),name)
     assert.equal(await password.inputValue(),'')
     assert.equal(await password.getAttribute('aria-invalid'),'true')
-    assert.equal(await page.locator('#credentials').evaluate(n=>n.nextElementSibling.id),'failure')
+    assert.equal(await page.locator('#credentials').evaluate(n=>n.firstElementChild.id),'failure')
   }
   await casey.check('refused')
   casey.errors.length = 0

@@ -101,35 +101,87 @@ main{padding-block:26px 64px}
 #status.loading:not(:empty){position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:5;margin:0;pointer-events:none;border:1px solid var(--rule);background:var(--surface);color:var(--ink);box-shadow:0 8px 24px var(--float);padding:7px 16px;border-radius:99px}
 #work[inert]{opacity:.6;transition:opacity .2s .25s}
 
-/* Sign in */
-#login{width:min(420px,100%);margin:clamp(20px,12vh,140px) auto 0}
-.entry{background:var(--surface);border:1px solid var(--rule);border-radius:14px;padding:32px 32px 28px;box-shadow:0 1px 2px var(--lift),0 24px 48px -32px var(--float)}
-.emblem{display:block;margin-bottom:20px}
-.entry h1{font-size:22px}
-#intro{margin-top:8px;font-size:14px;line-height:1.55}
-#credentials{margin-top:24px}
-#login input{margin:7px 0 0;min-height:42px}
-#login input+label{margin-top:16px}
+/* Sign in: one ruled frame. The statement and the CLI are on the left, the form is in a raised card on the right.
+   On a phone the form follows the statement. */
+.login-seam,footer,#served{display:none}
+.login-page{--hatch:repeating-linear-gradient(-45deg,transparent 0 7px,light-dark(#0e7a5617,#83f7b317) 7px 8px);
+ --frame:light-dark(#d9dfda,#25302a);position:relative;min-height:100svh;display:flex;flex-direction:column;overflow-x:clip}
+.login-page:before,.login-page:after{content:"";position:absolute;inset-block:0;width:40px;border-inline:1px solid var(--frame);background:var(--hatch)}
+.login-page:before{right:calc(50% + 509px)}
+.login-page:after{left:calc(50% + 509px)}
+.login-page .wrap{width:100%;max-width:1020px;margin:0 auto;padding-inline:36px;border-inline:1px solid var(--frame);background:var(--surface)}
+.login-page header{position:relative;z-index:1;border-top:2px solid var(--key);border-bottom-color:var(--frame);background:none}
+.login-page .top{padding-inline:22px}
+.login-page .brand span{color:var(--ontint);background:var(--tint);border-color:var(--tintedge);font-weight:600}
+.login-page .controls{gap:12px}
+.login-page #theme{width:auto;padding:0 12px;border-color:var(--line);font-size:13px}
+.login-page #theme .text{display:inline}
+.login-page #served{display:flex;align-items:center;font:12px var(--mono);word-spacing:0;color:var(--soft);white-space:pre}
+#served:before{content:"";width:7px;height:7px;margin-right:8px;border-radius:50%;background:var(--key);box-shadow:0 0 0 3px var(--tint)}
+.login-page .login-seam{display:block;position:relative;z-index:1;border-bottom:1px solid var(--frame)}
+.login-page main~.login-seam{border-top:1px solid var(--frame)}
+.login-seam .wrap{position:relative;height:16px;background:var(--hatch)}
+.login-seam .wrap:before,.login-seam .wrap:after{content:"";position:absolute;bottom:-6px;width:11px;height:11px;
+ background:linear-gradient(var(--edge),var(--edge)) center/1px 11px no-repeat,linear-gradient(var(--edge),var(--edge)) center/11px 1px no-repeat}
+.login-seam .wrap:before{left:-6px}
+.login-seam .wrap:after{right:-6px}
+.login-page main.wrap{flex:1;display:flex;padding:0}
+#login{flex:1;display:grid;grid-template:auto 1fr/minmax(0,1.12fr) minmax(0,.88fr)}
+#login:has(.login-hero[hidden]){grid-template:1fr/minmax(0,1fr)}
+#login:has(.login-hero[hidden]) .login-side{grid-area:1/1;border:0}
+.login-hero{grid-area:1/1;padding:46px 36px 0;background:radial-gradient(farthest-side at 0 0,light-dark(#ddfbec,#103b32a6),transparent)}
+.login-hero img{display:block;margin-bottom:26px;border-radius:13px;box-shadow:0 0 0 1px var(--tintedge)}
+.login-hero h1{font-size:38px;line-height:1.08;letter-spacing:-.04em;text-wrap:balance}
+.login-hero h1 span{color:var(--key)}
+.login-hero p{margin-top:16px;font-size:15px;line-height:1.55;max-width:50ch}
+.login-facts{grid-area:2/1;display:flex;flex-direction:column;justify-content:space-between;padding-top:22px}
+.login-facts ul{list-style:none;margin:clamp(0px,3.6svh,40px) 0 auto;padding:0 36px}
+.login-facts li{display:grid;grid-template-columns:162px minmax(0,1fr);gap:4px 18px;padding:15px 0}
+.login-facts li+li{border-top:1px solid var(--rule)}
+.login-facts h2{font-size:13.5px;line-height:1.5;letter-spacing:-.005em}
+.login-facts li p{margin:0;font-size:13.5px}
+#connect{margin-top:22px;padding:22px 36px 24px;border-top:1px solid var(--frame);background:var(--wash)}
+#connect .cmd code{background:var(--surface)}
+#connect p{margin-top:10px;font-size:12.5px}
+#connect code:before{content:"$ ";color:var(--key)}
+/* The card hangs from the top. Opening one of its notes must not move the row under the pointer. */
+.login-side{grid-area:1/2/span 2;display:flex;align-items:flex-start;justify-content:center;padding:clamp(36px,14.5svh,150px) 32px 36px;border-left:1px solid var(--frame);background:var(--paper)}
+.login-card{width:100%;max-width:400px;padding:30px 30px 24px;border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:0 1px 2px var(--lift),0 28px 56px -28px var(--float)}
+#welcome{font-size:26px;letter-spacing:-.032em}
+#place{display:inline-block;margin-top:10px;padding:2px 9px;border:1px solid var(--rule);border-radius:6px;background:var(--subtle);color:var(--soft)}
+#intro:not(:empty){margin-top:8px;font-size:14px;line-height:1.55}
+#credentials{margin-top:22px}
+.login-card input{margin:7px 0 18px;min-height:44px;font-size:15px}
+.login-card input:focus-visible{outline-offset:-1px;border-color:var(--key);box-shadow:0 0 0 4px var(--tint)}
+.login-card [aria-invalid]{border-color:var(--danger)}
 #token{font:13px var(--mono)}
-#login [aria-invalid]{border-color:var(--danger)}
-#login form+#failure:not(:empty){margin:14px 0 0}
-#help{margin-top:8px}
-#login button{width:100%;margin-top:18px;min-height:42px}
-.blank .cmd+p{margin-top:18px}
-#login form button:disabled{cursor:progress}
+.login-card form>button{width:100%;min-height:44px;font-size:14.5px}
+.login-card form button:disabled{cursor:progress}
+.login-card #failure:not(:empty){margin:0 0 18px}
+.login-card>#failure:not(:empty){margin:18px 0 0}
 #progress:not(:empty){margin-top:12px;color:var(--key);font-size:13.5px}
-#failure:not(:empty){margin-bottom:0}
 #fresh .cmd{margin-top:18px}
-#login details{margin-top:14px;border-top:1px solid var(--rule);padding-top:12px;font-size:13.5px}
-#login form~details{margin-top:22px}
-#login details~details{margin-top:12px}
-#login summary{font-weight:500;color:var(--soft)}
-#login summary:hover{color:var(--key)}
-#exchange{padding-block:12px 6px}
+.login-card details{border-top:1px solid var(--rule);font-size:13.5px}
+form~#forgot{margin-top:24px}
+.login-card summary{padding-block:11px;font-weight:500;color:var(--soft)}
+.login-card summary:hover{color:var(--key)}
+.login-card details[open]{padding-bottom:16px}
+.login-card details .cmd{flex-direction:column}
+.login-card details .cmd+p{margin-top:10px}
+#exchange{padding-top:4px}
+#token{margin-bottom:8px}
 #exchange button{margin-top:14px}
-#first p{margin-top:8px}
-#login #first .cmd{flex-direction:column}
-#login .cmd .copy{margin-top:0;width:auto;min-height:var(--h)}
+#retry{margin-top:18px}
+.blank .cmd+p{margin-top:18px}
+.login-page footer{display:block;position:relative;z-index:1}
+footer .wrap{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 20px;padding-block:14px;font-size:12.5px;color:var(--muted)}
+@media(max-width:1101px){.login-page:before,.login-page:after,.login-seam .wrap:before,.login-seam .wrap:after{display:none}}
+@media(max-width:860px){
+ #login{grid-template:none/minmax(0,1fr);grid-auto-rows:auto;align-content:start}
+ #login>div,#login:has(.login-hero[hidden]) .login-side{grid-area:auto}
+ .login-side{border:0;border-block:1px solid var(--frame);padding-block:36px}
+ .login-hero{padding-bottom:28px}
+}
 
 /* Summary: tokens saved lead. The other totals share one sheet of cells. */
 .metrics{margin:0;display:grid;grid-template-columns:minmax(330px,1.15fr) repeat(6,minmax(0,.3fr));gap:1px;overflow:hidden;
@@ -596,7 +648,6 @@ dialog .actions{justify-content:flex-end}
  #when{font-size:12px;max-width:150px}
  .detail{padding:20px 16px}
  .decision{margin:24px -16px -20px;padding:12px 16px}
- #login{margin-top:24px}
  input,select,textarea,.find input,.jump input,.tools select{font-size:16px}
  .pager button,.pager select,.jump input{min-height:40px}
  .link,.fold,button.gap{min-height:36px}
@@ -624,7 +675,20 @@ dialog .actions{justify-content:flex-end}
  .tools .count{display:none}
  .tools select{justify-self:end}
  .usage td{font-size:12.5px}
- .entry{padding:26px 20px 22px}
+ .login-page .wrap{border:0;padding-inline:16px}
+ .login-page .top{flex-wrap:nowrap}
+ #served span+span,.login-page #theme .text{display:none}
+ .login-page #theme{width:var(--h);padding:0}
+ .login-page .brand span:not(:empty){display:inline}
+ .login-hero{padding:28px 16px 24px}
+ .login-hero img{width:44px;height:44px;margin-bottom:18px}
+ .login-hero h1{font-size:30px}
+ .login-side{padding:20px 16px}
+ .login-card{max-width:none;padding:24px 20px 14px}
+ .login-facts{padding-top:8px}
+ .login-facts ul{margin-top:0;padding-inline:16px}
+ #connect{margin-top:8px;padding-inline:16px}
+ .login-facts li{grid-template-columns:minmax(0,1fr)}
  .brand span{display:none}
  .refresh svg{display:none}
  .heading .link{margin-left:-8px}
@@ -646,6 +710,7 @@ dialog .actions{justify-content:flex-end}
  .pager>span{flex-basis:100%}
 }
 @media(max-width:359px){
+ .login-page .brand span:not(:empty){display:none}
  .usage tbody tr{grid-template-columns:repeat(2,minmax(0,1fr))}
  .usage th:first-child{grid-column:1/2}
  .usage td:nth-child(6){grid-area:1/2}

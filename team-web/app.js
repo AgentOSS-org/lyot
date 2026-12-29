@@ -96,18 +96,32 @@ function command(text) {
   return box
 }
 
-// The person who starts the service has no administrator to ask.
-function firstAccount() {
-  const project = identity.project==='default' ? '' : 'LYOT_PROJECT='+identity.project+' '
+// What the sign-in page can say once it knows the project. Commands run on the host unless stated otherwise.
+function introduce() {
+  const host = (identity.project==='default' ? '' : 'LYOT_PROJECT='+identity.project+' ')+'lyot-server team user '
+  $('#place').textContent = identity.project+' · '+location.host
+  $('#forgot').append(el('p','','Run this on the computer and account that run lyot-server. It prompts for the new password.'),command(host+'password <handle>'))
+  // The person who starts the service has no administrator to ask.
   $('#first').append(
     el('p','','Create your own administrator account on the computer and account that run lyot-server. The command asks for a password and hides it.'),
-    command(`${project}lyot-server team user add "$USER" --role admin`),
-    el('p','','Then sign in above with that handle. To replace a forgotten password, run the same command with ',code('password'),' instead of ',code('add'),' and without the role.'))
-  $('#first').hidden = false
+    command(host+'add "$USER" --role admin'),
+    el('p','','Then sign in above with that handle.'))
+  // The client only talks to its own computer. Behind a proxy the port of this page means nothing to it.
+  $('#connect').append(
+    command(`lyot team join --project ${identity.project}${loopback ? ' --port '+location.port : ''} --token-file "$HOME/.config/lyot/${identity.project}.token"`),
+    command('lyot team sync'),
+    el('p','',loopback ? 'Save the CLI token from your administrator in that file first, with mode 0600.'
+      : 'Forward the service to your computer over SSH first. Save the CLI token from your administrator in that file, with mode 0600.'))
+}
+const loopback = ['127.0.0.1','localhost'].includes(location.hostname)
+// The sign-in page has a frame of its own. The console replaces all of it.
+function frame(on) {
+  document.body.classList.toggle('login-page',on)
+  $('#scope').textContent = (local?'Local':'Team')+(on?' Console':'')
 }
 // Say why a sign-in failed, right under the form it is about.
 function refuse(error, field) {
-  field.form.after($('#failure'))
+  field.form.prepend($('#failure'))
   $('#failure').textContent = error
   field.setAttribute('aria-invalid','true')
   field.focus()
@@ -129,23 +143,27 @@ function signOut(error='',retry=false) {
   shut()
   form.reset()
   exchange.reset()
+  frame(true)
   $('#login').hidden = false
   $('#console').hidden = nav.hidden = $('#exit').hidden = true
   for (const id of ['nav','.workspace-meta','#work','#identity','#when','#status','#error','#question','#summary','#confirm']) $(id).replaceChildren()
   $('#confirm').onclick = null
   why.value = ''
-  form.after($('#failure'))
+  if (local) form.after($('#failure'))
+  else form.prepend($('#failure'))
   $('#failure').textContent = error
   for (const field of ['#handle','#password','#token']) $(field).removeAttribute('aria-invalid')
-  form.hidden = $('#bearer').hidden = local
-  if (!local && $('#first').hidden) firstAccount()
+  if (!local && form.hidden) introduce()
+  for (const id of ['#credentials','#place','#forgot','#bearer','#first','.login-hero','.login-facts']) $(id).hidden = local
+  // The statement beside the form is the main heading when it is shown.
+  $('#welcome').setAttribute('aria-level',local ? '1' : '2')
   // Only an unreachable server is worth another try. A missing or spent link needs a new one.
   $('#retry').hidden = !(local && retry)
   $('#fresh').replaceChildren(...(local && !retry ? [command('lyot-server ui')] : []))
-  $('#welcome').textContent = local ? 'Open your private dashboard' : 'Team sign-in'
+  $('#welcome').textContent = local ? 'Open your private dashboard' : 'Sign in'
   $('#intro').textContent = local
     ? 'Run this command in your terminal and open the one-time link it prints. Keep the link private.'
-    : 'Sign in to '+identity.project+' to inspect token usage and review changes to shared profiles.'
+    : ''
   if (!local) $('#handle').focus()
 }
 // The page forgets everything at once. The server ends the session.
@@ -239,7 +257,10 @@ async function start() {
     identity = await response.json()
     local = identity.local === true
     if (!local && (!identity.project || !identity.project_id)) throw Error()
-    $('#scope').textContent = local?'Local':'Team'
+    frame(true)
+    $('#served').replaceChildren(el('span','',loopback ? 'Loopback' : 'HTTPS'),el('span','',' · '+location.host))
+    $('#served').hidden = false
+    $('#reach').textContent = loopback ? 'Lyot · Local loopback only' : 'Lyot · Loopback service behind your proxy'
     if (local) sync()
     else {
       pendingKey = ''
@@ -252,6 +273,7 @@ async function start() {
       else throw Error()
     }
   } catch {
+    $('#served').hidden = true
     $('#welcome').textContent = 'Console unavailable'
     $('#failure').textContent = 'Check that the Lyot server is running and try again.'
     $('#retry').hidden = false
@@ -321,6 +343,7 @@ async function sync(mutation, next=view, filters={}, notice='') {
     // Keep the date on one line when the label wraps on a phone.
     const when = seconds => stamp(seconds).replace(/\s/g,'\u00a0')
     $('#when').textContent = analytics ? (data.updated ? 'Last activity '+when(data.updated) : '') : 'Updated '+when(Date.now()/1000)
+    frame(false)
     $('#login').hidden = true
     $('#console').hidden = false
     nav.hidden = $('#exit').hidden = local
