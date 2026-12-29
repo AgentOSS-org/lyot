@@ -130,7 +130,9 @@ class Terminal(unittest.TestCase):
         self.assertIn("\nInside a: x and 30 more.\n", self.pipe("try", data=json.dumps(rows).encode()))
         # Versions are data. One record in a wrapper is still a record.
         data = {"info": {"name": "x"}, "releases": {f"1.{i}": [{"size": i}] for i in range(300)}}
-        self.assertNotIn("Inside", self.pipe("try", data=json.dumps(data).encode()))
+        text = self.pipe("try", data=json.dumps(data).encode())
+        self.assertIn("\nInside info: name.\n", text)
+        self.assertNotIn("Inside releases", text)
         food = {"status": 1, "product": {f"field{i}": "some words" for i in range(20)}}
         text = self.pipe("try", data=json.dumps(food).encode())
         self.assertIn("1 record at /product.", text)
