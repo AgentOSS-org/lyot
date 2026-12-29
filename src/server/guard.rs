@@ -1,6 +1,10 @@
 //! Limits on what one client can hold open. Anyone on this computer can
 //! connect to a loopback port, long before a token or a cookie is checked.
-use axum::{Router, serve::Listener};
+use axum::{
+    Router,
+    extract::connect_info::Connected,
+    serve::{IncomingStream, Listener},
+};
 use std::{
     future::Future,
     io,
@@ -47,6 +51,15 @@ struct Door {
     quiet: Duration,
     start: Instant,
     stopping: watch::Receiver<bool>,
+}
+
+/// The address of the other end of a connection.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Peer(pub SocketAddr);
+impl Connected<IncomingStream<'_, Door>> for Peer {
+    fn connect_info(stream: IncomingStream<'_, Door>) -> Self {
+        Self(*stream.remote_addr())
+    }
 }
 
 struct Seat {
@@ -272,6 +285,7 @@ async fn serve_with(
         start: Instant::now(),
         stopping: asked.clone(),
     };
+    let app = app.into_make_service_with_connect_info::<Peer>();
     let served = axum::serve(door, app).with_graceful_shutdown(async move {
         let _ = asked.wait_for(|stop| *stop).await;
     });

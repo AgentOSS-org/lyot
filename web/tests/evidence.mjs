@@ -122,13 +122,15 @@ try{
   await page.goto(team)
   // A rejected token is explained in a region that states its urgency itself. Orca 42 with Firefox says
   // nothing for an alert that relies on the role alone.
+  // The token form is a fallback, closed until it is asked for.
+  await page.getByText('Sign in with a CLI access token instead',{exact:true}).click()
   await page.getByLabel('Access token').fill('abc')
   await page.keyboard.press('Enter')
   const failure=page.locator('#failure')
   await failure.getByText('Paste all 64 characters').waitFor()
   assert.deepEqual(await failure.evaluate(node=>[node.getAttribute('role'),node.getAttribute('aria-live'),document.activeElement.id]),['alert','assertive','token'])
   await page.getByLabel('Access token').fill(riley)
-  await page.getByRole('button',{name:'Sign in',exact:true}).click()
+  await page.keyboard.press('Enter')
   await page.getByRole('button',{name:'Refresh',exact:true}).waitFor()
   // The title receives focus so the new view is announced. It is not a control and draws no ring.
   assert.deepEqual(await page.evaluate(()=>[document.activeElement.id,getComputedStyle(document.activeElement).outlineStyle]),['title','none'])

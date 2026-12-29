@@ -138,6 +138,24 @@ def seed_rules(lab, today, primary="ci.checks"):
     return pending
 
 
+def check_accounts(lab):
+    """Sign in to the console as each member, the way a browser does."""
+    origin = lab.url.rstrip("/")
+    for name, role in [("casey","admin"),("riley","reviewer"),("alice","writer"),("bob","reader")]:
+        with closing(HTTPConnection("127.0.0.1", int(lab.port), timeout=15)) as conn:
+            headers = {"Origin": origin, "Content-Type": "application/json"}
+            conn.request("POST", "/api/auth/login",
+                         json.dumps({"handle": name, "password": lab.passwords[name]}), headers)
+            response = conn.getresponse()
+            response.read()
+            headers["Cookie"] = (response.getheader("Set-Cookie") or "").split(";")[0]
+            conn.request("GET", "/api/team/members", None, headers)
+            roster = json.loads(conn.getresponse().read())
+        if (roster.get("user"), roster.get("role")) != (name, role) or \
+                sum(m["has_password"] for m in roster["members"]) != 4:
+            raise RuntimeError(f"Could not sign in as {name}")
+
+
 def tour():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary",nargs="?",default="lyot",help="Client next to lyot-server")
@@ -148,6 +166,10 @@ def tour():
         today = int(time.time()) // DAY * DAY
         populate(lab,10000,today,SOURCE)
         lab.join_reader()
+        # Everyone signs in to the console with a password. Casey has no CLI token at all.
+        lab.password("casey","admin")
+        for member in ("riley","alice","bob"):
+            lab.password(member)
         pending=seed_rules(lab,today,SOURCE)
 
         def check():
@@ -165,17 +187,19 @@ def tour():
         if len(trend["changes"]) != 3 or sum(p["calls"] > 0 for p in trend["points"]) < 29:
             raise RuntimeError("Missing synthetic CI trend or revisions")
         if args.check:
+            check_accounts(lab)
             lab.run("riley","team","approve",str(pending))
             lab.run("bob","team","sync",SOURCE)
             after=check()
             if ((before["input_tokens"], before["output_tokens"], after["output_tokens"]) != (8826,30,41)
                     or "7843" in before["text"] or "7843" not in after["text"]):
                 raise RuntimeError("Unexpected result of shared revision")
-            print("Usage, 5 accounts, review and sync verified.")
+            print("Usage, 5 accounts, 4 console sign-ins, review and sync verified.")
             return
         print("Website",site)
         print("Dashboard",lab.url)
-        print("Private disposable reviewer token",lab.tokens["riley"])
+        print("Sign in as Riley to review, or as Casey to manage members and permissions.")
+        lab.credentials("riley","casey")
         print("Usage is synthetic. Open ci.release to explore daily counts and three profile changes.")
         print("In Review queue, approve Alice’s ci.release change and confirm publication.")
         while True:

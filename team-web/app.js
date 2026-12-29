@@ -17,10 +17,12 @@ const icons = {
   queue:'M3 14l3-9h12l3 9v5H3zM3 14h5l2 2h4l2-2h5',
   profiles:'M12 3 2 8l10 5 10-5ZM2 12l10 5 10-5M2 16l10 5 10-5',
   decisions:'M3 11a9 9 0 1 1 1 6M3 5v6h6m3-4v6l3 2',
+  members:'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM2 20a7 7 0 0 1 14 0M16 3.4a4 4 0 0 1 0 7.2M18.5 14.6A7 7 0 0 1 22 20',
   search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6',
   dark:'M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z',
   light:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5',
   reload:'M20 11a8 8 0 1 0-1 5m1-11v6h-6',
+  exit:'M10 4H5v16h5M15 8l4 4-4 4m4-4H9',
 }
 function icon(id) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
@@ -35,7 +37,7 @@ function themeButton() {
   const next = getComputedStyle(document.documentElement).colorScheme.startsWith('dark') ||
     (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme:dark)').matches) ? 'light' : 'dark'
   const b = $('#theme')
-  b.replaceChildren(icon(next))
+  b.replaceChildren(icon(next),el('span','text',(next==='dark'?'Dark':'Light')+' theme'))
   b.title = 'Use ' + next + ' theme'
   b.setAttribute('aria-label',b.title)
   b.onclick = () => { document.documentElement.dataset.theme = next; themeButton() }
@@ -43,32 +45,35 @@ function themeButton() {
 themeButton()
 matchMedia('(prefers-color-scheme:dark)').onchange = themeButton
 $('#reload').prepend(icon('reload'))
+$('#exit').prepend(icon('exit'))
 
-let token = '', state, busy = false, uncertain = false, view = 'usage', selected = null, search = ''
+let user = '', fresh = false, state, busy = false, uncertain = false, view = 'usage', selected = null, search = ''
 let local, identity, pendingKey = '', generation = 0
 let trend = null, series = null, cursor = null, watcher = null
 const initial = {group:'source', q:'', developer:'', offset:0, limit:25, sort:'calls'}
 let usage = initial, catalog = {q:'', offset:0, limit:25}
 const why = $('#reason')
-const nav = $('nav'), form = $('#credentials'), dialog = $('dialog')
-const titles = {usage:'Usage', queue:'Review queue', profiles:'Profiles', decisions:'Decisions'}
+const nav = $('nav'), form = $('#credentials'), dialog = $('dialog'), panel = $('#panel'), exchange = $('#exchange')
+const titles = {usage:'Usage', queue:'Review queue', profiles:'Profiles', decisions:'Decisions', members:'Members'}
 const queue = () => state.proposals.filter(p => p.status === 'pending')
 const current = source => state.revisions.find(r => r.source === source) || state.heads?.find(r => r.source === source)
 const canReview = () => ['reviewer','admin'].includes(state.role)
 const fmt = n => n.toLocaleString()
 const stamp = t => new Date(t*1000).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}).replace(/ (AM|PM)$/,'\u00a0$1')
+const brief = t => new Date(t*1000).getFullYear()===new Date().getFullYear() ? new Date(t*1000).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}).replace(/ (AM|PM)$/,'\u00a0$1') : stamp(t)
 const badge = (text,cls='') => el('span','label '+cls,text)
 const DAY = 86400
 const utc = (t,options) => new Date(t*1000).toLocaleString(undefined,{timeZone:'UTC',...options})
 const dayLabel = t => utc(t,{month:'short',day:'numeric'})
+const dayRange = (a,b) => new Intl.DateTimeFormat(undefined,{timeZone:'UTC',month:'short',day:'numeric',year:'numeric'}).formatRange(a*1000,b*1000)
 const dayFull = t => utc(t,{weekday:'short',month:'short',day:'numeric',year:'numeric'})
 const utcStamp = t => utc(t,{month:'short',day:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})+' UTC'
 const compact = n => Math.abs(n)<10000 ? fmt(n) : n.toLocaleString(undefined,{notation:'compact',maximumFractionDigits:1})
 // Render direction overrides and invisible format characters explicitly during review.
 const visible = text => String(text).replace(/[\p{Cf}\u2028\u2029]/gu,c=>'\\u{'+c.codePointAt(0).toString(16)+'}')
 const code = data => el('code','',visible(data))
-// Share of original tokens saved, as a length for the meters.
-const share = (input,output) => (input ? Math.min(100,Math.max(0,100*(input-output)/input)) : 0)+'%'
+// Share of original tokens saved, as a length for the meters. Output that grew gets the size of the growth.
+const share = (input,output) => (input ? Math.min(100,Math.abs(100*(input-output)/input)) : 0)+'%'
 // A command to run elsewhere. Copying needs a secure context. The text stays selectable without it.
 // Wrap between shell words only. A browser may otherwise break after a hyphen and
 // show --proposal as two fragments. The selectable and copied text stays the same.
@@ -91,20 +96,42 @@ function command(text) {
   return box
 }
 
-// The person who starts the service has no administrator to ask.
-function firstToken() {
-  const project = identity.project==='default' ? '' : 'LYOT_PROJECT='+identity.project+' '
+// What the sign-in page can say once it knows the project. Commands run on the host unless stated otherwise.
+function introduce() {
+  const host = (identity.project==='default' ? '' : 'LYOT_PROJECT='+identity.project+' ')+'lyot-server team user '
+  $('#place').textContent = identity.project+' · '+location.host
+  $('#forgot').append(el('p','','Run this on the computer and account that run lyot-server. It prompts for the new password.'),command(host+'password <handle>'))
+  // The person who starts the service has no administrator to ask.
   $('#first').append(
-    el('p','','Create your own administrator token on the computer and account that run lyot-server.'),
-    command(`(umask 077; ${project}lyot-server team grant "$USER" admin > lyot-admin.token)`),
-    el('p','','Paste the contents of lyot-admin.token above. Running this again replaces the earlier token.'))
-  $('#first').hidden = false
+    el('p','','Create your own administrator account on the computer and account that run lyot-server. The command asks for a password and hides it.'),
+    command(host+'add "$USER" --role admin'),
+    el('p','','Then sign in above with that handle.'))
+  // The client only talks to its own computer. Behind a proxy the port of this page means nothing to it.
+  $('#connect').append(
+    command(`lyot team join --project ${identity.project}${loopback ? ' --port '+location.port : ''} --token-file "$HOME/.config/lyot/${identity.project}.token"`),
+    command('lyot team sync'),
+    el('p','',loopback ? 'Save the CLI token from your administrator in that file first, with mode 0600.'
+      : 'Forward the service to your computer over SSH first. Save the CLI token from your administrator in that file, with mode 0600.'))
+}
+const loopback = ['127.0.0.1','localhost'].includes(location.hostname)
+// The sign-in page has a frame of its own. The console replaces all of it.
+function frame(on) {
+  document.body.classList.toggle('login-page',on)
+  $('#scope').textContent = (local?'Local':'Team')+(on?' Console':'')
+}
+// Say why a sign-in failed, right under the form it is about.
+function refuse(error, field) {
+  field.form.prepend($('#failure'))
+  $('#failure').textContent = error
+  field.setAttribute('aria-invalid','true')
+  field.focus()
 }
 
-function signOut(error='') {
+function signOut(error='',retry=false) {
   generation++
   state = null
-  token = ''
+  user = ''
+  fresh = false
   selected = null
   search = ''
   view = 'usage'
@@ -113,53 +140,108 @@ function signOut(error='') {
   trend = series = cursor = null
   uncertain = false
   dialog.close()
+  shut()
   form.reset()
+  exchange.reset()
+  frame(true)
   $('#login').hidden = false
   $('#console').hidden = nav.hidden = $('#exit').hidden = true
   for (const id of ['nav','.workspace-meta','#work','#identity','#when','#status','#error','#question','#summary','#confirm']) $(id).replaceChildren()
   $('#confirm').onclick = null
   why.value = ''
+  if (local) form.after($('#failure'))
+  else form.prepend($('#failure'))
   $('#failure').textContent = error
-  form.hidden = local
-  if (!local && $('#first').hidden) firstToken()
-  $('#retry').hidden = !local
-  $('#welcome').textContent = local ? 'Open your private dashboard' : 'Team sign-in'
+  for (const field of ['#handle','#password','#token']) $(field).removeAttribute('aria-invalid')
+  if (!local && form.hidden) introduce()
+  for (const id of ['#credentials','#place','#forgot','#bearer','#first','.login-hero','.login-facts']) $(id).hidden = local
+  // The statement beside the form is the main heading when it is shown.
+  $('#welcome').setAttribute('aria-level',local ? '1' : '2')
+  // Only an unreachable server is worth another try. A missing or spent link needs a new one.
+  $('#retry').hidden = !(local && retry)
+  $('#fresh').replaceChildren(...(local && !retry ? [command('lyot-server ui')] : []))
+  $('#welcome').textContent = local ? 'Open your private dashboard' : 'Sign in'
   $('#intro').textContent = local
-    ? 'Run lyot-server ui and open the fresh one-time link from your terminal. Keep the link private.'
-    : 'Sign in to '+identity.project+' to inspect token usage and review changes to shared profiles.'
-  if (!local) $('#token').focus()
+    ? 'Run this command in your terminal and open the one-time link it prints. Keep the link private.'
+    : ''
+  if (!local) $('#handle').focus()
 }
-$('#exit').onclick = () => signOut()
-window.addEventListener('pagehide', () => { generation++; token = pendingKey = ''; state = null })
+// The page forgets everything at once. The server ends the session.
+$('#exit').onclick = async () => {
+  if (busy) return
+  const leaving = request('auth/logout',{})
+  signOut()
+  lock(true,'Signing out…')
+  let ended = false
+  try { ended = (await leaving).ok } catch { /* Said below. */ }
+  lock(false)
+  if (!ended) $('#failure').textContent = 'The server did not end your session. Reload this page and sign out again.'
+  $('#handle').focus()
+}
+function lock(on,text='') {
+  busy = on
+  $('#progress').textContent = text
+  $('#reload').disabled = $('#exit').disabled = on
+  for (const b of document.querySelectorAll('#login form button')) b.disabled = on
+}
+window.addEventListener('pagehide', () => { generation++; user = pendingKey = ''; state = null })
 window.addEventListener('pageshow', e => { if (e.persisted) location.reload() })
 
-async function request(path,body,headers={}) {
+async function request(path,body,headers={},method=body?'POST':'GET') {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 12000)
   try {
     return await fetch('/api/'+path,{
-      method:body ? 'POST':'GET', mode:'same-origin', credentials:local?'same-origin':'omit', cache:'no-store',
+      method, mode:'same-origin', credentials:'same-origin', cache:'no-store',
       referrerPolicy:'strict-origin', redirect:'error', signal:controller.signal, body:body && JSON.stringify(body),
-      headers:body ? {'Content-Type':'application/json',...headers} : {},
+      headers:body ? {'Content-Type':'application/json',...headers} : headers,
     })
   } finally { clearTimeout(timer) }
 }
-async function api(path,body,opened=false) {
-  const res = await request(path,body,local ? {'X-Lyot':'1'} :
-    {Authorization:'Bearer '+token,'X-Lyot-Project':identity.project,'X-Lyot-Project-Id':identity.project_id})
+const SPENT = 'This one-time link has already been used or expired. Run lyot-server ui again to generate a fresh link.'
+const NO_COOKIE = 'Your browser did not keep the sign-in cookie. Allow cookies for this address and sign in again.'
+// The server refuses a request when another tab has signed in as somebody else.
+const scoped = () => ({'X-Lyot-Project':identity.project,'X-Lyot-Project-Id':identity.project_id,...(user?{'X-Lyot-User':user}:{})})
+async function api(path,body,opened,method) {
+  const res = await request(path,body,local ? {'X-Lyot':'1'} : scoped(),method)
   if (res.status===401) {
-    signOut(local ? (opened ? 'Your browser did not return the session cookie. Allow cookies and open a fresh link.' : '') :
-      'The token was rejected. Check it with your administrator and sign in again.')
+    signOut(local ? (opened===true ? 'Your browser did not return the session cookie. Allow cookies and open a fresh link.' : opened===false ? SPENT : '') :
+      fresh ? NO_COOKIE : 'Your session has ended. Sign in again.')
     throw Error('Sign in again.')
   }
   const data = await res.json()
   if (!res.ok) {
-    const error = Error(res.status===409 ? 'The proposal or published version changed.' :
-      typeof data.error==='string' && token && !data.error.includes(token) ? data.error : 'Request refused.')
+    const account = /^(team|auth)\//.test(path)
+    const error = Error(res.status===409 && !account ? 'The proposal or published version changed.' :
+      typeof data.error==='string' ? data.error : 'Request refused.')
     error.refused = res.status >= 400 && res.status < 500
     throw error
   }
   return data
+}
+// Exchange a password or a CLI token for a session cookie that scripts cannot read.
+async function enter(body, field) {
+  if (busy) return
+  $('#failure').textContent = ''
+  field.removeAttribute('aria-invalid')
+  if (!navigator.cookieEnabled) return refuse(NO_COOKIE,field)
+  lock(true,'Signing in…')
+  let error = ''
+  try {
+    const res = await request('auth/login',body)
+    if (res.ok) user = (await res.json()).user
+    else if (res.status===401) error = body.token ? 'The token was rejected. Check it with your administrator.' : 'Invalid handle or password.'
+    else if (res.status===429 && Number(res.headers.get('Retry-After'))>1) error = 'Too many attempts. Try again in '+Number(res.headers.get('Retry-After'))+'s.'
+    else error = (await res.json()).error || 'Sign-in refused.'
+  } catch { error = 'Could not reach the Lyot service. Check the server and try again.' }
+  lock(false)
+  if (error) return refuse(error,field)
+  form.reset()
+  exchange.reset()
+  $('#bearer').open = false
+  fresh = true
+  await sync()
+  fresh = false
 }
 function captureLink() {
   const hash = location.hash
@@ -175,10 +257,23 @@ async function start() {
     identity = await response.json()
     local = identity.local === true
     if (!local && (!identity.project || !identity.project_id)) throw Error()
-    $('#scope').textContent = local?'Local':'Team'
+    frame(true)
+    $('#served').replaceChildren(el('span','',loopback ? 'Loopback' : 'HTTPS'),el('span','',' · '+location.host))
+    $('#served').hidden = false
+    $('#reach').textContent = loopback ? 'Lyot · Local loopback only' : 'Lyot · Loopback service behind your proxy'
     if (local) sync()
-    else { pendingKey = ''; signOut() }
+    else {
+      pendingKey = ''
+      // The cookie is out of reach for this script. The server says whether one came along.
+      const res = identity.session && await request('auth/me',undefined,scoped())
+      if (res?.ok) {
+        user = (await res.json()).user
+        sync()
+      } else if (!res || res.status===401) signOut(res ? 'Your session has ended. Sign in again.' : '')
+      else throw Error()
+    }
   } catch {
+    $('#served').hidden = true
     $('#welcome').textContent = 'Console unavailable'
     $('#failure').textContent = 'Check that the Lyot server is running and try again.'
     $('#retry').hidden = false
@@ -193,22 +288,21 @@ window.addEventListener('hashchange',()=>{
 $('#retry').onclick = start
 start()
 
-async function sync(mutation, next=view, filters={}) {
+async function sync(mutation, next=view, filters={}, notice='') {
   if (busy) return
   const ticket = generation
-  const analytics = next==='usage', timeline = next==='trend'
+  const analytics = next==='usage', timeline = next==='trend', people = next==='members'
   let params = analytics ? {...usage,...filters} : timeline ? {...trend,...filters} :
     next==='profiles' ? {...catalog,...filters} : {q:'',offset:0,limit:25}
-  busy = true
   $('#work').inert = nav.inert = true
-  $('#reload').disabled = $('#exit').disabled = form.querySelector('button').disabled = true
+  lock(true,state ? '' : 'Signing in…')
   $('#status').classList.toggle('loading',!mutation)
   $('#status').textContent = mutation ? 'Recording decision…' : 'Loading…'
-  if (!state) $('#progress').textContent = 'Signing in…'
   $('#error').textContent = $('#failure').textContent = ''
   let saved = false
   try {
-    let opened = false
+    // True when a private link was accepted, false when it was refused, undefined without one.
+    let opened
     if (local && pendingKey) {
       const key = pendingKey
       pendingKey = ''
@@ -222,7 +316,7 @@ async function sync(mutation, next=view, filters={}) {
       if (!result.ok) throw Error('Could not verify the result.')
       saved = true
     }
-    const read = () => api(timeline?'trend':analytics?'usage':'catalog',params,opened)
+    const read = () => people ? api('team/members') : api(timeline?'trend':analytics?'usage':'catalog',params,opened)
     let data = await read()
     if (!timeline && params.offset && params.offset>=data.total) {
       params.offset = 0
@@ -230,7 +324,7 @@ async function sync(mutation, next=view, filters={}) {
     }
     if (ticket!==generation) return
     const count = n => Number.isSafeInteger(n) && n>=0
-    if (timeline ? !Array.isArray(data.points) || !data.points.length || !Array.isArray(data.changes) ||
+    if (people ? !Array.isArray(data.members) || !Array.isArray(data.roles) : timeline ? !Array.isArray(data.points) || !data.points.length || !Array.isArray(data.changes) ||
         !data.points.every(p=>p && Number.isSafeInteger(p.day) && count(p.calls) && count(p.input) && count(p.output)) ||
         !data.changes.every(c=>c && Number.isSafeInteger(c.created))
       : !Number.isSafeInteger(data.total) || (analytics ? !data.totals || !Array.isArray(data.rows)
@@ -249,10 +343,12 @@ async function sync(mutation, next=view, filters={}) {
     // Keep the date on one line when the label wraps on a phone.
     const when = seconds => stamp(seconds).replace(/\s/g,'\u00a0')
     $('#when').textContent = analytics ? (data.updated ? 'Last activity '+when(data.updated) : '') : 'Updated '+when(Date.now()/1000)
+    frame(false)
     $('#login').hidden = true
     $('#console').hidden = false
     nav.hidden = $('#exit').hidden = local
-    $('#status').textContent = saved ? mutation.message : ''
+    if (notice) $('#status').classList.remove('loading')
+    $('#status').textContent = saved ? mutation.message : notice
     draw()
     let target = $('#title')
     if (timeline && from==='trend' && 'days' in filters) target = $('.range [aria-pressed=true]')
@@ -261,12 +357,15 @@ async function sync(mutation, next=view, filters={}) {
     // Focus cannot enter an inert region.
     $('#work').inert = nav.inert = false
     target.focus({preventScroll:true})
-    if (target.getBoundingClientRect().top<0) target.scrollIntoView({block:'start'})
+    if (target.getBoundingClientRect().top<0) {
+      if (target===$('#title')) scrollTo(0,0)
+      else target.scrollIntoView({block:'start'})
+    }
   } catch(error) {
     if (ticket!==generation) return
     const detail = error.name === 'Error' ? error.message : 'Could not reach the Lyot service.'
     if (!state) {
-      signOut(detail+' Check the server and try again.')
+      signOut(detail+(local?' Check the server and try again.':' Check the server and reload this page.'),true)
     } else {
       uncertain = true
       $('#status').textContent = ''
@@ -284,21 +383,26 @@ async function sync(mutation, next=view, filters={}) {
       $('#error').focus()
     }
   } finally {
-    busy = false
-    $('#progress').textContent = ''
+    lock(false)
     $('#work').inert = nav.inert = false
-    $('#reload').disabled = $('#exit').disabled = form.querySelector('button').disabled = false
     if (pendingKey && local) sync()
   }
 }
 form.onsubmit = event => {
   event.preventDefault()
+  const field = $('#password'), body = {handle:$('#handle').value.trim(),password:field.value}
   if (busy) return
-  token = $('#token').value.trim()
-  form.reset()
-  if (!token) return signOut('Enter a token.')
-  if (!/^[a-fA-F0-9]{64}$/.test(token)) return signOut('The token was rejected. Paste all 64 characters from your administrator.')
-  sync()
+  // A wrong password is typed again. The handle stays.
+  field.value = ''
+  enter(body,field)
+}
+exchange.onsubmit = event => {
+  event.preventDefault()
+  const field = $('#token'), token = field.value.trim()
+  if (busy) return
+  exchange.reset()
+  if (!/^[a-fA-F0-9]{64}$/.test(token)) return refuse('The token was rejected. Paste all 64 characters from your administrator.',field)
+  enter({token},field)
 }
 $('#reload').onclick = () => sync()
 $('#cancel').onclick = () => dialog.close()
@@ -311,13 +415,12 @@ function rationale() {
   why.setCustomValidity(problem)
   return why.reportValidity() ? text : null
 }
-function action(label,question,summary,path,body,message,cls='primary') {
+function action(label,question,summary,path,body,message,cls,verb) {
   return button(label,()=>{
     $('#question').textContent = question
     $('#summary').textContent = summary
     const yes = $('#confirm')
-    yes.textContent = path==='rollback' ? 'Publish as v'+(body.expected+1) :
-      body.approve ? 'Approve and publish' : 'Reject proposal'
+    yes.textContent = verb
     yes.className = cls
     // An approval publishes the author's reason. Only a rejection takes one of its own.
     const rejects = body.approve===false
@@ -395,7 +498,8 @@ function compare(before,after,left,right) {
   }
   const body = el('div','diff')
   let full = false
-  const toggle = button('',()=>{ full = !full; render(); toggle.focus() },'quiet fold')
+  const flip = () => { full = !full; render(); toggle.focus() }
+  const toggle = button('',flip,'quiet fold')
   function render() {
     body.replaceChildren()
     toggle.textContent = full ? 'Show changes only' : 'Show all rules'
@@ -405,7 +509,7 @@ function compare(before,after,left,right) {
         let end = i
         while (end<ops.length && !near[end]) end++
         if (end-i>=4) {
-          body.append(el('div','dl gap',el('span'),el('span'),el('span'),el('span','',(end-i)+' unchanged lines')))
+          body.append(button((end-i)+' unchanged lines',flip,'gap'))
           i = end-1
           continue
         }
@@ -460,31 +564,36 @@ function reads(rules,base,tokens) {
     return row
   }
   const list = el('dl','rules')
-  const line = (name,value,cls='') => list.append(el('div',cls,el('dt','',name),el('dd','',value)))
-  line('Records',one('rows',v=>v||'whole response'))
+  // Name the CLI option beside each rule, so a reviewer can repeat it in a terminal.
+  const line = (name,value,option,cls='') => list.append(el('div',cls,el('dt','',name),el('dd','',value,option ? el('code','option','--'+option) : '')))
+  line('Records',one('rows',v=>v||'whole response'),'rows')
   const picks = rule(rules,'where')
   const where = chips('where',test,'Every record')
   if (picks.length) where.append(el('small','',(picks.length>1?'All must match. ':'')+'Other records never reach the agent.'))
-  line('Only where',where,some('where')?'where':'')
-  line('Fields',chips('keep',x=>code(x),'Default selection'))
-  for (const [key,name] of [['remove','Left out'],['retain','Kept beside'],['rename','Renamed'],['transform','Transformed']]) {
-    if (some(key)) line(name,chips(key,x=>code(x),'None'))
+  line('Only where',where,'where',some('where')?'where':'')
+  line('Fields',chips('keep',x=>code(x),'Default selection'),'keep')
+  for (const [key,name,option] of [['remove','Left out','exclude'],['retain','Kept beside','retain'],['rename','Renamed'],['transform','Transformed']]) {
+    if (some(key)) line(name,chips(key,x=>code(x),'None'),option)
   }
-  line('Format',one('format',v=>v))
-  if (rule(rules,'max_tokens')!==null || (base && rule(base,'max_tokens')!==null)) line('Token limit',one('max_tokens',v=>v===null?'none':fmt(v)))
+  line('Format',one('format',v=>v),'format')
+  if (rule(rules,'max_tokens')!==null || (base && rule(base,'max_tokens')!==null)) line('Token limit',one('max_tokens',v=>v===null?'none':fmt(v)),'max-tokens')
   const head = el('div','reads-head',el('h3','','What the agent reads'))
-  if (tokens) head.append(tokens)
+  if (tokens) head.append(...tokens)
   return el('section','reads',head,list)
 }
 // The outcome in one line, beside the rule that causes it.
 function saving(p) {
   const i = p.input_tokens, o = p.output_tokens
   if (!Number.isSafeInteger(i) || !Number.isSafeInteger(o)) return null
-  const box = el('p','saving '+(o>i?'loss':'gain'),fmt(i)+' → ',el('b','',fmt(o)),' tokens ')
-  if (i) box.append(el('span','percent',o===i ? 'same size' : percent(i,o).replace(/[-−]/,'')+(o<i?' less':' more')))
-  return box
+  const box = el('p','saving '+(o>i?'loss':'gain'),el('span','count',fmt(i)+' → ',el('b','',fmt(o)),' tokens '))
+  if (!i) return [box]
+  box.append(el('span','percent',o===i ? 'same size' : percent(i,o).replace(/[-−]/,'')+(o<i?' saved':' more')))
+  // The whole bar is the original. Its green part is saved. The rest reaches the agent.
+  const bar = ratio(i,o)
+  bar.classList.add('split')
+  return [box,bar]
 }
-const because = (who,did,text) => el('div','because',el('p','by',did,' ',el('b','',who)),el('div','reason',visible(text||'No reason supplied.')))
+const because = (who,did,text,cls='') => el('div','because '+cls,el('p','by',did,' ',el('b','',who)),el('div','reason',visible(text||'No reason supplied.')))
 function facts(pairs) {
   const list = el('dl','facts')
   for (const [name,value,cls=''] of pairs) if (value!==null && value!==undefined && value!=='') list.append(el('div',cls,el('dt','',name),el('dd','',value)))
@@ -520,6 +629,7 @@ function estimate(p) {
   return report
 }
 
+const verdict = status => badge(status==='approved'?'Approved':status==='rejected'?'Rejected':visible(status),status==='approved'?'good':'bad')
 function impact(source,latest,excludedId) {
   const pending = queue().filter(p=>p.source===source && p.base===latest && p.id!==excludedId).length
   let text = ' Teammates receive the change on sync unless they have a pin or personal edits.'
@@ -534,25 +644,29 @@ function proposal(box,p) {
   const base = original(p)
   const pending = p.status==='pending'
   const start = p.base?'v'+p.base:'defaults'
-  const status = !pending ? badge(p.status,p.status==='approved'?'good':'bad') : stale ? badge('Out of date','warn') : badge('Pending')
+  const status = !pending ? verdict(p.status) : stale ? badge('Out of date','warn') : badge('Pending','wait')
   box.append(el('div','heading',el('h2','',p.source),el('span','tags',badge('Proposal #'+p.id),status),usageLink(p.source)))
   if (!pending) {
     const approved=p.status==='approved'
     box.append(el('p','outcome '+(approved?'approved':'rejected'),
       approved ? 'Approved by '+p.reviewer+' · Published as v'+(p.base+1) :
         'Rejected by '+p.reviewer+' · No version published'))
-    if (p.decision_reason) box.append(because(p.reviewer,'Reason from',p.decision_reason))
+    if (p.decision_reason) box.append(because(p.reviewer,'Reason from',p.decision_reason,approved?'':'refusal'))
   }
-  box.append(facts([['Author',p.author],
+  if (pending && stale) box.append(el('p','warning','Out of date. Published v'+latest+' replaced '+
+    (p.base?'v'+p.base:'the defaults')+'. This proposal can’t be approved. Ask '+p.author+' to reconcile the changes and resubmit.'))
+  if (!base) box.append(el('p','warning',(p.base?'Base v'+p.base:'Built-in defaults')+' is no longer available. Only the proposed rules are shown.'))
+  // The catalog dates a publication. It has no time for a rejection.
+  const made = pending ? null : state.revisions.find(r=>r.source===p.source && r.proposal_id===p.id)
+  const about = facts([['Author',p.author],
     ['Agent',p.agent?visible(p.agent)+' (self-reported)':'None reported'],
     ['Submitted',stamp(p.submitted??p.created)],
     ['Base',start+(pending?stale?' · replaced by v'+latest:' · current':'')],
     ['Publishes',pending && !stale ? 'v'+(latest+1) : null],
-    ['Tokenizer',p.profile.tokenizer]]))
-  if (pending && stale) box.append(el('p','warning','Out of date. Published v'+latest+' replaced '+
-    (p.base?'v'+p.base:'the defaults')+'. This proposal can’t be approved. Ask '+p.author+' to reconcile the changes and resubmit.'))
-  if (!base) box.append(el('p','warning',(p.base?'Base v'+p.base:'Built-in defaults')+' is no longer available. Only the proposed rules are shown.'))
-  box.append(because(p.author,'Proposed by',p.reason),reads(p.profile,base,saving(p)),
+    ['Published',made ? stamp(made.created) : null],
+    ['Tokenizer',p.profile.tokenizer]])
+  // What the agent will read comes first. It is the decision.
+  box.append(reads(p.profile,base,saving(p)),because(p.author,'Proposed by',p.reason),about,
     compare(base,p.profile,start,'proposal #'+p.id),estimate(p))
   if (!pending) return
   box.append(el('section','preview',el('h3','','Check on your device'),
@@ -566,13 +680,13 @@ function proposal(box,p) {
     const target = p.source+' in '+state.project
     const actions = el('div','actions',action('Reject','Reject proposal #'+p.id+'?',
       'Close the proposal from '+p.author+' for '+target+'. Published rules stay unchanged. To try again, the author must submit a new proposal.',
-      'review',{id:p.id,approve:false},'Rejected proposal #'+p.id+' for '+p.source+'.','reject'))
-    if (!stale && base) actions.append(action('Approve','Publish '+p.source+' v'+(latest+1)+'?',
+      'review',{id:p.id,approve:false},'Rejected proposal #'+p.id+' for '+p.source+'.','reject','Reject proposal'))
+    if (!stale && base) actions.append(action('Approve & publish','Publish '+p.source+' v'+(latest+1)+'?',
       'Approve proposal #'+p.id+' from '+p.author+' in '+state.project+
       (latest?' and replace v'+latest+'.':' as the first published version.')+impact(p.source,latest,p.id),
-      'review',{id:p.id,approve:true},'Approved proposal #'+p.id+' for '+p.source+'. Published v'+(latest+1)+'.'))
-    dock.append(el('p','',stale?'Reject to close this proposal or leave it pending.':
-      'Approval publishes v'+(latest+1)+'. Teammates can sync it immediately.'),actions)
+      'review',{id:p.id,approve:true},'Approved proposal #'+p.id+' for '+p.source+'. Published v'+(latest+1)+'.','primary','Publish v'+(latest+1)))
+    dock.append(el('div','aim',el('div','target',code(p.source),el('span','',' · '+(stale||!base?'Can’t publish':'Publish v'+(latest+1)))),
+      el('p','',stale?'Reject to close this proposal or leave it pending.':'Teammates can sync it immediately.')),actions)
   }
   box.append(dock)
 }
@@ -597,16 +711,17 @@ function profile(box,latest,chosen=latest,effect=true) {
       el('span','who',r.author+(r.reviewer && r.reviewer!==r.author?' → '+r.reviewer:'')),
       el('span','why',r.restored_from?'Restored from v'+r.restored_from:visible(r.reason||'No reason supplied.')),
       el('span','meta',stamp(r.created)))
+    if (r.restored_from) b.querySelector('b').after(badge('Restored','slate'))
     if (r===latest) b.querySelector('b').after(badge('current','good'))
     log.append(b)
   }
-  box.append(el('h3','sub',versions.length===1?'1 version':versions.length+' versions'),log,
-    facts([['Version','v'+chosen.version+(older?'':' · current')],['Author',chosen.author],['Reviewer',chosen.reviewer],
+  box.append(el('h3','sub',versions.length===1?'1 version':versions.length+' versions'),log)
+  const about = facts([['Version','v'+chosen.version+(older?'':' · current')],['Author',chosen.author],['Reviewer',chosen.reviewer],
       ['Published',stamp(chosen.created)],
       ['Origin',chosen.restored_from?'Restored from v'+chosen.restored_from:chosen.proposal_id?'Proposal #'+chosen.proposal_id:null],
       ['Agent',chosen.restored_from?null:chosen.agent?visible(chosen.agent)+' (self-reported)':'None reported'],
-      ['Tokenizer',chosen.profile.tokenizer]]),
-    because(chosen.author,chosen.restored_from?'Restored by':'Proposed by',chosen.reason))
+      ['Tokenizer',chosen.profile.tokenizer]])
+  const motive = because(chosen.author,chosen.restored_from?'Restored by':'Proposed by',chosen.reason)
   if (older) {
     const modes = el('div','groups modes')
     modes.setAttribute('role','group')
@@ -618,19 +733,20 @@ function profile(box,latest,chosen=latest,effect=true) {
     }
     box.append(modes)
   }
-  box.append(reads(chosen.profile,older?(restore?latest.profile:original(chosen)):null),compare(restore?latest.profile:original(chosen),chosen.profile,
+  box.append(reads(chosen.profile,older?(restore?latest.profile:original(chosen)):null),motive,about,compare(restore?latest.profile:original(chosen),chosen.profile,
     restore?'current v'+latest.version:chosen.base?'v'+chosen.base:'defaults','v'+chosen.version))
   if (!older) return
   if (uncertain || !canReview()) {
     box.append(el('p','decision',uncertain?'Refresh to verify the latest version.':
       'A reviewer or administrator can restore a published version.'))
   } else {
-    box.append(el('div','decision',el('p','','Restore these rules as a new version. Only the 12 most recent versions are kept.'),
+    box.append(el('div','decision',el('div','aim',el('div','target',code(latest.source),el('span','',' · Publish v'+(latest.version+1))),
+      el('p','','Restores the rules from v'+chosen.version+'. The project keeps its 12 most recent versions.')),
       action('Restore v'+chosen.version,'Restore '+latest.source+' v'+chosen.version+'?',
         'In '+state.project+', replace v'+latest.version+' with the rules from v'+chosen.version+
         ' and publish them as v'+(latest.version+1)+'.'+impact(latest.source,latest.version),
         'rollback',{source:latest.source,version:chosen.version,expected:latest.version},
-        'Restored '+latest.source+' v'+chosen.version+' as v'+(latest.version+1)+'.')))
+        'Restored '+latest.source+' v'+chosen.version+' as v'+(latest.version+1)+'.','primary','Publish as v'+(latest.version+1))))
   }
 }
 
@@ -695,20 +811,24 @@ function percent(input,output) {
 function ratio(input,output) {
   const bar = el('span','ratio')
   bar.setAttribute('aria-hidden','true')
+  bar.classList.toggle('loss',output>input)
   bar.style.setProperty('--saved',share(input,output))
   return bar
 }
+// The headline: tokens saved, their share of the original and that share as a length.
+function hero(input,output) {
+  const saved = input-output
+  return el('div','lead'+(saved<0?' negative':''),el('dt','','Tokens saved'),
+    el('dd','',el('span','figure',fmt(saved)),el('span','percent',percent(input,output)),ratio(input,output)))
+}
 function analytics(work) {
-  const t = state.totals, saved = t.input-t.output
+  const t = state.totals
   const developers = usage.group==='developer'
   const run = changes => sync(null,'usage',{offset:0,...changes})
-  const metric = (name,n,cls='')=>el('div',cls,el('dt','',name),el('dd','',fmt(n)))
-  const lead = metric('Tokens saved',saved,'lead'+(saved<0?' negative':''))
-  lead.lastChild.append(el('span','percent',percent(t.input,t.output)))
-  const metrics = el('dl','metrics',lead,metric('Original tokens',t.input),metric('Filtered tokens',t.output),
+  const metric = (name,n)=>el('div','',el('dt','',name),el('dd','',fmt(n)))
+  const metrics = el('dl','metrics'+(local?' four':''),hero(t.input,t.output),metric('Original tokens',t.input),metric('Filtered tokens',t.output),
     metric('Calls',t.calls),metric('Commands',t.commands))
   if (!local) metrics.append(metric('Developers',t.developers))
-  metrics.style.setProperty('--saved',share(t.input,t.output))
   const explanation = el('details','count-info',el('summary','',local?'Local counters':'Reporting scope'))
   if (local) {
     explanation.append(el('p','','Clearing history leaves counters intact. To erase local counts, run ',
@@ -790,7 +910,10 @@ function analytics(work) {
     row.append(cell('Calls',fmt(r.calls)),cell('Original',fmt(r.input)),cell('Filtered',fmt(r.output)),
       cell('Saved',fmt(delta),delta<0?'negative':'gain'),
       cell('Reduction',el('div','rate',ratio(r.input,r.output),percent(r.input,r.output)),delta<0?'negative':''),
-      cell('Last activity',stamp(r.updated),'last'))
+      cell('Last activity',brief(r.updated),'last'))
+    row.lastChild.title = stamp(r.updated)
+    // The whole row is a larger target for the same button. Selecting text stays possible.
+    row.onclick = e => { if (!e.target.closest('button') && !getSelection().toString()) name.click() }
     body.append(row)
   }
   const table = el('table','usage',el('thead','',tr),body)
@@ -817,7 +940,7 @@ const spoken = c => (kinds[c.kind]||visible(c.kind))+(versioned(c)?' v'+c.versio
 function timeline(work) {
   const {points} = series, n = points.length, first = points[0].day, end = points[n-1].day+DAY
   const sum = k => points.reduce((total,p)=>total+p[k],0)
-  const calls = sum('calls'), input = sum('input'), output = sum('output'), saved = input-output
+  const calls = sum('calls'), input = sum('input'), output = sum('output')
   const changes = [...series.changes].sort((a,b)=>b.created-a.created)
   const at = c => Math.floor((c.created-first)/DAY)
   const marks = changes.filter(c=>c.created>=first && c.created<end).reverse()
@@ -838,14 +961,11 @@ function timeline(work) {
   const who = trend.developer ? 'Developer '+visible(trend.developer) : local ? 'This computer' : 'All developers'
   work.append(el('div','crumb',back,el('div','subject',el('h2','',visible(trend.source)),badge(who)),range))
 
-  const metric = (name,value,cls='')=>el('div',cls,el('dt','',name),el('dd','',value))
-  const lead = metric('Tokens saved',fmt(saved),'lead'+(saved<0?' negative':''))
-  lead.lastChild.append(el('span','percent',percent(input,output)))
+  const metric = (name,value)=>el('div','',el('dt','',name),el('dd','',value))
   const active = points.filter(p=>p.calls).length
-  const metrics = el('dl','metrics',lead,metric('Original tokens',fmt(input)),metric('Filtered tokens',fmt(output)),
+  const metrics = el('dl','metrics',hero(input,output),metric('Original tokens',fmt(input)),metric('Filtered tokens',fmt(output)),
     metric('Calls',fmt(calls)),metric('Active days',active+' of '+n),metric('Profile changes',fmt(marks.length)))
-  metrics.style.setProperty('--saved',share(input,output))
-  work.append(metrics,el('div','scope',el('span','',dayLabel(first)+' – '+dayFull(points[n-1].day)+' · UTC days. Daily records only. '+
+  work.append(metrics,el('div','scope',el('span','',dayRange(first,points[n-1].day)+' · UTC days. Daily records only. '+
     'Totals on Usage can include older or undated calls.')))
 
   const date = el('b','day'), events = el('span','events')
@@ -858,15 +978,17 @@ function timeline(work) {
   const key = (cls,name) => el('span','key',el('i',cls),name)
   const rates = points.map(p=>p.input ? 100*(p.input-p.output)/p.input : null)
   const low = Math.min(0,...rates.filter(r=>r!==null))
-  const panels = [
-    {name:'Calls',height:82,lo:0,hi:ceiling(Math.max(...points.map(p=>p.calls))),whole:true,
-      read:p=>[el('b','',fmt(p.calls))]},
-    {name:'Tokens',height:122,lo:0,hi:ceiling(Math.max(...points.map(p=>Math.max(p.input,p.output)))),whole:true,
-      legend:[key('original','Original'),key('filtered','Filtered')],
-      read:p=>[el('b','',fmt(p.input)),' → ',el('b','',fmt(p.output)),' ',el('span','delta',p.calls?signed(p.output-p.input):'')]},
-    {name:'Efficiency',note:'saved ÷ original',height:104,lo:low<0?-ceiling(-low):0,hi:100,unit:'%',
+  const tall = Math.max(...points.map(p=>Math.max(p.input,p.output)))
+  const [efficiency,tokens,volume] = [
+    {name:'Efficiency',note:'saved ÷ original',height:172,lo:low<0?-ceiling(-low):0,hi:100,unit:'%',
       read:p=>p.input?[el('b','',percent(p.input,p.output))]:[el('b','','—'),' ',el('span','delta',p.calls?'no original tokens':'no calls')]},
+    {name:'Tokens',height:104,lo:0,hi:ceiling(tall),whole:true,
+      legend:[key('original','Original'),key('filtered','Filtered'),...(points.some(p=>p.input>p.output)?[key('saved','Saved')]:[]),...(points.some(p=>p.output>p.input)?[key('added','Added')]:[])],
+      read:p=>[el('b','',fmt(p.input)),' → ',el('b','',fmt(p.output)),' ',el('span','delta',p.calls?signed(p.output-p.input):'')]},
+    {name:'Calls',height:48,lo:0,hi:ceiling(Math.max(...points.map(p=>p.calls))),whole:true,
+      read:p=>[el('b','',fmt(p.calls))]},
   ]
+  const panels = [efficiency,tokens,volume]
   for (const p of panels) {
     p.value = el('span','value')
     p.svg = shape('svg',{'aria-hidden':'true',focusable:'false'})
@@ -878,16 +1000,29 @@ function timeline(work) {
   // One line per change from its flag to the day axis, across the gaps between panels.
   const stems = el('div','stems')
   stems.setAttribute('aria-hidden','true')
-  plot.append(axis,stems)
+  // The tooltip repeats the readout beside the pointer. Assistive technology reads the slider value.
+  const cross = el('div','cross'), tip = el('div','tip')
+  for (const node of [cross,tip]) node.setAttribute('aria-hidden','true')
+  plot.append(axis,stems,cross,tip)
   const rows = el('tbody')
-  let left = 46, band = 1, flags = []
+  let left = 46, band = 1, width = 0, flags = []
   function move(i) {
     cursor = Math.max(0,Math.min(n-1,i))
     const p = points[cursor], today = marks.filter(c=>at(c)===cursor)
+    const x = left+(cursor+.5)*band
     for (const panel of panels) {
-      panel.band.setAttribute('x',left+cursor*band)
       panel.value.replaceChildren(...panel.read(p))
+      panel.dots.replaceChildren(...panel.at(p).map(([cls,v])=>shape('circle',{class:'dot '+cls,cx:x,cy:panel.y(v),r:4.5})))
     }
+    volume.svg.querySelectorAll('.calls').forEach(bar=>bar.classList.toggle('on',Number(bar.dataset.day)===cursor))
+    cross.style.left = x+'px'
+    const line = (cls,name,value) => el('span','row',el('i',cls),el('b','',value),el('span','',name))
+    tip.replaceChildren(el('span','when',dayFull(p.day)),
+      el('span','big'+(p.output>p.input?' loss':''),p.input?percent(p.input,p.output).replace(/^-/,'+'):'—',el('span','',p.input?p.output>p.input?'more tokens':'saved':p.calls?'no original tokens':'no calls')),
+      line('original','original tokens',fmt(p.input)),line('filtered','filtered tokens',fmt(p.output)),line('calls','calls',fmt(p.calls)),
+      ...today.map(c=>el('span','note',flag(c)+(c.author?' by '+visible(c.author):''))))
+    const room = x+18+tip.offsetWidth<width
+    tip.style.transform = 'translateX('+Math.max(0,room?x+18:x-18-tip.offsetWidth)+'px)'
     date.textContent = dayFull(p.day)+' UTC'
     events.textContent = today.length ? today.map(flag).join(', ')+' · '+today.length+(today.length===1?' profile change':' profile changes') : 'No profile change'
     events.classList.toggle('on',today.length>0)
@@ -903,46 +1038,64 @@ function timeline(work) {
     for (const f of flags) f.classList.toggle('on',f.days.includes(cursor))
   }
   function paint() {
-    const width = Math.max(240,Math.floor(plot.clientWidth)), right = 8
+    width = Math.max(240,Math.floor(plot.clientWidth))
+    const right = 8
     left = width<520 ? 38 : 46
     band = (width-left-right)/n
-    const bar = Math.max(1,Math.min(22,band>=8?band-3:band>=4?band-1.5:band*.7))
+    const bar = Math.max(1,Math.min(22,band>=8?band*.62:band>=4?band-1.5:band*.7))
     const x = i => left+(i+.5)*band
     const tx = c => Math.round(Math.min(width-right,Math.max(left,left+(c.created-first)/DAY*band))-.5)+.5
-    panels.forEach((panel,index)=>{
+    panels.forEach(panel=>{
       const h = panel.height, top = 8, base = h-1, span = base-top
       const y = v => base-(v-panel.lo)/(panel.hi-panel.lo)*span
       const svg = panel.svg
       svg.replaceChildren()
       for (const [k,v] of Object.entries({width,height:h,viewBox:'0 0 '+width+' '+h})) svg.setAttribute(k,v)
-      panel.band = shape('rect',{class:'band',y:0,width:band,height:h})
-      svg.append(panel.band)
+      panel.y = y
       const mid = (panel.lo+panel.hi)/2
-      const ticks = panel.lo<0 ? [panel.lo,0,panel.hi] : panel.whole && !Number.isInteger(mid) ? [0,panel.hi] : [0,mid,panel.hi]
+      const ticks = panel.lo<0 ? [...(y(panel.lo)-y(0)<18?[]:[panel.lo]),0,panel.hi] : panel.whole && !Number.isInteger(mid) ? [0,panel.hi] : [0,mid,panel.hi]
       for (const t of ticks) {
         svg.append(shape('line',{class:t===0?'zero':'grid',x1:left,x2:width-right,y1:y(t),y2:y(t)}),
           shape('text',{class:'tick',x:left-6,y:y(t),dy:t===panel.lo?'-.1em':'.32em','text-anchor':'end'},compact(t)+(panel.unit||'')))
       }
-      const column = (i,v,cls,w) => {
-        if (!v) return
-        const top = Math.min(y(v),base-1)
-        svg.append(shape('rect',{class:cls,x:x(i)-w/2,y:top,width:w,height:base-top}))
-      }
-      points.forEach((p,i)=>{
-        if (index===0) column(i,p.calls,'calls',bar)
-        if (index===1) {
-          column(i,p.input,'original',bar)
-          column(i,p.output,'filtered',bar>=5?Math.max(2,Math.round(bar*.5)):bar)
+      const line = pick => points.map((p,i)=>(i?'L':'M')+x(i).toFixed(1)+' '+y(pick(p)).toFixed(1)).join('')
+      if (panel===efficiency) {
+        // A day without original tokens has no rate. Leave a gap there.
+        const runs = []
+        rates.forEach((r,i)=>{ if (r!==null) (i && rates[i-1]!==null ? runs.at(-1) : runs[runs.push([])-1]).push([x(i).toFixed(1),y(r).toFixed(1)]) })
+        const curve = runs.map(run=>'M'+run.map(p=>p.join(' ')).join('L')).join('')
+        const under = runs.filter(run=>run.length>1).map(run=>'M'+run[0][0]+' '+y(0)+'L'+run.map(p=>p.join(' ')).join('L')+'L'+run.at(-1)[0]+' '+y(0)+'Z').join('')
+        const single = runs.filter(run=>run.length===1).map(([[cx,cy]])=>({cx,cy}))
+        const defs = shape('defs',{})
+        svg.append(defs)
+        // Green above zero. Below it the output grew, so the same curve turns red.
+        for (const [id,cls,from,to] of [['gain','',-4,y(0)+(low<0?0:2)],...(low<0?[['loss',' loss',y(0),h+4]]:[])]) {
+          defs.append(shape('linearGradient',{id:'fade-'+id,x1:0,x2:0,y1:id==='gain'?0:1,y2:id==='gain'?1:0},
+            shape('stop',{class:'from'+cls,offset:0}),shape('stop',{class:'to'+cls,offset:1})),
+          shape('clipPath',{id:'side-'+id},shape('rect',{x:0,y:from,width,height:to-from})))
+          const side = shape('g',{'clip-path':'url(#side-'+id+')'},shape('path',{fill:'url(#fade-'+id+')',d:under}),shape('path',{class:'rate-line'+cls,d:curve}))
+          for (const dot of single) side.append(shape('circle',{class:'rate-dot'+cls,...dot,r:band>=6?3:1.5}))
+          svg.append(side)
         }
-      })
-      if (index===2) {
-        let d = ''
-        rates.forEach((r,i)=>{ if (r!==null) d += (i && rates[i-1]!==null?'L':'M')+x(i).toFixed(1)+' '+y(r).toFixed(1) })
-        if (d) svg.append(shape('path',{class:'rate-line',d}))
-        const radius = band>=14?3:band>=6?2.25:1.5
-        rates.forEach((r,i)=>{ if (r!==null) svg.append(shape('circle',{class:'rate-dot',cx:x(i),cy:y(r),r:radius})) })
+        panel.at = p => p.input ? [[p.output>p.input?'loss':'',100*(p.input-p.output)/p.input]] : []
+      } else if (panel===tokens) {
+        // The space between the two lines is what the filter saved, or added.
+        const between = (a,b) => line(a)+points.map((p,i)=>[x(i),y(b(p))]).reverse().map(([px,py])=>'L'+px.toFixed(1)+' '+py.toFixed(1)).join('')+'Z'
+        svg.append(shape('path',{class:'gap saved',d:between(p=>p.input,p=>Math.min(p.input,p.output))}))
+        if (points.some(p=>p.output>p.input)) svg.append(shape('path',{class:'gap added',d:between(p=>Math.max(p.input,p.output),p=>p.input)}))
+        svg.append(shape('path',{class:'line original',d:line(p=>p.input)}),shape('path',{class:'line filtered',d:line(p=>p.output)}))
+        panel.at = p => [['original',p.input],['filtered',p.output]]
+      } else {
+        points.forEach((p,i)=>{
+          if (!p.calls) return
+          const top = Math.min(y(p.calls),base-1), round = Math.min(3,bar/2,base-top), l = x(i)-bar/2, end = l+bar
+          svg.append(shape('path',{class:'calls','data-day':i,d:`M${l} ${base}V${top+round}Q${l} ${top} ${l+round} ${top}H${end-round}Q${end} ${top} ${end} ${top+round}V${base}Z`}))
+        })
+        panel.at = () => []
       }
       for (const c of marks) svg.append(shape('line',{class:'mark-line',x1:tx(c),x2:tx(c),y1:0,y2:h}))
+      panel.dots = shape('g',{})
+      svg.append(panel.dots)
     })
     stems.replaceChildren(...marks.map(c=>{
       const stem = el('i','stem')
@@ -956,8 +1109,7 @@ function timeline(work) {
       const last = i===n-1 && band<44
       axis.append(shape('text',{class:'tick',x:last?width-right:x(i),y:15,'text-anchor':last?'end':'middle'},dayLabel(points[i].day)))
     }
-    // Measure the actual labels. A flag near the right edge can face left
-    // and collide with a group whose marker is several days earlier.
+    // Measure the actual labels. A tag sits over its marker and stays inside the chart.
     const groups = []
     lane.replaceChildren()
     for (const c of marks) {
@@ -970,12 +1122,10 @@ function timeline(work) {
       for (;;) {
         b.textContent = flag(group.items[0])+(group.items.length>1?' +'+(group.items.length-1):'')
         const size = b.offsetWidth
-        const flip = group.px+size>width-2
-        const start = group.px-(flip?size:0)
+        const start = Math.max(0,Math.min(width-size,group.px-size/2))
         const prev = groups.at(-1)
         if (!prev || prev.end+6<=start) {
-          b.classList.toggle('flip',flip)
-          b.style.left = group.px+'px'
+          b.style.left = start+'px'
           groups.push({...group,end:start+size,button:b})
           break
         }
@@ -990,8 +1140,9 @@ function timeline(work) {
     flags = groups.map(g=>g.button)
     move(cursor)
   }
-  const aim = e => move(Math.floor((e.clientX-panels[0].svg.getBoundingClientRect().left-left)/band))
-  plot.onpointermove = plot.onpointerdown = aim
+  const aim = e => move(Math.floor((e.clientX-efficiency.svg.getBoundingClientRect().left-left)/band))
+  plot.onpointermove = plot.onpointerdown = e => { plot.classList.add('live'); aim(e) }
+  plot.onpointerleave = () => plot.classList.remove('live')
   plot.onkeydown = e => {
     const days = [...new Set(marks.map(at))]
     const to = {ArrowLeft:cursor-1,ArrowDown:cursor-1,ArrowRight:cursor+1,ArrowUp:cursor+1,Home:0,End:n-1,
@@ -1069,12 +1220,303 @@ function timeline(work) {
   watcher.observe(plot)
   paint()
 }
+// Members. The server decides what each role may do and sends the same table that it enforces.
+const rights = {view:'View usage and reviews, sync approved filters',propose:'Propose filters',
+  review:'Approve or reject proposals from others',rollback:'Restore an earlier version',
+  members:'Manage members, roles, passwords and CLI tokens'}
+const roleHints = {reader:'Can view usage and sync approved filters.',writer:'Can also propose filters.',
+  reviewer:'Can also approve or reject proposals from others and restore versions.',
+  admin:'Can do everything a writer and a reviewer can, and manage members.'}
+let closing = null
+function shut() {
+  // Whatever was typed or shown here goes with the dialog.
+  panel.close()
+  panel.replaceChildren()
+}
+panel.onclose = () => {
+  panel.replaceChildren()
+  const next = closing
+  closing = null
+  next?.()
+}
+let serial = 0
+function field(label,input,hint) {
+  input.id = 'field-'+(++serial)
+  const name = el('label','',label)
+  name.htmlFor = input.id
+  const box = el('div','field',name,input)
+  if (hint) {
+    const note = el('p','',hint)
+    note.id = input.id+'-hint'
+    input.setAttribute('aria-describedby',note.id)
+    box.append(note)
+  }
+  return box
+}
+function secret(label,autocomplete,hint) {
+  const input = el('input')
+  input.type = 'password'
+  input.autocomplete = autocomplete
+  input.required = true
+  const box = field(label,input,hint)
+  // An administrator hands this password over, so it must be readable once.
+  if (autocomplete==='new-password') {
+    const show = button('Show',()=>{
+      const hidden = input.type==='password'
+      input.type = hidden ? 'text' : 'password'
+      show.textContent = hidden ? 'Hide' : 'Show'
+    },'quiet show')
+    show.setAttribute('aria-label','Show or hide '+label.toLowerCase())
+    const row = el('div','reveal')
+    input.replaceWith(row)
+    row.append(input,show)
+  }
+  return [box,input]
+}
+function roles(value) {
+  const select = el('select')
+  for (const {role} of state.roles) select.add(new Option(role,role,false,role===value))
+  const box = field('Role',select,roleHints[value])
+  select.onchange = ()=>{ box.querySelector('p').textContent = roleHints[select.value]||'' }
+  return [box,select]
+}
+const checkPassword = input => {
+  const text = input.value
+  input.setCustomValidity([...text].length<10 ? 'Use at least 10 characters.' :
+    new TextEncoder().encode(text).length>1024 ? 'Use at most 1,024 bytes.' : '')
+  return input.reportValidity()
+}
+// One dialog for every account change. It stays open and says why when the server refuses.
+function ask(title,nodes,verb,cls,submit) {
+  const heading = el('h2','',title)
+  heading.id = 'panel-title'
+  const problem = el('div','problem')
+  problem.setAttribute('role','alert')
+  const go = el('button',cls,verb), cancel = button('Cancel',()=>panel.close())
+  const body = el('form','',heading,...nodes,problem,el('div','actions',cancel,go))
+  body.oninput = e => e.target.setCustomValidity?.('')
+  body.onsubmit = async e => {
+    e.preventDefault()
+    if (busy || go.disabled) return
+    problem.textContent = ''
+    go.disabled = true
+    try { await submit(body) } catch(error) {
+      if (!state) return
+      problem.textContent = error.refused || error.local ? error.message :
+        'The outcome is unknown. Close this dialog and refresh the roster before you try again.'
+    }
+    go.disabled = false
+  }
+  panel.replaceChildren(body)
+  if (!panel.open) panel.showModal()
+  body.querySelector('input:not([hidden]),select')?.focus()
+}
+const stop = text => { throw Object.assign(Error(text),{local:true}) }
+function finish(message) {
+  closing = null
+  shut()
+  sync(null,'members',{},message)
+}
+// A new token is on this screen once. Closing the dialog removes it.
+function handOver(handle,token,message,replaced=false) {
+  const heading = el('h2','','CLI token for '+handle)
+  heading.id = 'panel-title'
+  const done = button('Done',()=>panel.close(),'primary')
+  panel.replaceChildren(heading,
+    el('p','warning','Shown once. Copy it now and send it over a private channel.'+(replaced?' The previous token no longer works.':'')),
+    command(token),
+    el('p','','Save it in a private file and join from a workspace:'),
+    command(`lyot team join --project ${identity.project} --port ${location.port||443} --project-id ${identity.project_id} --token-file "$HOME/lyot.token"`),
+    el('div','actions',done))
+  closing = () => sync(null,'members',{},message)
+  done.focus()
+}
+const account = handle => 'team/members/'+encodeURIComponent(handle)
+async function update(handle,body,message,replaced) {
+  const result = await api(account(handle),body,undefined,'PATCH')
+  if (result.token) handOver(handle,result.token,message,replaced)
+  else finish(message)
+}
+function addMember() {
+  const handle = el('input')
+  handle.required = true
+  handle.maxLength = 96
+  handle.autocomplete = 'off'
+  handle.autocapitalize = 'none'
+  handle.spellcheck = false
+  handle.pattern = '[A-Za-z0-9][A-Za-z0-9._\\-]*'
+  handle.title = 'Letters, digits, dots, hyphens and underscores'
+  const [roleBox,role] = roles('reader')
+  const [passwordBox,password] = secret('Password','new-password','At least 10 characters. Send it privately. They can change it after signing in. Leave it empty for an agent that only uses the CLI.')
+  password.required = false
+  const issue = el('input')
+  issue.type = 'checkbox'
+  const box = el('label','check',issue,'Also issue CLI token')
+  ask('Add member',[field('Handle',handle,'They sign in with it. It is also the author name on their proposals.'),roleBox,passwordBox,box],'Add member','primary',async()=>{
+    const name = handle.value.trim().toLowerCase()
+    if (state.members.some(m=>!m.revoked && m.handle.toLowerCase()===name)) stop(name+' is already a member. Use the actions beside that name.')
+    if (password.value ? !checkPassword(password) : false) return
+    if (!password.value && !issue.checked) stop('Set a password, issue a CLI token or both.')
+    const result = await api('team/members',{handle:name,role:role.value,issue_token:issue.checked,...(password.value?{password:password.value}:{})})
+    const message = 'Added '+result.member.handle+' as '+result.member.role+'.'
+    if (result.token) handOver(result.member.handle,result.token,message)
+    else finish(message)
+  })
+}
+function changeRole(m) {
+  const [box,role] = roles(m.role)
+  const nodes = [el('p','','It applies from the next request on, also in browsers that are already signed in.'),box]
+  if (m.handle===state.user) nodes.push(el('p','warning','This is your own account. Without the admin role you can no longer manage members.'))
+  ask('Change role of '+m.handle,nodes,'Change role','primary',async()=>{
+    if (role.value===m.role) stop(m.handle+' already has this role.')
+    await update(m.handle,{role:role.value},m.handle+' is now '+role.value+'.')
+  })
+}
+function resetPassword(m) {
+  const [box,password] = secret('New password','new-password','At least 10 characters. Send it privately. They can change it after signing in.')
+  const own = m.handle===state.user
+  ask((m.has_password?'Reset':'Set')+' password for '+m.handle,[
+    el('p','',own?'You are signed out and sign in again with the new password.':'Every browser of '+m.handle+' is signed out.'+(m.has_token?' The CLI token keeps working.':'')),box],
+  m.has_password?'Reset password':'Set password','primary',async()=>{
+    if (!checkPassword(password)) return
+    const message = (m.has_password?'Reset':'Set')+' the password for '+m.handle+'.'
+    if (!own) return update(m.handle,{password:password.value},message)
+    await api(account(m.handle),{password:password.value},undefined,'PATCH')
+    signOut('Password set. Sign in with it now.')
+  })
+}
+function rotateToken(m) {
+  ask((m.has_token?'Rotate':'Issue')+' CLI token for '+m.handle+'?',[el('p','',m.has_token ?
+    'The current token stops working at once, in every CLI, agent and browser that uses it.' :
+    'The token lets the lyot command and agents act as '+m.handle+'. You see it once.')],
+  m.has_token?'Rotate CLI token':'Issue CLI token','primary',()=>
+    update(m.handle,{rotate_token:true},(m.has_token?'Rotated':'Issued')+' the CLI token for '+m.handle+'.',m.has_token))
+}
+function revoke(m) {
+  ask('Revoke '+m.handle+'?',[el('p','','Every browser of '+m.handle+' is signed out and the CLI token stops working at once. Their proposals and decisions stay. Filters that they already synced stay on their computer.'),
+    ...(m.handle===state.user?[el('p','warning','This is your own account. You are signed out at once.')]:[])],
+  'Revoke access','reject',()=>update(m.handle,{revoked:true},'Revoked '+m.handle+'.'))
+}
+function reactivate(m) {
+  ask('Reactivate '+m.handle+'?',[el('p','',m.has_password ?
+    m.handle+' can sign in again as '+m.role+' with the earlier password. The earlier CLI token stays invalid.' :
+    m.handle+' returns as '+m.role+' with a new CLI token. You see it once.')],
+  'Reactivate','primary',()=>update(m.handle,{revoked:false,...(m.has_password?{}:{rotate_token:true})},'Reactivated '+m.handle+'.'))
+}
+function changeMine() {
+  const name = el('input')
+  name.autocomplete = 'username'
+  name.value = state.user
+  name.hidden = name.readOnly = true
+  const [oldBox,old] = secret('Current password','current-password')
+  const [newBox,next] = secret('New password','new-password','At least 10 characters.')
+  const [againBox,again] = secret('Repeat the new password','new-password')
+  ask('Change my password',[el('p','','Your other browsers are signed out. This one stays signed in.'),name,oldBox,newBox,againBox],'Change password','primary',async()=>{
+    if (!checkPassword(next)) return
+    if (next.value!==again.value) {
+      again.setCustomValidity('Repeat the same password.')
+      return again.reportValidity()
+    }
+    await api('auth/password',{current_password:old.value,new_password:next.value})
+    finish('Changed your password.')
+  })
+}
+const hint = text => el('span','sr',text)
+function team(work) {
+  const admin = state.role==='admin', {members} = state
+  const admins = members.filter(m=>m.role==='admin' && !m.revoked && (m.has_password || m.has_token))
+  const active = members.filter(m=>!m.revoked).length
+  const tools = el('div','tools',el('h2','','Team roster'),el('span','count',fmt(active)+' active'+(active<members.length?' · '+fmt(members.length-active)+' revoked':'')))
+  if (admin) tools.append(button('Add member',addMember,'primary'))
+  const head = el('tr'), body = el('tbody')
+  for (const name of ['Handle','Role','Signs in with','Status',...(admin?['Actions']:[])]) {
+    const th = el('th','',name)
+    th.scope = 'col'
+    head.append(th)
+  }
+  const cell = (label,cls,...nodes)=>el('td',cls,el('span','mobile-label',label),...nodes)
+  for (const m of members) {
+    const own = m.handle===state.user, last = admins.length===1 && admins[0]===m
+    const name = el('th','',el('span','who',visible(m.handle)))
+    name.scope = 'row'
+    if (own) name.append(badge('You'))
+    const ways = el('span','tags')
+    if (m.has_password) ways.append(badge('Password',m.revoked?'':'good'))
+    if (m.has_token) ways.append(badge('CLI token','good'))
+    if (!ways.children.length) ways.append(el('span','meta','None'))
+    const row = el('tr',m.revoked?'revoked':'',name,cell('Role','role',badge(m.role,m.role==='admin'?'strong':'')),
+      cell('Signs in with','ways',ways),cell('Status','status',badge(m.revoked?'Revoked':'Active',m.revoked?'bad':'good')))
+    if (admin) {
+      const actions = el('div','row-actions')
+      const add = (label,run,cls='quiet')=>{
+        const b = button(label,()=>run(m),cls)
+        b.setAttribute('aria-label',label+': '+m.handle)
+        actions.append(b)
+        return b
+      }
+      if (m.revoked) add('Reactivate',reactivate)
+      else {
+        const role = add('Change role',changeRole)
+        // Your own password has its own form, which asks for the current one.
+        if (!own || !m.has_password) add(m.has_password?'Reset password':'Set password',resetPassword)
+        add(m.has_token?'Rotate CLI token':'Issue CLI token',rotateToken)
+        const end = add('Revoke',revoke,'quiet reject')
+        if (last) for (const b of [role,end]) {
+          b.disabled = true
+          b.setAttribute('aria-describedby','last-admin')
+        }
+      }
+      row.append(cell('Actions','manage',actions))
+    }
+    body.append(row)
+  }
+  const table = el('table','roster',el('thead','',head),body)
+  table.setAttribute('aria-label','Team roster')
+  const roster = el('section','',tools,el('div','sheet',table))
+  if (admin && admins.length===1) {
+    const note = el('p','meta note',admins[0].handle+' is the only administrator. Make another member an administrator before you change this role or revoke access.')
+    note.id = 'last-admin'
+    roster.append(note)
+  }
+
+  const top = el('tr','',el('th','','Permission')), lines = el('tbody')
+  top.firstChild.scope = 'col'
+  for (const {role} of state.roles) {
+    const th = el('th',role===state.role?'mine':'',role)
+    if (role===state.role) th.append(el('small','','You'))
+    th.scope = 'col'
+    top.append(th)
+  }
+  for (const [right,label] of Object.entries(rights)) {
+    const row = el('tr','',el('th','',label))
+    row.firstChild.scope = 'row'
+    for (const {role,can} of state.roles) {
+      const yes = can.includes(right), mark = el('span',yes?'yes':'no',yes?'✓':'–')
+      mark.setAttribute('aria-hidden','true')
+      row.append(el('td',role===state.role?'mine':'',mark,hint(yes?'Yes':'No')))
+    }
+    lines.append(row)
+  }
+  const matrix = el('table','matrix',el('thead','',top),lines)
+  matrix.setAttribute('aria-label','Permissions by role')
+  const mine = members.find(m=>m.handle===state.user)
+  const card = el('section','card mine-card',el('h2','','Your account'),el('p','',el('b','',state.user),' · '+state.role))
+  if (mine?.has_password) card.append(el('p','','You sign in with a password.'),button('Change my password',changeMine))
+  else card.append(el('p','','You signed in with a CLI token and have no password. '+(admin?'Set one in the roster above.':'Ask an administrator to set one.')))
+  work.append(roster,el('div','members-row',el('section','',el('h2','','Permissions'),el('p','meta','Nobody can approve their own proposal, whatever the role.'),el('div','sheet',matrix)),card))
+}
+
 function draw() {
   watcher?.disconnect()
   watcher = null
   nav.replaceChildren()
   if (!local) for (const [id,label] of Object.entries(titles)) {
     const b = button(label,()=>sync(null,id))
+    // The narrowest screens show the first word only.
+    if (id==='queue') {
+      b.replaceChildren(el('span','','Review',el('span','wide','\u00a0queue')))
+      b.setAttribute('aria-label',label)
+    }
     if (view===id || (id==='usage' && view==='trend')) b.setAttribute('aria-current','page')
     b.prepend(icon(id))
     nav.append(b)
@@ -1084,9 +1526,10 @@ function draw() {
   $('#identity').replaceChildren(...(local?[el('b','',state.project),' · Local · Read only']:[el('b','',state.project),' · '+state.user+' · '+state.role]))
   const work = $('#work')
   work.replaceChildren()
-  work.className = view==='usage'?'analytics':view==='trend'?'analytics trend':'review'
+  work.className = view==='usage'?'analytics':view==='trend'?'analytics trend':view==='members'?'members':'review'
   if (view==='usage') return analytics(work)
   if (view==='trend') return timeline(work)
+  if (view==='members') return team(work)
   const pending = queue()
   const published=view==='profiles'
   const entries = published ? [...new Set(state.revisions.map(r=>r.source))].map(current) :
@@ -1121,12 +1564,17 @@ function draw() {
       if(row.dataset.key===String(selected)) row.setAttribute('aria-current','true')
       else row.removeAttribute('aria-current')
     }
+    // On one column the action bar pins only for a proposal the reviewer opened, not the first in the list.
+    detail.classList.toggle('opened',move)
     detail.replaceChildren()
     if (published) profile(detail,entry)
     else proposal(detail,entry)
     if (move) {
-      detail.querySelector('h2').setAttribute('tabindex','-1')
-      detail.querySelector('h2').focus()
+      const heading = detail.querySelector('h2'), narrow = matchMedia('(max-width:900px)').matches
+      heading.setAttribute('tabindex','-1')
+      heading.focus({preventScroll:narrow})
+      // One column puts the proposal under the list. Bring it up before the decision bar is in reach.
+      if (narrow) detail.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'})
     }
   }
   function populate() {
@@ -1146,7 +1594,7 @@ function draw() {
       b.dataset.key=uid(r)
       const latest = current(r.source)?.version||0
       const status = published ? badge('v'+r.version,'good') : view==='decisions' ?
-        badge(r.status,r.status==='approved'?'good':'bad') : badge('#'+r.id)
+        verdict(r.status) : badge('#'+r.id)
       const versions = published ? state.revisions.filter(v=>v.source===r.source).length : 0
       const path = published ? versions+(versions===1?' version':' versions') :
         (view==='decisions'?'#'+r.id+' · ':'')+(r.base?'v'+r.base:'defaults')+' → '+
@@ -1154,7 +1602,7 @@ function draw() {
       const people = published || view==='queue' ? r.author+(r.agent?' via '+visible(r.agent):'') : r.author+' → '+r.reviewer
       b.replaceChildren(el('span','line',el('b','',r.source),status),
         el('span','meta path',path+' · '+people),
-        el('span','meta',stamp(r.created)+(!published && Number.isSafeInteger(r.output_tokens) && Number.isSafeInteger(r.base_tokens) ?
+        el('span','meta',(published?'Published ':'Submitted ')+brief(r.created)+(!published && Number.isSafeInteger(r.output_tokens) && Number.isSafeInteger(r.base_tokens) ?
           ' · '+signed(r.output_tokens-r.base_tokens)+' tokens' : '')))
       const where = rule(r.profile,'where')
       if (where.length) {

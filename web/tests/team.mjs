@@ -6,8 +6,10 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 // For the optional multi-role cases, also supply TEAM_TEST_ROLES as JSON with
 // reader, writer and admin tokens in the same disposable builds project.
-const {TEAM_URL,TEAM_TOKEN,TEAM_TEST_APPROVE,TEAM_TEST_ROLES,LYOT_SCREENSHOTS} = process.env
-assert(TEAM_URL && TEAM_TOKEN, 'Set TEAM_URL and TEAM_TOKEN')
+// The browser itself signs in with the passwords in TEAM_PASSWORDS, by handle.
+const {TEAM_URL,TEAM_TOKEN,TEAM_PASSWORDS,TEAM_TEST_APPROVE,TEAM_TEST_ROLES,LYOT_SCREENSHOTS} = process.env
+assert(TEAM_URL && TEAM_TOKEN && TEAM_PASSWORDS, 'Set TEAM_URL, TEAM_TOKEN and TEAM_PASSWORDS')
+const passwords = JSON.parse(TEAM_PASSWORDS)
 const url = new URL(TEAM_URL)
 assert.equal(url.protocol,'http:')
 assert.equal(url.hostname,'127.0.0.1')
@@ -28,6 +30,10 @@ try {
   await page.addInitScript({path:fileURLToPath(new URL('../node_modules/axe-core/axe.min.js',import.meta.url))})
   page.setDefaultTimeout(7000)
   page.on('pageerror',()=>problems.push('Script error'))
+  // Browsers log each refused or aborted request. This suite causes a few on purpose.
+  page.on('console',m=>{
+    if (m.type()==='error' && !/Failed to load resource: .*(40[139]|ERR_FAILED)/.test(m.text())) problems.push(m.text())
+  })
   await page.route('**/*',async r=>{
     if(new URL(r.request().url()).origin !== url.origin){
       problems.push('Cross origin request')
@@ -47,35 +53,40 @@ try {
     if (violations.length) problems.push([name,violations])
   }
   await page.goto(url.href)
-  await page.locator('#token').waitFor()
+  await page.locator('#handle').waitFor()
   await check('signin')
-  // The operator of a new service has no administrator to ask for a token.
+  // The operator of a new service has no administrator to ask for an account.
   await page.locator('#first summary').click()
-  await page.getByText('(umask 077; LYOT_PROJECT=builds lyot-server team grant "$USER" admin > lyot-admin.token)',{exact:true}).waitFor()
+  await page.getByText('LYOT_PROJECT=builds lyot-server team user add "$USER" --role admin',{exact:true}).waitFor()
   await check('signin-first')
   await page.setViewportSize({width:320,height:800})
   await check('signin-first-mobile')
   await page.setViewportSize({width:1360,height:930})
-  const token = page.getByLabel('Access token')
+  const token = page.getByLabel('Access token'), handle = page.getByLabel('Handle'), password = page.getByLabel('Password')
   const go = async name=>{
     await btn(name).click()
     await page.locator('#work:not([inert])').waitFor()
   }
-  const signIn = async (value,openQueue=true)=>{
+  const signIn = async (name,openQueue=true)=>{
     const before = reads.length
-    await token.fill(value)
+    await handle.fill(name)
+    await password.fill(passwords[name])
     await btn('Sign in').click()
     await btn('Refresh').waitFor()
-    assert.equal(await token.inputValue(),'')
+    assert.equal(await handle.inputValue()+await password.inputValue(),'')
     assert.deepEqual(reads.slice(before).map(r=>r.path),['/api/usage'])
     if(openQueue) await go('Review queue')
   }
   const focused = locator=>locator.evaluate(b=>b===document.activeElement)
   const choose = source=>page.locator('.item').filter({has:page.getByText(source,{exact:true})}).first().click()
+  await page.locator('#bearer summary').click()
   await token.fill('incomplete')
   await token.press('Enter')
   await page.getByText(/Paste all 64/).waitFor()
   assert.ok(await focused(token))
+  // The refusal sits directly under the form it is about.
+  assert.equal(await token.evaluate(field=>field.form.firstElementChild.id),'failure')
+  assert.equal(await token.getAttribute('aria-invalid'),'true')
   if (TEAM_TEST_APPROVE==='1' && TEAM_TEST_ROLES) {
     const {writer,admin} = JSON.parse(TEAM_TEST_ROLES)
     const report = async (key,rows)=>{
@@ -92,7 +103,7 @@ try {
     await report(writer,[{source:'ci.checks',calls:120,input:36000,output:12000,
       days:[[Math.floor(Date.now()/86400000)*86400,120,36000,12000]]}])
   }
-  await signIn(TEAM_TOKEN,false)
+  await signIn('riley',false)
   await page.getByText(/Model billing can differ/).waitFor()
   await page.locator('.count-info summary').press('Enter')
   await page.getByText('lyot team watch --report',{exact:true}).waitFor()
@@ -152,7 +163,7 @@ try {
     assert.equal(await plot.getAttribute('aria-valuenow'),'29')
     const spoken = ()=>plot.getAttribute('aria-valuetext')
     assert.match(await spoken(),/UTC\. 120 calls\. 36,000 original tokens, 12,000 filtered\. Efficiency 66\.7%\. Publish v1 at .* UTC by alice: Keep every check and its result\.$/)
-    assert.deepEqual(await page.locator('.value').allInnerTexts().then(v=>v.map(t=>t.replace(/\s+/g,' '))),['120','36,000 → 12,000 −24,000','66.7%'])
+    assert.deepEqual(await page.locator('.value').allInnerTexts().then(v=>v.map(t=>t.replace(/\s+/g,' '))),['66.7%','36,000 → 12,000 −24,000','120'])
     assert.equal(await page.locator('.metrics dd').nth(4).innerText(),'1 of 30')
     assert.deepEqual(await page.locator('.flag').allInnerTexts(),['v1'])
     // One continuous marker per change joins its flag to the three panels.
@@ -164,12 +175,19 @@ try {
     assert.equal(await changes.getAttribute('aria-current'),'true')
     assert.match(await changes.innerText(),/UTC[\s\S]*Publish\s+v1[\s\S]*alice[\s\S]*Keep every check and its result[\s\S]*Not enough days/)
     await page.getByText(/do not show when each developer synced/).waitFor()
+    assert.match(await page.locator('.scope').innerText(),/^[A-Z][a-z]{2} \d+(, \d{4})?\s–\s[A-Z][a-z]{2} \d+, \d{4} · UTC days/)
+    // The pointer and the keyboard open the same tooltip.
+    await plot.hover()
+    await page.waitForFunction(()=>getComputedStyle(document.querySelector('.tip')).opacity==='1')
+    await page.mouse.move(0,0)
+    await plot.press('End')
+    assert.match(await page.locator('.tip').innerText(),/66\.7%\s*saved[\s\S]*36,000[\s\S]*12,000[\s\S]*120[\s\S]*v1 by alice/)
     await check('trend')
     await plot.focus()
     await page.keyboard.press('ArrowLeft')
     assert.equal(await plot.getAttribute('aria-valuenow'),'28')
     assert.match(await spoken(),/UTC\. 0 calls\. .* Efficiency not available, no original tokens\. No profile change\.$/)
-    assert.equal(await page.locator('.value').last().innerText(),'— no calls')
+    assert.equal(await page.locator('.value').first().innerText(),'— no calls')
     assert.equal(await changes.getAttribute('aria-current'),null)
     await page.keyboard.press('Home')
     assert.equal(await plot.getAttribute('aria-valuenow'),'0')
@@ -220,6 +238,16 @@ try {
     assert.ok(width>=1200 ? nav.x+nav.width<=title.x : nav.y+nav.height<=title.y)
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),width+'px review overflow')
   }
+  // One column. Opening a proposal brings what the agent reads into view above the action bar.
+  await page.setViewportSize({width:390,height:844})
+  await btn('Refresh').click()
+  await page.locator('#work:not([inert])').waitFor()
+  await page.evaluate(()=>scrollTo(0,0))
+  assert.ok((await page.locator('.decision').boundingBox()).y>844,'No action before a proposal is opened')
+  await page.locator('.item').first().click()
+  await page.waitForFunction(()=>Math.abs(document.querySelector('.detail').getBoundingClientRect().top)<40)
+  assert.ok(await page.evaluate(()=>document.querySelector('.reads .saving').getBoundingClientRect().bottom<document.querySelector('.decision').getBoundingClientRect().top))
+  await page.setViewportSize({width:320,height:800})
   await btn('Use dark theme').click()
   await check('mobile')
   await page.setViewportSize({width:1360,height:930})
@@ -228,7 +256,7 @@ try {
     const filter=page.getByRole('searchbox',{name:'Search by source'})
     await filter.fill('missing!')
     await page.getByText(/No matches/).waitFor()
-    assert.equal(await btn('Approve').count(),0)
+    assert.equal(await btn('Approve & publish').count(),0)
     await filter.fill('ci.')
     await btn('Refresh').click()
     await page.locator('#work:not([inert])').waitFor()
@@ -242,7 +270,10 @@ try {
     assert.deepEqual(await summary.locator('ins').allInnerTexts(),['run'])
     assert.equal(await summary.locator('del').count(),0)
     await summary.getByText('Every record',{exact:true}).waitFor()
-    assert.equal(await summary.locator('.saving').innerText(),'53 → 29 tokens 45.3% less')
+    assert.equal((await summary.locator('.saving').innerText()).replace(/\s+/g,' '),'53 → 29 tokens 45.3% saved')
+    // It comes before the metadata and the diff, and the action bar names what it publishes.
+    assert.deepEqual(await page.locator('.reads,.facts,.compare').evaluateAll(list=>list.map(n=>n.classList[0])),['reads','facts','compare'])
+    assert.equal(await page.locator('.decision .target').innerText(),'ci.checks · Publish v2')
     // Costing more than the published version is not drawn as a saving.
     assert.equal(await page.locator('.measure .more').innerText(),'+8 vs v1')
     // One added line. The comma that moves to the previous entry is not a change.
@@ -263,13 +294,13 @@ try {
     await page.setViewportSize({width:768,height:900})
     await check('expanded')
     await page.setViewportSize({width:1360,height:930})
-    await btn('Approve').click()
+    await btn('Approve & publish').click()
     assert.ok(await focused(btn('Cancel')))
     await check('approval')
     await page.keyboard.press('Escape')
-    assert.ok(await focused(btn('Approve')))
-    await btn('Approve').click()
-    await btn('Approve and publish').click()
+    assert.ok(await focused(btn('Approve & publish')))
+    await btn('Approve & publish').click()
+    await btn('Publish v2').click()
     await page.getByText(/^Approved proposal #\d+ for ci\.checks\. Published v2\.$/).waitFor()
   }
   await go('Profiles')
@@ -318,11 +349,11 @@ try {
     await go('Clear')
   }
   await btn('Sign out').click()
-  await page.getByLabel('Access token').waitFor()
+  await handle.waitFor()
   assert.equal(await page.locator('#work').textContent(),'')
   assert.equal(await page.locator('.workspace-meta').textContent(),'')
   if (TEAM_TEST_APPROVE==='1' && TEAM_TEST_ROLES) {
-    const {reader,writer,admin}=JSON.parse(TEAM_TEST_ROLES)
+    const {writer,admin}=JSON.parse(TEAM_TEST_ROLES)
     const post=async (key,path,data)=>{
       const result=await page.request.post(url.origin+'/api/'+path,{
         headers:{Authorization:'Bearer '+key,'X-Lyot-Project':'builds'},data,maxRedirects:0})
@@ -336,11 +367,11 @@ try {
     await page.setViewportSize({width:390,height:844})
     await btn('Use dark theme').click()
     await check('signin-mobile')
-    for (const key of [reader,writer,admin]) {
-      await signIn(key)
+    for (const name of ['bob','alice','casey']) {
+      await signIn(name)
       // The admin authored the selected proposal and cannot decide on it.
       assert.equal(await page.locator('.decision button').count(),0)
-      if (key===admin) await page.getByText(/Another reviewer/).waitFor()
+      if (name==='casey') await page.getByText(/Another reviewer/).waitFor()
       else {
         await go('Profiles')
         await page.locator('[data-version="1"]').click()
@@ -351,18 +382,18 @@ try {
     }
 
     // Another reviewer publishes a competing proposal while the dialog is open.
-    await signIn(TEAM_TOKEN)
-    await btn('Approve').click()
+    await signIn('riley')
+    await btn('Approve & publish').click()
     await page.getByText(/1 other proposal out of date/).waitFor()
     await post(admin,'review',{id:first.id,approve:true})
-    await btn('Approve and publish').click()
+    await btn('Publish v1').click()
     await page.getByText(/^Decision refused/).waitFor()
     assert.ok(await focused(page.locator('#error')))
     assert.equal(await page.locator('.decision button').count(),0)
     await check('conflict-mobile')
     await btn('Refresh').click()
     await page.locator('.warning').waitFor()
-    assert.equal(await btn('Approve').count(),0)
+    assert.equal(await btn('Approve & publish').count(),0)
     await check('stale-mobile')
     await btn('Use light theme').click()
     await page.setViewportSize({width:1360,height:930})
@@ -370,7 +401,7 @@ try {
     await page.emulateMedia({forcedColors:'active'})
     await check('forced-colors')
     await page.emulateMedia({forcedColors:'none'})
-    await btn('Approve').count().then(n=>assert.equal(n,0))
+    await btn('Approve & publish').count().then(n=>assert.equal(n,0))
     await btn('Reject').click()
     // A rejection can say why. The service takes one short line without hidden characters.
     const why = page.getByRole('textbox',{name:'Reason (optional)'})
@@ -384,6 +415,8 @@ try {
     }
     await refused('é'.repeat(201))
     await refused('Looks safe\u202e')
+    // Firefox lays its own message over the buttons until the reason is edited.
+    await why.fill('Looks safe')
     await btn('Cancel').click()
     await btn('Reject').click()
     assert.equal(await why.inputValue(),'')
@@ -403,7 +436,7 @@ try {
     const turned = await post(writer,'propose',{source:'ci.deploy',base:1,reason:'Show failures only.',
       profile:{format:'table',rows:'/jobs',keep:['job','status'],where:['status!=passed','note=a=b'],rename:{job:'name'}}})
     await post(TEAM_TOKEN,'review',{id:turned.id,approve:false,reason:'Keep every deployment.'})
-    await signIn(TEAM_TOKEN)
+    await signIn('riley')
     await go('Decisions')
     await page.locator('.reason').getByText('Keep every deployment.',{exact:true}).waitFor()
     // A condition drops whole records, so the reviewer must see it.
@@ -420,18 +453,18 @@ try {
     await btn('Sign out').click()
 
     await propose(writer,1,['job','status','run'],'Keep the run ID for each deployment.')
-    await signIn(TEAM_TOKEN)
+    await signIn('riley')
     // The decision stays in view beside a long diff. An approval asks for no reason.
     await page.setViewportSize({width:1360,height:640})
     const dock=await page.locator('.decision').boundingBox()
     assert.ok(dock.y+dock.height<=641 && await page.evaluate(()=>scrollY)===0,'decision in view')
     await page.setViewportSize({width:1360,height:930})
-    await btn('Approve').click()
+    await btn('Approve & publish').click()
     assert.equal(await why.isVisible(),false)
-    await btn('Approve and publish').click()
+    await btn('Publish v2').click()
     await page.getByText(/^Approved proposal .* for ci.deploy\. Published v2/).waitFor()
     await btn('Sign out').click()
-    await signIn(admin)
+    await signIn('casey')
     await go('Profiles')
     await choose('ci.deploy')
     await page.locator('[data-version="1"]').click()
@@ -458,12 +491,18 @@ try {
       headers:{...route.request().headers(),authorization:'Bearer '+'0'.repeat(64)}
     }),{times:1})
     await btn('Refresh').click()
-    await page.getByText(/token was rejected/).waitFor()
-    assert.ok(await focused(token))
+    await page.getByText('Your session has ended. Sign in again.',{exact:true}).waitFor()
+    assert.ok(await focused(handle))
     assert.equal(await page.locator('#work').textContent(),'')
-    await signIn(reader)
+    await signIn('bob')
+    // A reload keeps the session, and scripts still cannot see it.
     await page.reload()
-    await token.waitFor()
+    await page.locator('.metrics').waitFor()
+    assert.equal(await page.evaluate(()=>document.cookie),'')
+    await btn('Sign out').click()
+    await handle.waitFor()
+    await page.reload()
+    await handle.waitFor()
     assert.equal(await page.locator('#work').textContent(),'')
     assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0)
     console.log('Four roles, conflicting approval, rejection, rollback and lost response passed.')

@@ -2,24 +2,52 @@
 
 Lyot runs commands and filters responses on each developer's computer. The optional team service hosts a review queue and a versioned set of JSON rules. It receives proposals, decisions and optional usage reports. It cannot run the original command or retrieve a member's local history.
 
-## Open the console from an installed copy
+## Set up a team server in three steps
 
-The installer sets up `lyot` and `lyot-server`. On the computer that will host the project, create your administrator token and start the service.
+The installer sets up both `lyot` and `lyot-server`. Run the server on your own computer, or [install Lyot](../README.md#install) on a remote server and run it there.
+
+**1. Add yourself as administrator.** The command asks for a password of at least 10 characters and does not show it.
 
 ```sh
-export PATH="$HOME/.local/bin:$PATH"
-(umask 077; lyot-server team grant "$USER" admin > lyot-admin.token)
-lyot-server team serve
+lyot-server team user add <handle> --role admin
 ```
 
-On Windows, run these in PowerShell from your profile folder, which other accounts cannot open:
+On Windows, PowerShell asks for the password and hands it over. Use only ASCII characters, because Windows PowerShell 5.1 changes others.
 
 ```powershell
-lyot-server team grant $env:USERNAME admin > lyot-admin.token
-lyot-server team serve
+(Get-Credential <handle>).GetNetworkCredential().Password | lyot-server team user add <handle> --role admin --password-stdin
 ```
 
-Open the printed address and paste the contents of `lyot-admin.token`. Every other member needs their own token, and nobody can approve their own proposal. [Set up one project](#set-up-one-project) covers roles and delivery.
+**2. Start the server.** It runs in the background, also after you close the terminal or the SSH session.
+
+```sh
+lyot-server team start
+```
+
+**3. Open the console.** On the same computer, open http://127.0.0.1:17731/. For a remote server, run this on your laptop, leave it running and open the same address:
+
+```sh
+ssh -N -L 17731:127.0.0.1:17731 user@server
+```
+
+Sign in with your handle and password, then add everyone else under **Members**. Nobody can approve their own proposal. [Set up one project](#set-up-one-project) covers roles and tokens for the CLI.
+
+To give the team an address without SSH, put your own HTTPS proxy in front and start the server with `lyot-server team start --public-url https://HOST`. See [Connect privately](#connect-privately).
+
+### Manage the server
+
+| Command | What it does |
+| --- | --- |
+| `lyot-server team status` | Show whether it runs, its address, process number and log |
+| `lyot-server team logs` | Show the last 50 lines of the log. `--lines N` shows more |
+| `lyot-server team stop` | Finish running requests, then stop |
+| `lyot-server team serve` | Run in this terminal instead, or under systemd or Docker |
+
+All of them take `--project NAME`, or read `LYOT_PROJECT`. Each project has its own server, so give each one its own `--port`. Add `--json` for scripts. After an update, stop the server and start it again.
+
+`start` does not bring the server back after the computer restarts. For that, run `lyot-server team serve` from a supervisor. [Local deployment](deploy.md) has a systemd service.
+
+The log and a small record of the running server are in the `run` folder of the [data home](storage.md). Only your account can open them. `stop` ends a process only if that process itself answers with the name in the record, so it never ends another program that got the same number.
 
 The two exercises below also need the `examples` folder from a [source checkout](https://github.com/AgentOSS-org/lyot) or the extracted development bundle.
 
@@ -33,7 +61,7 @@ python3 examples/team_demo.py ./lyot
 
 The demo creates a temporary local service, three member identities and isolated client directories. Bob joins as a reader using a temporary token file, checks his account and syncs the first approved rule. He can see that lint failed. Alice proposes keeping the run ID so Bob can open the failed job.
 
-1. Open the printed address on the same machine. Paste the disposable reviewer token into the team console.
+1. Open the printed address on the same machine. Sign in with the handle and password it prints for Riley.
 2. Open **Review queue**. Review the change to `keep`. Check that name and result remain visible. Approve it or reject it.
 3. Press Enter in the terminal. After approval, Bob sees the failed lint run **7843**. If rejected, the original view stays in place. The demo then shuts down and removes temporary data.
 
@@ -119,26 +147,55 @@ Each step shows Riley’s preview, then Bob’s matching result after sync. In s
 
 Install `lyot-server` on the operator’s host and `lyot` wherever a member or agent runs commands. Each works independently. Check the installation with `lyot-server doctor` on the host and `lyot doctor` on the client. Put the corresponding executable on PATH. From the bundle root use `export PATH="$PWD:$PATH"`. For each user, `LYOT_PROJECT` selects the service project. `LYOT_WORKSPACE` selects a local database. Matching names are convenient and entirely optional.
 
-Give the daemon its own account and local data directory. The OS account controls membership. Only the operator should have shell and file access to that account. Grant credentials on the **daemon host**, once per person or agent, before starting the service. This example creates a new private directory for initial delivery.
+Give the daemon its own account and local data directory. Only the operator should have shell and file access to that account. Whoever has it can change every member.
+
+A member has a password for the console, a token for the `lyot` CLI, or both. Add the first administrator on the **daemon host** and start the service.
 
 ```sh
 export LYOT_PROJECT=builds
+lyot-server team user add casey --role admin
+lyot-server team start
+```
+
+### Members and permissions
+
+Administrators add everyone else in the console, under **Members**. There they change roles, set a new password, issue a token for the CLI, revoke a member and let one back in. Every change applies from the next request on. A new password or a revocation also signs that member out everywhere. Every member can change their own password in the console.
+
+The last active administrator cannot be revoked or given a smaller role, in the console or on the host.
+
+The operator can do the same on the host, with the same project and home:
+
+| Command | What it does |
+| --- | --- |
+| `lyot-server team user add bob --role reader` | Add a member who signs in with a password |
+| `lyot-server team user password bob` | Set or replace a password |
+| `lyot-server team user role bob writer` | Change the role |
+| `lyot-server team user list` | Show each member, role and way to sign in |
+| `lyot-server team grant bob reader` | Issue a CLI token. Adds the member if needed |
+| `lyot-server team revoke bob` | End the password, token and sessions at once |
+
+A password is never an argument, because other programs can read those. Without an option the command asks for it on the terminal. A script can use `--password-stdin`, or `--password-file PATH` with a file that only you can open. On Windows use one of these two.
+
+### Tokens for the CLI
+
+The CLI and its agents use a token. To issue several on the host, start with a new private directory for delivery.
+
+```sh
 umask 077
 keys=$(mktemp -d)
 lyot-server team grant alice writer > "$keys/alice"
 lyot-server team grant riley reviewer > "$keys/riley"
 lyot-server team grant bob reader > "$keys/bob"
-lyot-server team serve
 ```
 
-Give each member just their own token over an approved private channel. Remove the distribution copies after delivery. A repeat grant for the same member changes the role and replaces the previous token immediately. Run `lyot-server team revoke bob` as the operator, with the same project and home, to disable Bob's access. Copies of rules already downloaded remain available to Bob.
+Give each member just their own token over an approved private channel. Remove the distribution copies after delivery. A repeat grant for the same member changes the role and replaces the previous token immediately. After you revoke Bob, copies of rules already downloaded remain available to Bob.
 
 | Role | Permissions |
 | --- | --- |
 | reader | Read the queue, preview proposals, sync and pin published rules |
 | writer | Reader permissions plus submitting proposals |
 | reviewer | Reader permissions plus reviewing and restoring published revisions |
-| admin | Writer and reviewer permissions. Membership still requires access to the server account. |
+| admin | Writer and reviewer permissions plus managing members in the console |
 
 Every change needs a different reviewer. Even an admin cannot review their own proposal. Use distinct identities. Rollback is a reviewer operation that can only restore a previously published version. Service operators and people who control multiple credentials are trusted.
 
@@ -152,7 +209,11 @@ For a remote machine, forward the service through an authenticated private tunne
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:17731:127.0.0.1:17731 lyot-host
 ```
 
-Verify the tunnel is active before supplying a credential. The local port must belong to Lyot or your tunnel. The listener uses plain HTTP on loopback. Do not expose it to the network. The team console uses a personal bearer token held in page memory until sign-out or reload. Use the printed address exactly. This is a separate login from the optional personal dashboard started with `lyot-server ui` on your own machine.
+Verify the tunnel is active before supplying a credential. The local port must belong to Lyot or your tunnel. The listener uses plain HTTP on loopback. Do not expose it to the network. Members sign in to the team console with their handle and password. A member with only a CLI token opens **Sign in with a CLI access token instead**. Either way the browser gets a session cookie that page scripts cannot read. A session lasts until sign-out and at most 12 hours, also across reloads. Use the printed address exactly. This is a separate login from the optional personal dashboard started with `lyot-server ui` on your own machine.
+
+If you put your own HTTPS proxy in front of the service, start it with `lyot-server team start --public-url https://HOST`, or `serve` with the same option. The console then accepts that address, and its cookie is only sent over HTTPS. The proxy must keep the `Host` header.
+
+After five wrong passwords for one handle, or 20 from one address, the console refuses more tries for up to a minute. Everyone behind a proxy or tunnel shares the address limit.
 
 For a saved connection, follow [Join one trusted team](connection.md). Verify the operator’s project ID with `lyot team join`, then check your account, role and available revisions with `lyot team status`. Joining leaves your local views untouched. Use a distinct workspace for each service and project pair. A synced workspace retains its project identity even after `lyot team leave`.
 
@@ -235,11 +296,27 @@ In a running project these numbers can differ. On sync, `local` is the resulting
 
 ## Boundaries and limits
 
-The server stores member names, roles, token digests, submitted profiles, rule diffs, sources, agent labels, reasons, optional sample counts, decisions, published history and reported usage counters in `$LYOT_HOME/teams/PROJECT.sqlite3` or the equivalent [default home](storage.md). Names, paths and reasons are visible to every project member. Keep secrets out of them. Raw JSON, rendered responses, shell arguments, individual lookups and personal usage history have no sync path. Members may explicitly report source names and aggregate counts. The service never executes commands.
+The server stores member names, roles, Argon2id password hashes, digests of tokens and sessions, submitted profiles, rule diffs, sources, agent labels, reasons, optional sample counts, decisions, published history and reported usage counters in `$LYOT_HOME/teams/PROJECT.sqlite3` or the equivalent [default home](storage.md). Names, paths and reasons are visible to every project member. Keep secrets out of them. Raw JSON, rendered responses, shell arguments, individual lookups and personal usage history have no sync path. Members may explicitly report source names and aggregate counts. The service never executes commands.
 
 After a server restore, [reconcile reported counts](connection.md#recover-reported-counts) only after membership and consent checks. Each member can resend their own retained counters for one source. Reviewers and administrators cannot recover another member’s local counts. Missing workspaces, resets and expiry can leave gaps.
 
 The project stores up to 12 published revisions per source, 128 pending proposals and the most recent 128 decided proposal IDs. Requests are bounded to 16 KiB and stored proposals to 8 KiB. Keep a separate audit record if you require complete long-term history. Use local disk, stop the daemon before offline backup, and protect the database and any SQLite sidecars. Do not share a database through a network filesystem.
+
+## Update from 0.1.5, and go back
+
+The first time the new `lyot-server` opens a project from 0.1.5 or earlier, it saves a copy of the team database and then adds what passwords need. Existing tokens keep working. For a project called `builds` the copy is `teams/builds@before-passwords.sqlite3` in the [data home](storage.md), and only your account can open it. If the copy cannot be made, the update stops and nothing changes. Lyot never replaces an earlier copy. A second one gets a number.
+
+To go back, stop the service and every other `lyot-server` command, then put the copy in place:
+
+```sh
+cd "${LYOT_HOME:-$HOME/.local/share/lyot}/teams"
+for file in builds.sqlite3*; do mv "$file" "later-$file"; done
+cp -p builds@before-passwords.sqlite3 builds.sqlite3
+```
+
+Install 0.1.5 again, which the installer does with `--version v0.1.5`, and start the service. Members, tokens, proposals and published filters are as they were before the update. Whatever changed since then is only in `later-builds.sqlite3`. A token revoked after the update works again, so revoke it once more.
+
+The copy holds the old token digests. Delete it when you no longer need to go back.
 
 ## Navigate a large project
 

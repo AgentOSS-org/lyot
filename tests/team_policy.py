@@ -129,6 +129,48 @@ class TeamPolicy(unittest.TestCase):
             self.assertEqual(conn.getresponse().status, 401)
         self.assertEqual(self.state()["proposals"], [])
 
+    @unittest.skipIf(os.name == "nt", "Windows has no hidden prompt here")
+    def test_the_host_prompt_hides_the_password_and_restores_the_terminal(self):
+        import pty
+        import termios
+
+        def ask(*answers):
+            master, screen = pty.openpty()
+            before = termios.tcgetattr(screen)
+            shown = b""
+            with subprocess.Popen([self.lab.server, "team", "user", "password", "alice"], stdin=screen,
+                                  stdout=screen, stderr=screen, env=self.lab.env("server")) as proc:
+                for question, answer in answers:
+                    while question not in shown:
+                        shown += os.read(master, 1024)
+                    os.write(master, answer)
+                code = proc.wait(timeout=20)
+            self.assertEqual(termios.tcgetattr(screen), before)
+            os.close(screen)
+            try:
+                while chunk := os.read(master, 1024):
+                    shown += chunk
+            except OSError:
+                pass  # Linux reports the closed end this way.
+            os.close(master)
+            return code, shown
+
+        new, again, secret = b"New password: ", b"Repeat the password: ", b"typed in secret"
+        for code, message, answers in [
+            (0, b"Set the password of alice", [(new, b"x\x15" + secret + b"!\x7f\r"), (again, secret + b"\r")]),
+            (1, b"differ. Nothing changed.", [(new, secret + b"\r"), (again, b"something else\r")]),
+            (1, b"at least 10 characters", [(new, b"short\r")]),
+            (1, b"Cancelled. Nothing changed.", [(new, secret + b"\x03")]),
+        ]:
+            with self.subTest(message=message):
+                result, shown = ask(*answers)
+                self.assertEqual(result, code, shown)
+                self.assertIn(message, shown)
+                self.assertNotIn(b"secret", shown)
+        origin = {"Origin": self.lab.url.rstrip("/")}
+        login = {"handle": "alice", "password": secret.decode()}
+        self.assertEqual(self.check(200, None, "auth/login", login, origin)["user"], "alice")
+
     def test_access_boundaries_rotation_and_revocation(self):
         self.check(401, None, "state")
         self.check(401, None, "published")

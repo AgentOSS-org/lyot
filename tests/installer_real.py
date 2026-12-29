@@ -242,23 +242,34 @@ def journey(pc, shell, path, live):
 
     text = pc.install(shell)
     receipt = json.loads((pc.bin / RECEIPT).read_bytes())
-    say(f"Installed verified Lyot {OLD} in {pc.bin}\n" in text and all(b.is_file() for b in pc.bins()), "installed", text)
+    say(f"Installed verified Lyot {OLD} in {pc.bin} (lyot and lyot-server)\n" in text and all(b.is_file() for b in pc.bins()), "installed", text)
     say(receipt["version"] == OLD and receipt["hashes"] == {b.name: digest(b) for b in pc.bins()}, "receipt", receipt)
     say(pc.leftovers() == [], "nothing else is in the folder", pc.leftovers())
     if WINDOWS:
         say(path.entries() == [e for e in path.mine[0].split(";") if e] + [str(pc.bin)] and path.read()[1] == path.mine[1],
             "the folder is on the user PATH, and the rest of it is as it was", path.read())
-        say("Try: lyot demo\n" in text, "it names the next command", text)
-        ready = ""
+        ready, call = "", "lyot"
     else:
         say(all(stat.S_IMODE(b.stat().st_mode) == 0o755 for b in pc.bins()), "modes")
         ready = re.search(r"(?m)^  (export PATH=.*)$", text)[1] + "; "
-        say(text.endswith(f"Try: {pc.bin}/lyot demo\n"), "it names the next command", text)
+        call = f"{pc.bin}/lyot"
+    say(f"| {call} try\n" in text and f" {call} skill install\n" in text and f" {call} demo\n" in text,
+        "it names the next commands", text)
+    say(f" {call}-server team user add <handle> --role admin" in text and f" {call}-server team start " in text
+        and "ssh -N -L 17731:127.0.0.1:17731 user@server\n" in text, "and how to set up a team server", text)
     version = pc.run(ready + "lyot --version", shell).split()[-1]
     say(version == pc.run(ready + "lyot-server --version", shell).split()[-1], f"a new window finds both programs, {version}")
     say(len(pc.run(ready + "lyot demo", shell)) > 200, "the demo runs")
 
     lyot, server = pc.bins()
+    team = functools.partial(subprocess.run, env=pc.env, cwd=pc.home, check=True, capture_output=True, timeout=30)
+    begun = json.loads(team([server, "--json", "team", "start", "--port", "0"]).stdout)
+    try:
+        now = json.loads(team([server, "--json", "team", "status"]).stdout)
+        say(now["running"] and now["pid"] == begun["pid"], "the team server runs in the background", now)
+    finally:
+        ended = json.loads(team([server, "--json", "team", "stop"]).stdout)
+    say(ended["stopped"] and (pc.data / "run").is_dir(), "and stops", ended)
     for options in (["profile", "update", "ci.checks", "--rows", "/checks", "--keep", "name,result"],
                     ["ci.checks", "--cache-hours", "1"]):
         subprocess.run([lyot, *options], input=CHECKS, env=pc.env, cwd=pc.home, check=True, capture_output=True)
@@ -518,7 +529,7 @@ def inside_powershell_7(pc):
         # Not a check of Lyot. It says whether this machine still has the problem.
         print("     Get-Acl", pc.run("try { [void](Get-Acl . -ErrorAction Stop); 'loads here' } catch { 'cannot load here' }", "powershell", ok=None).strip(), flush=True)
         text = pc.install("powershell")
-        check(f"Installed verified Lyot {OLD} in {pc.bin}\n" in text and all(b.is_file() for b in pc.bins()), "installed", text)
+        check(f"Installed verified Lyot {OLD} in {pc.bin} (lyot and lyot-server)\n" in text and all(b.is_file() for b in pc.bins()), "installed", text)
         text = pc.install("powershell", "-Uninstall")
         check("Lyot uninstalled." in text and not pc.bin.exists(), "removed", text)
     finally:
