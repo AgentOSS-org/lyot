@@ -236,6 +236,15 @@ try {
     await choose('ci.checks')
     assert.match(await page.locator('.facts').innerText(),/Author\s+alice\s+Agent\s+triage \(self-reported\)\s+Submitted[\s\S]*Base\s+v1 · current\s+Publishes\s+v2\s+Tokenizer\s+o200k_base/)
     assert.match(await page.locator('.measure').innerText(),/Raw JSON\s+53\s+Base v1\s+21\s+−32 vs raw \(−60\.4%\)\s+Proposed\s+29\s+−24 vs raw \(−45\.3%\) · \+8 vs v1/)
+    // The summary above the diff shows the same change, with its cost on the sample.
+    const summary=page.locator('.reads')
+    assert.deepEqual(await summary.locator('dt').allInnerTexts(),['Records','Only where','Fields','Format'])
+    assert.deepEqual(await summary.locator('ins').allInnerTexts(),['run'])
+    assert.equal(await summary.locator('del').count(),0)
+    await summary.getByText('Every record',{exact:true}).waitFor()
+    assert.equal(await summary.locator('.saving').innerText(),'53 → 29 tokens 45.3% less')
+    // Costing more than the published version is not drawn as a saving.
+    assert.equal(await page.locator('.measure .more').innerText(),'+8 vs v1')
     // One added line. The comma that moves to the previous entry is not a change.
     const comparison=page.locator('.compare')
     assert.equal(await comparison.locator('.diff-head code').innerText(),'v1 → proposal #2')
@@ -361,31 +370,64 @@ try {
     await page.emulateMedia({forcedColors:'active'})
     await check('forced-colors')
     await page.emulateMedia({forcedColors:'none'})
+    await btn('Approve').count().then(n=>assert.equal(n,0))
     await btn('Reject').click()
+    // A rejection can say why. The service takes one short line without hidden characters.
+    const why = page.getByRole('textbox',{name:'Reason (optional)'})
+    assert.ok(await focused(why))
     await check('reject')
+    const refused = async text=>{
+      await why.fill(text)
+      await btn('Reject proposal').click()
+      assert.ok(await page.getByRole('dialog').isVisible())
+      assert.equal(await why.evaluate(field=>field.validity.customError),true)
+    }
+    await refused('é'.repeat(201))
+    await refused('Looks safe\u202e')
+    await btn('Cancel').click()
+    await btn('Reject').click()
+    assert.equal(await why.inputValue(),'')
+    await why.fill('  The region is already\n in the job name. <b>Keep it</b> ')
     await btn('Reject proposal').click()
     await page.getByText(/^Rejected proposal #/).waitFor()
     await go('Decisions')
     await page.getByText(/Rejected by .* · No version published/).waitFor()
+    // Each reason names its writer. Markup in a reason stays text.
+    assert.deepEqual(await page.locator('.because').allInnerTexts().then(v=>v.map(t=>t.replace(/\s+/g,' '))),[
+      'Reason from riley The region is already in the job name. <b>Keep it</b>',
+      'Proposed by casey Keep the region so operators can locate failed deployments.'])
     await check('rejected')
     await btn('Sign out').click()
 
     // A reason given on the command line shows beside the decision.
     const turned = await post(writer,'propose',{source:'ci.deploy',base:1,reason:'Show failures only.',
-      profile:{format:'table',rows:'/jobs',keep:['job','status'],where:['status!=passed']}})
+      profile:{format:'table',rows:'/jobs',keep:['job','status'],where:['status!=passed','note=a=b'],rename:{job:'name'}}})
     await post(TEAM_TOKEN,'review',{id:turned.id,approve:false,reason:'Keep every deployment.'})
     await signIn(TEAM_TOKEN)
     await go('Decisions')
     await page.locator('.reason').getByText('Keep every deployment.',{exact:true}).waitFor()
     // A condition drops whole records, so the reviewer must see it.
-    assert.match(await page.locator('.changed').innerText(),/Changed where/)
+    assert.match(await page.locator('.changed').innerText(),/Changed rename, where/)
     assert.match(await page.locator('.dl.add').allInnerTexts().then(v=>v.join(' ')),/"status!=passed"/)
+    // The summary splits each condition at its first equals sign and names every other rule that is set.
+    const reads=page.locator('.reads')
+    assert.deepEqual(await reads.locator('.where ins code').evaluateAll(list=>list.map(c=>[c.textContent,c.querySelector('b').textContent])),
+      [['status!=passed','!='],['note=a=b','=']])
+    await reads.getByText('All must match. Other records never reach the agent.').waitFor()
+    assert.deepEqual(await reads.locator('ins').allInnerTexts(),['status!=passed','note=a=b','job → name'])
+    assert.equal(await page.locator('.item .only').first().innerText(),'where status!=passed +1')
     await check('rejected-reason')
     await btn('Sign out').click()
 
     await propose(writer,1,['job','status','run'],'Keep the run ID for each deployment.')
     await signIn(TEAM_TOKEN)
+    // The decision stays in view beside a long diff. An approval asks for no reason.
+    await page.setViewportSize({width:1360,height:640})
+    const dock=await page.locator('.decision').boundingBox()
+    assert.ok(dock.y+dock.height<=641 && await page.evaluate(()=>scrollY)===0,'decision in view')
+    await page.setViewportSize({width:1360,height:930})
     await btn('Approve').click()
+    assert.equal(await why.isVisible(),false)
     await btn('Approve and publish').click()
     await page.getByText(/^Approved proposal .* for ci.deploy\. Published v2/).waitFor()
     await btn('Sign out').click()

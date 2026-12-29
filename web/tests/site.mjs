@@ -24,7 +24,7 @@ async function checkOutput(page,ids){
 }
 // The report and the agent's view are the only demonstration on the home page.
 async function checkHero(page,width){
-  assert.equal(await page.locator('main svg').count(),1)
+  assert.equal(await page.locator('.hero svg').count(),1)
   assert.equal(await page.locator('.map svg').count(),1)
   for(const one of ['#compare','#raw','.answer','#add-run'])assert.equal(await page.locator(one).count(),1,one)
   const box=async name=>page.locator(name).boundingBox()
@@ -55,6 +55,36 @@ async function checkSignature(page, origin) {
   assert.equal(await signature.getAttribute('href'),'https://agentoss.org/')
   const icon = signature.locator('img')
   assert.equal(await icon.evaluate(async img=>{ await img.decode();return img.currentSrc }),origin+'brand/agentoss.svg')
+}
+// Every figure in the cost section comes from the stored measurements, at any point of the curve.
+const {live,curve}=JSON.parse(await readFile(new URL('../../site/benchmark.json',import.meta.url),'utf8'))
+async function checkCost(page,width){
+  const cost=page.locator('#cost')
+  assert.match(await cost.locator('h2').innerText(),/\$1\.45\.\s+With Lyot, \$0\.21\./)
+  assert.deepEqual(await cost.locator('.gains strong').allInnerTexts(),['6.8×','6.4×','28%'])
+  assert.deepEqual(await cost.locator('.trials .usd strong').allInnerTexts(),['raw','jq','hook','lyot'].map(k=>'$'+live[k].usd.toFixed(2)))
+  const slider=page.getByRole('slider',{name:'Calls',exact:true})
+  const shown=()=>page.locator('#raw-usd,#raw-tokens,#lyot-usd,#lyot-tokens,#fewer').allInnerTexts()
+  assert.deepEqual(await shown(),['$6.86','693,076 tokens','$0.10','6,203 tokens','112×'])
+  await slider.press('Home')
+  assert.deepEqual(await shown(),['$0.068','13,570 tokens','$0.007','929 tokens','15×'])
+  const range=page.locator('#calls')
+  assert.match(await range.getAttribute('aria-valuetext'),/^1 call\. Unfiltered \$0\.068, Lyot \$0\.007, 15 times fewer/)
+  await range.press('ArrowRight')
+  assert.equal(await page.locator('#raw-tokens').innerText(),curve.raw.tokens[1].toLocaleString('en-US')+' tokens')
+  // Pointing at the chart moves the same slider. The markers sit on the lines.
+  const plot=page.locator('.plot'), box=await plot.boundingBox()
+  await plot.click({position:{x:box.width*9/49,y:20}})
+  assert.equal(await range.inputValue(),'10')
+  assert.deepEqual(await page.locator('.dot').evaluateAll(dots=>dots.map(d=>[d.style.getPropertyValue('--x'),d.style.getPropertyValue('--y')])),
+    ['raw','lyot'].map(k=>[100*9/49+'%',100*curve[k].usd[9]/7+'%']))
+  for(const name of ['.points','.method'])await activate(page,page.locator(name+' summary'))
+  await fits(page)
+  // Every column of the comparison is in view, without sideways scrolling on a phone.
+  if(width>320)assert.ok(await page.locator('.scroll').evaluate(el=>el.scrollWidth<=el.clientWidth),'comparison fits at '+width)
+  assert.match(await page.locator('.method').innerText(),/synthetic[\s\S]*Three runs is a small sample[\s\S]*worst case/)
+  const issues=await page.evaluate(async()=> (await globalThis.axe.run()).violations.map(v=>v.id))
+  assert.deepEqual(issues,[])
 }
 async function activate(page,locator) {
   await locator.focus()
@@ -119,6 +149,7 @@ try{
         assert.ok(await page.locator('#raw').evaluate(el=>el.scrollHeight>25*el.clientHeight))
         await checkOutput(page,false)
         await checkHero(page,width)
+        await checkCost(page,width)
         assert.equal(await page.locator('#install pre').textContent(),install)
         const setup=page.locator('#install').getByRole('link',{name:'Setup guide'})
         assert.equal(await setup.getAttribute('href'),'/docs#build')
@@ -227,7 +258,9 @@ try{
         assert.equal(await page.locator('[data-copy="Copy source install command"]').textContent(),'cargo install --locked --path . --bin lyot')
         assert.ok(await instructions.evaluate(p=>p.getBoundingClientRect().top>=0 && p.getBoundingClientRect().bottom<=innerHeight))
         await page.goto(origin+'docs#agents')
-        assert.equal(await page.locator('#agents ~ .command pre').first().textContent(),'lyot skill')
+        assert.equal(await page.locator('#agents ~ .command pre').first().textContent(),'lyot skill install')
+        assert.equal(await page.locator('#remove ~ .command pre').first().textContent(),'curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --uninstall')
+        assert.match(await page.locator('#where ~ .command pre').first().textContent(),/--where 'job!=search'/)
         await activate(page,page.locator('#agents ~ details summary').first())
         assert.match(await page.locator('#agents ~ details pre').first().textContent(),/lyot team propose ci.checks/)
         await page.goto(origin)
@@ -273,7 +306,7 @@ try{
     assert.match(markdown,/8826 original tokens, 5862 minified, 30 for job and error or 41 with run IDs/)
     assert.match(markdown,/Reporting is optional/)
     const links=[...markdown.matchAll(/\]\((https:\/\/[^)]+)\)/g)]
-    assert.equal(links.length,8)
+    assert.equal(links.length,11)
     for(const [,url] of links){
       assert.equal(new URL(url).origin,'https://lyot.dev')
       targets.add(url)
@@ -306,6 +339,10 @@ try{
   assert.equal(await nojs.locator('.map i').isVisible(),false)
   assert.match(await nojs.locator('#action').innerText(),/Add the run IDs/)
   assert.equal(await nojs.locator('.command button').count(),0)
+  // Without scripting the cost section shows its last point and leaves out the slider.
+  assert.equal(await nojs.locator('#calls').isVisible(),false)
+  assert.ok(await nojs.locator('.after-static').isVisible())
+  assert.equal(await nojs.locator('#lyot-usd').innerText(),'$0.10')
   assert.equal(await nojs.locator('#install pre').textContent(),install)
   assert.equal(await nojs.locator('#raw').textContent(),report)
   await activate(nojs,nojs.locator('#minified summary'))

@@ -49,6 +49,7 @@ let local, identity, pendingKey = '', generation = 0
 let trend = null, series = null, cursor = null, watcher = null
 const initial = {group:'source', q:'', developer:'', offset:0, limit:25, sort:'calls'}
 let usage = initial, catalog = {q:'', offset:0, limit:25}
+const why = $('#reason')
 const nav = $('nav'), form = $('#credentials'), dialog = $('dialog')
 const titles = {usage:'Usage', queue:'Review queue', profiles:'Profiles', decisions:'Decisions'}
 const queue = () => state.proposals.filter(p => p.status === 'pending')
@@ -117,6 +118,7 @@ function signOut(error='') {
   $('#console').hidden = nav.hidden = $('#exit').hidden = true
   for (const id of ['nav','.workspace-meta','#work','#identity','#when','#status','#error','#question','#summary','#confirm']) $(id).replaceChildren()
   $('#confirm').onclick = null
+  why.value = ''
   $('#failure').textContent = error
   form.hidden = local
   if (!local && $('#first').hidden) firstToken()
@@ -244,7 +246,9 @@ async function sync(mutation, next=view, filters={}) {
       series = data
     } else state = data
     uncertain = false
-    $('#when').textContent = analytics ? (data.updated ? 'Last activity '+stamp(data.updated) : '') : 'Updated '+stamp(Date.now()/1000)
+    // Keep the date on one line when the label wraps on a phone.
+    const when = seconds => stamp(seconds).replace(/\s/g,'\u00a0')
+    $('#when').textContent = analytics ? (data.updated ? 'Last activity '+when(data.updated) : '') : 'Updated '+when(Date.now()/1000)
     $('#login').hidden = true
     $('#console').hidden = false
     nav.hidden = $('#exit').hidden = local
@@ -298,6 +302,15 @@ form.onsubmit = event => {
 }
 $('#reload').onclick = () => sync()
 $('#cancel').onclick = () => dialog.close()
+why.oninput = () => why.setCustomValidity('')
+// The service takes one line of up to 400 bytes, without hidden characters.
+function rationale() {
+  const text = why.value.trim().replace(/\s+/g,' ')
+  const problem = new TextEncoder().encode(text).length>400 ? 'Use a reason up to 400 bytes long.' :
+    /[\p{Cc}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/u.test(text) ? 'Remove the hidden characters from this reason.' : ''
+  why.setCustomValidity(problem)
+  return why.reportValidity() ? text : null
+}
 function action(label,question,summary,path,body,message,cls='primary') {
   return button(label,()=>{
     $('#question').textContent = question
@@ -306,11 +319,19 @@ function action(label,question,summary,path,body,message,cls='primary') {
     yes.textContent = path==='rollback' ? 'Publish as v'+(body.expected+1) :
       body.approve ? 'Approve and publish' : 'Reject proposal'
     yes.className = cls
+    // An approval publishes the author's reason. Only a rejection takes one of its own.
+    const rejects = body.approve===false
+    $('#why').hidden = !rejects
+    why.value = ''
+    why.setCustomValidity('')
     yes.onclick = () => {
+      const reason = rejects ? rationale() : ''
+      if (reason===null) return
       dialog.close()
-      if (!uncertain) sync({path,body,message})
+      if (!uncertain) sync({path,body:reason?{...body,reason}:body,message})
     }
     dialog.showModal()
+    if (rejects) why.focus()
   },cls)
 }
 const keys = {format:'Format',rows:'Rows',keep:'Keep',remove:'Remove',retain:'Retain',rename:'Rename',
@@ -408,6 +429,62 @@ function compare(before,after,left,right) {
   if (near.some((shown,i)=>!shown && near.slice(i,i+4).every(s=>!s))) box.append(toggle)
   return box
 }
+// Split a saved condition the way the CLI does. The first = ends the field name.
+function condition(text) {
+  const found = /^(.*?)(!?==?)(.*)$/s.exec(text)
+  return found ? found.slice(1) : [text,'','']
+}
+// What a rule lets through, in the order it applies: records, conditions, fields.
+// With a base, mark what the change adds and takes away.
+function reads(rules,base,tokens) {
+  const has = (list,x) => list.some(y=>y===x)
+  // Renames and transforms are maps. Show each entry as one step.
+  const entries = v => Array.isArray(v) ? v : Object.entries(v).map(([from,to])=>from+' → '+to)
+  const some = key => entries(rule(rules,key)).length || (base && entries(rule(base,key)).length)
+  const chips = (key,draw,none) => {
+    const now = entries(rule(rules,key)), was = base ? entries(rule(base,key)) : now
+    const row = el('div','chips')
+    for (const x of now) row.append(has(was,x) ? el('span','pick',draw(x)) : el('ins','pick',draw(x)))
+    for (const x of was) if (!has(now,x)) row.append(el('del','pick',draw(x)))
+    if (!now.length) row.prepend(el('span','any',none))
+    return row
+  }
+  const test = x => {
+    const [field,op,value] = condition(x)
+    return el('code','',visible(field),el('b','op',op),visible(value))
+  }
+  const one = (key,draw) => {
+    const row = el('div','chips'), now = draw(rule(rules,key)), was = base ? draw(rule(base,key)) : now
+    if (now===was) row.append(el('span','pick',code(now)))
+    else row.append(el('ins','pick',code(now)),el('del','pick',code(was)))
+    return row
+  }
+  const list = el('dl','rules')
+  const line = (name,value,cls='') => list.append(el('div',cls,el('dt','',name),el('dd','',value)))
+  line('Records',one('rows',v=>v||'whole response'))
+  const picks = rule(rules,'where')
+  const where = chips('where',test,'Every record')
+  if (picks.length) where.append(el('small','',(picks.length>1?'All must match. ':'')+'Other records never reach the agent.'))
+  line('Only where',where,some('where')?'where':'')
+  line('Fields',chips('keep',x=>code(x),'Default selection'))
+  for (const [key,name] of [['remove','Left out'],['retain','Kept beside'],['rename','Renamed'],['transform','Transformed']]) {
+    if (some(key)) line(name,chips(key,x=>code(x),'None'))
+  }
+  line('Format',one('format',v=>v))
+  if (rule(rules,'max_tokens')!==null || (base && rule(base,'max_tokens')!==null)) line('Token limit',one('max_tokens',v=>v===null?'none':fmt(v)))
+  const head = el('div','reads-head',el('h3','','What the agent reads'))
+  if (tokens) head.append(tokens)
+  return el('section','reads',head,list)
+}
+// The outcome in one line, beside the rule that causes it.
+function saving(p) {
+  const i = p.input_tokens, o = p.output_tokens
+  if (!Number.isSafeInteger(i) || !Number.isSafeInteger(o)) return null
+  const box = el('p','saving '+(o>i?'loss':'gain'),fmt(i)+' → ',el('b','',fmt(o)),' tokens ')
+  if (i) box.append(el('span','percent',o===i ? 'same size' : percent(i,o).replace(/[-−]/,'')+(o<i?' less':' more')))
+  return box
+}
+const because = (who,did,text) => el('div','because',el('p','by',did,' ',el('b','',who)),el('div','reason',visible(text||'No reason supplied.')))
 function facts(pairs) {
   const list = el('dl','facts')
   for (const [name,value,cls=''] of pairs) if (value!==null && value!==undefined && value!=='') list.append(el('div',cls,el('dt','',name),el('dd','',value)))
@@ -424,7 +501,7 @@ function original(p) {
 const signed = n => (n>0?'+':n<0?'−':'±')+fmt(Math.abs(n))
 function estimate(p) {
   const i=p.input_tokens,o=p.output_tokens
-  if (!Number.isSafeInteger(i) || !Number.isSafeInteger(o)) return el('p','meta measure','No token counts supplied.')
+  if (!Number.isSafeInteger(i) || !Number.isSafeInteger(o)) return el('p','meta measure','No token counts supplied. The author can add them with ',code('--measure'),'.')
   const report = el('section','measure',el('h3','','Sample token counts'))
   // Each bar is the count as a share of the raw sample.
   const row = (name,n,delta,cls='') => {
@@ -438,7 +515,7 @@ function estimate(p) {
   report.append(row('Raw JSON',i,''))
   if (Number.isSafeInteger(p.base_tokens)) report.append(row('Base v'+p.base,p.base_tokens,i?against(p.base_tokens):''))
   const proposed = row('Proposed',o,i?against(o):'',o>i?'loss':'gain')
-  if (Number.isSafeInteger(p.base_tokens)) proposed.lastChild.append(' · ',el('b','',signed(o-p.base_tokens)+' vs v'+p.base))
+  if (Number.isSafeInteger(p.base_tokens)) proposed.lastChild.append(' · ',el('b',o>p.base_tokens?'more':'',signed(o-p.base_tokens)+' vs v'+p.base))
   report.append(proposed,el('small','',p.profile.tokenizer+' · Counts reported by the submitter on one sample.'))
   return report
 }
@@ -464,7 +541,7 @@ function proposal(box,p) {
     box.append(el('p','outcome '+(approved?'approved':'rejected'),
       approved ? 'Approved by '+p.reviewer+' · Published as v'+(p.base+1) :
         'Rejected by '+p.reviewer+' · No version published'))
-    if (p.decision_reason) box.append(el('div','reason',visible(p.decision_reason)))
+    if (p.decision_reason) box.append(because(p.reviewer,'Reason from',p.decision_reason))
   }
   box.append(facts([['Author',p.author],
     ['Agent',p.agent?visible(p.agent)+' (self-reported)':'None reported'],
@@ -475,7 +552,7 @@ function proposal(box,p) {
   if (pending && stale) box.append(el('p','warning','Out of date. Published v'+latest+' replaced '+
     (p.base?'v'+p.base:'the defaults')+'. This proposal can’t be approved. Ask '+p.author+' to reconcile the changes and resubmit.'))
   if (!base) box.append(el('p','warning',(p.base?'Base v'+p.base:'Built-in defaults')+' is no longer available. Only the proposed rules are shown.'))
-  box.append(el('div','reason',visible(p.reason || 'No reason supplied.')),
+  box.append(because(p.author,'Proposed by',p.reason),reads(p.profile,base,saving(p)),
     compare(base,p.profile,start,'proposal #'+p.id),estimate(p))
   if (!pending) return
   box.append(el('section','preview',el('h3','','Check on your device'),
@@ -529,7 +606,7 @@ function profile(box,latest,chosen=latest,effect=true) {
       ['Origin',chosen.restored_from?'Restored from v'+chosen.restored_from:chosen.proposal_id?'Proposal #'+chosen.proposal_id:null],
       ['Agent',chosen.restored_from?null:chosen.agent?visible(chosen.agent)+' (self-reported)':'None reported'],
       ['Tokenizer',chosen.profile.tokenizer]]),
-    el('div','reason',visible(chosen.reason||'No reason supplied.')))
+    because(chosen.author,chosen.restored_from?'Restored by':'Proposed by',chosen.reason))
   if (older) {
     const modes = el('div','groups modes')
     modes.setAttribute('role','group')
@@ -541,7 +618,7 @@ function profile(box,latest,chosen=latest,effect=true) {
     }
     box.append(modes)
   }
-  box.append(compare(restore?latest.profile:original(chosen),chosen.profile,
+  box.append(reads(chosen.profile,older?(restore?latest.profile:original(chosen)):null),compare(restore?latest.profile:original(chosen),chosen.profile,
     restore?'current v'+latest.version:chosen.base?'v'+chosen.base:'defaults','v'+chosen.version))
   if (!older) return
   if (uncertain || !canReview()) {
@@ -1079,6 +1156,13 @@ function draw() {
         el('span','meta path',path+' · '+people),
         el('span','meta',stamp(r.created)+(!published && Number.isSafeInteger(r.output_tokens) && Number.isSafeInteger(r.base_tokens) ?
           ' · '+signed(r.output_tokens-r.base_tokens)+' tokens' : '')))
+      const where = rule(r.profile,'where')
+      if (where.length) {
+        const only = el('span','meta only','where ',code(where[0]))
+        if (where.length>1) only.append(' +'+(where.length-1))
+        only.title = where.map(visible).join('\n')
+        b.append(only)
+      }
       if (view==='queue' && r.base!==latest) b.append(badge('Out of date','warn'))
       list.append(b)
     }
