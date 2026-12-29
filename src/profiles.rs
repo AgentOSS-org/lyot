@@ -109,6 +109,9 @@ pub fn apply(opts: &Cli, mut p: Profile) -> Result<Profile, String> {
         p.rows.clone_from(rows);
     }
     if let Some(wheres) = &opts.wheres {
+        if wheres.iter().any(|w| engine::compares(w)) {
+            return Err(engine::NO_CONDITION.into());
+        }
         p.wheres.extend_from_slice(wheres);
     }
     engine::validate(&p)?;

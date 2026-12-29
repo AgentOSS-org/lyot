@@ -174,9 +174,7 @@ pub fn validate(p: &Profile) -> Result<(), String> {
             .iter()
             .any(|w| w.len() > 1024 || w.chars().any(unsafe_char) || !readable(w))
     {
-        return Err(
-            "Write --where as FIELD=VALUE or FIELD!=VALUE, up to 16 with any saved ones. Use jq for larger, smaller or computed.".into(),
-        );
+        return Err(NO_CONDITION.into());
     }
     for keys in [&p.keep, &p.remove, &p.retain] {
         let distinct: BTreeSet<_> = keys.iter().map(|k| bare(k)).collect();
@@ -262,6 +260,7 @@ pub fn validate(p: &Profile) -> Result<(), String> {
     Ok(())
 }
 
+pub const NO_CONDITION: &str = "Write --where as FIELD=VALUE or FIELD!=VALUE, up to 16 with any saved ones. Use jq for larger, smaller or computed.";
 pub const NO_SLASH: &str =
     "Start the JSON Pointer with a slash, like /checks. Leave it empty for the whole document.";
 

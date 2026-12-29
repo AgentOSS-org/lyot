@@ -334,7 +334,7 @@ fn plain(step: &str) -> String {
 }
 
 /// A schema path the way --keep writes it, if it is short and printable.
-fn dotted(path: &str) -> Option<String> {
+pub(super) fn dotted(path: &str) -> Option<String> {
     let steps = path.split('/').skip(1).filter(|step| *step != "*");
     let steps: Vec<_> = steps.map(plain).collect();
     if steps.is_empty() {

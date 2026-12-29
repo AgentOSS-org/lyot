@@ -126,6 +126,8 @@ pub(super) struct Records<'a> {
     empty_columns: Vec<&'a str>,
     /// How many of all records passed every condition, if there were any.
     pub(super) matched: Option<(usize, usize)>,
+    /// Nothing passed, and one condition reads like several.
+    pub(super) joined: bool,
 }
 
 /// A condition without a ? needs its field, or a renamed one would look like a question
@@ -208,10 +210,12 @@ impl<'a> Records<'a> {
             ));
         }
         let matched = (!conditions.is_empty()).then_some((rows.len(), items.len()));
+        let joined = rows.is_empty() && conditions.iter().any(|c| c.joined(items));
         Ok(Self {
             rows,
             list: None,
             array,
+            joined,
             retained,
             matched,
             empty_columns: selection

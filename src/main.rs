@@ -127,6 +127,14 @@ fn encoded<T: Serialize>(value: &T, machine: bool) -> Result<String, String> {
     }
     .map_err(|_| "Unable to serialize the result.".into())
 }
+/// A warning as people read it. Advice says what it is.
+fn noted(warning: &str) -> String {
+    if warning.starts_with("Hint:") {
+        warning.into()
+    } else {
+        format!("Note: {warning}")
+    }
+}
 fn view(
     opts: &Cli,
     source: &str,
@@ -146,7 +154,7 @@ fn view(
     }
     if !opts.json {
         for warning in &output.warnings {
-            let _ = writeln!(io::stderr().lock(), "Note: {warning}");
+            let _ = writeln!(io::stderr().lock(), "{}", noted(warning));
         }
     }
     if opts.json {
@@ -268,6 +276,19 @@ fn explain(input: &str, profile: &Profile, error: String) -> String {
     }
     match engine::guide(input, profile) {
         Some(guide) => format!("{error}\n{guide}"),
+        None => error,
+    }
+}
+
+const DRIFTED: &str = "Do not rerun a consuming command. Inspect a saved response. Verify field meaning before repair.";
+/// The same for a view of a named source. A new shape can also take away what
+/// the filter reads, and then the filter needs a change as well.
+fn explain_drift(input: &str, profile: &Profile, error: String, source: &str) -> String {
+    let error = explain(input, profile, error);
+    let drift = error.starts_with("Schema drift detected");
+    let error = engine::drifted(error, source);
+    match engine::absent(input, profile).filter(|_| drift) {
+        Some(lost) => format!("{error}\n{lost}\n{DRIFTED}"),
         None => error,
     }
 }
@@ -512,7 +533,7 @@ fn filter(
     };
     let out =
         render(&input, profile, resolution.guard.as_ref().map(|g| &g.shape)).map_err(|e| {
-            let mut text = engine::drifted(explain(&input, profile, e), source);
+            let mut text = explain_drift(&input, profile, e, source);
             if text.contains('\n') && resolution.version.is_some() {
                 let _ = write!(
                     text,
@@ -1060,7 +1081,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             let snap=db.snapshot(&s.entry.source)?;
             let p=profiles::apply(opts,snap.profile.map(|n|n.profile).unwrap_or_default())?;
             let out=engine::guarded(&s.input,&p,snap.guard.as_ref().map(|g|&g.shape))
-                .map_err(|e|engine::drifted(explain(&s.input,&p,e),&s.entry.source))?;
+                .map_err(|e|explain_drift(&s.input,&p,e,&s.entry.source))?;
             view(opts, &s.entry.source,out, None, None)
         }
         Action::Diff { id, other } => {
@@ -1149,8 +1170,10 @@ fn fail(
     child: Option<&runner::Child>,
 ) -> ExitCode {
     let lower = message.to_ascii_lowercase();
-    // These repeat a name that was typed, which must not decide the code.
-    let quoting = message.starts_with('"') || message.starts_with("Unknown option");
+    // These repeat a name that was typed or read, which must not decide the code.
+    let quoting = message.starts_with('"')
+        || message.starts_with("Unknown option")
+        || message.starts_with(engine::HIDES);
     let (code, exit) = if quoting {
         ("E_INVALID", 2)
     } else if lower.starts_with("schema drift detected") {
@@ -1240,9 +1263,7 @@ fn main() -> ExitCode {
         Err(e) => {
             let child = child.as_ref();
             let hint = match &opts.command {
-                _ if e.starts_with("Schema drift detected") => Some(
-                    "Do not rerun a consuming command. Inspect a saved response. Verify field meaning before repair.",
-                ),
+                _ if e.starts_with("Schema drift detected") => Some(DRIFTED),
                 Some(Action::Team { action }) => team::recovery(action, &e),
                 Some(Action::Try { .. }) if e.starts_with("Invalid JSON") => Some(
                     "Some tools print JSON only with a flag, such as --json or -o json. Check for extra text around it.",

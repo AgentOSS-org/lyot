@@ -814,3 +814,154 @@ fn a_limit_out_of_range_is_refused_before_asking_to_confirm_it() {
     let error = lab.refused(&["settings", "--max-entries", "5"], "", 2);
     assert!(error.contains("Pass --yes"), "{error}");
 }
+
+const SPARSE: &str = r#"[{"id":1,"age":3,"note":"canary"},{"id":2,"age":9}]"#;
+
+#[test]
+fn a_condition_on_a_sparse_field_shows_its_own_way_to_allow_that() {
+    let lab = Lab::new();
+    for (condition, fix) in [
+        ("note=canary", "'note?=...'"),
+        ("note!=canary", "'note?!=...'"),
+        ("note==canary", "'note?=...'"),
+    ] {
+        let error = lab.refused(&["--stateless", "--where", condition], SPARSE, 2);
+        let said = format!(
+            "\"note\" is in 1 of 2 records. Use --where {fix} to treat missing records as null."
+        );
+        assert!(error.contains(&said), "{error}");
+        let works = fix.trim_matches('\'').replace("...", "canary");
+        lab.ok(&["--stateless", "--where", &works], SPARSE);
+    }
+    // A kept field still gets the advice for --keep.
+    let error = lab.refused(&["--stateless", "--keep", "note"], SPARSE, 2);
+    assert!(error.contains("Use \"note?\" to show null"), "{error}");
+}
+
+#[test]
+fn a_comparison_by_size_or_pattern_is_not_taken_for_a_field() {
+    let lab = Lab::new();
+    for condition in ["age>=5", "age<=5", "note~=canary"] {
+        for args in [
+            &["--stateless", "--where", condition][..],
+            &["profile", "update", "ci", "--where", condition],
+        ] {
+            let error = lab.refused(args, SPARSE, 2);
+            let said = "Write --where as FIELD=VALUE or FIELD!=VALUE";
+            assert!(error.contains(said) && error.contains("Use jq"), "{error}");
+        }
+    }
+    // These are values, so they still work.
+    let odd = r#"[{"a":">=5"},{"a":"~x"}]"#;
+    assert!(
+        lab.ok(&["--stateless", "--where", "a=>=5"], odd)
+            .contains(">=5")
+    );
+    assert!(
+        lab.ok(&["--stateless", "--where", "a=~x"], odd)
+            .contains("~x")
+    );
+}
+
+#[test]
+fn conditions_joined_by_a_comma_get_a_hint_when_nothing_matches() {
+    let lab = Lab::new();
+    let said = "Hint: repeat --where for multiple conditions.\n";
+    for condition in ["id=1,age=3", "id=1, age!=3", "id=1,note?=canary"] {
+        let args = ["--stateless", "--where", condition];
+        let (code, _, err) = lab.run(&args, SPARSE);
+        assert_eq!((code, err.contains(said)), (0, true), "{err}");
+        assert!(err.contains("Note: 0 of 2 records match.\n"), "{err}");
+        assert!(!err.contains("Note: Hint"), "{err}");
+    }
+    // Not a field here, quoted on purpose, or a match all the same.
+    let odd = r#"[{"id":"1,age=3","age":3},{"id":"2","age":9}]"#;
+    for (condition, input) in [
+        ("id=1,nope=3", SPARSE),
+        ("id=1,2", SPARSE),
+        ("id=\"7,age=3\"", odd),
+        ("id=1,age=3", odd),
+    ] {
+        let (code, _, err) = lab.run(&["--stateless", "--where", condition], input);
+        assert_eq!(
+            (code, err.contains("Hint:")),
+            (0, false),
+            "{condition}: {err}"
+        );
+    }
+}
+
+#[test]
+fn a_guard_names_what_it_would_hide_and_how_to_keep_it() {
+    let lab = Lab::new();
+    let input =
+        r#"{"next_cursor":"canary","meta":{"hasMore":true},"runs":[{"id":7,"errors":["canary"]}]}"#;
+    lab.ok(
+        &["profile", "update", "ci", "--rows", "/runs", "--keep", "id"],
+        "",
+    );
+    let error = lab.refused(&["--json", "schema", "learn", "ci"], input, 2);
+    let error = &json(&error)["error"];
+    assert_eq!(
+        error["message"],
+        "Guarded view could hide warnings, errors or pagination: \"meta.hasMore\", top-level \"next_cursor\", \"runs.errors\"."
+    );
+    let hint = error["hint"].as_str().unwrap();
+    let fix = "lyot profile update NAME --retain meta,next_cursor\n";
+    assert!(hint.contains(fix), "{hint}");
+    assert!(hint.contains("Select what is inside a record with --keep."));
+    // What it says to do works.
+    let update = ["profile", "update", "ci", "--retain", "meta,next_cursor"];
+    lab.ok(&[&update[..], &["--keep", "id,errors"]].concat(), "");
+    lab.ok(&["schema", "learn", "ci"], input);
+
+    // A list that is already kept is not lost on the way, and a name that
+    // sounds like another failure does not change the code.
+    let input = r#"{"total":1,"storage":{"error":"canary"},"runs":[{"id":7}]}"#;
+    let keep = ["profile", "update", "db", "--rows", "/runs", "--keep", "id"];
+    lab.ok(&[&keep[..], &["--retain", "total"]].concat(), "");
+    let error = lab.refused(&["schema", "learn", "db"], input, 2);
+    assert!(error.starts_with("E_INVALID"), "{error}");
+    assert!(error.contains("--retain total,storage\n"), "{error}");
+    // The host hook does not name fields.
+    let input = r#"[{"id":1,"x":2}]"#;
+    lab.ok(&["profile", "update", "hook", "--keep", "id"], "");
+    lab.ok(&["present", "hook"], input);
+    let error = lab.refused(&["present", "hook"], r#"[{"id":1,"error":"canary"}]"#, 2);
+    assert!(
+        !error.contains('"') && error.contains("Review --retain"),
+        "{error}"
+    );
+}
+
+#[test]
+fn drift_explains_a_filter_that_lost_its_field() {
+    let lab = Lab::new();
+    let update = ["profile", "update", "ci", "--keep", "id", "--where"];
+    lab.ok(&[&update[..], &["state=canary"]].concat(), "");
+    let learned = r#"[{"id":1,"state":"canary"}]"#;
+    lab.ok(&["schema", "learn", "ci"], learned);
+    let error = lab.refused(&["ci"], r#"[{"id":1,"stat":"canary"}]"#, 2);
+    assert!(
+        error.starts_with("E_DRIFT  Schema drift detected"),
+        "{error}"
+    );
+    for part in [
+        "\nNo field is called \"state\". Did you mean \"stat\"?\nFields: id, stat\n",
+        "\nDo not rerun a consuming command.",
+        "\nThis filter is saved. See it with lyot profile show ci.\n",
+    ] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
+    // The filter still works here, so only the shape needs a look.
+    let more = r#"[{"id":1,"state":"canary","new":1}]"#;
+    let error = lab.refused(&["ci"], more, 2);
+    assert!(!error.contains("No field is called"), "{error}");
+    assert!(
+        error.contains("\nDo not rerun a consuming command."),
+        "{error}"
+    );
+    // Where only some records lost it, a ? alone would not satisfy the guard.
+    let error = lab.refused(&["ci"], r#"[{"id":1,"state":"canary"},{"id":2}]"#, 2);
+    assert!(!error.contains("--where"), "{error}");
+}

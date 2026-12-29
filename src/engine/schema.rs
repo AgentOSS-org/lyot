@@ -12,10 +12,14 @@ pub(super) struct Schema {
     pub fields: BTreeSet<String>,
     pub omitted: BTreeSet<String>,
     pub limited: bool,
-    pub hidden_signal: bool,
+    /// The first few fields left out that may matter, such as a cursor.
+    pub hidden: BTreeSet<String>,
     bytes: usize,
     work: usize,
 }
+
+/// Enough to name in one message.
+const SIGNALS: usize = 5;
 
 #[derive(Clone, Copy)]
 enum Scope<'a> {
@@ -34,7 +38,7 @@ impl Schema {
             fields: BTreeSet::new(),
             omitted: BTreeSet::new(),
             limited: false,
-            hidden_signal: false,
+            hidden: BTreeSet::new(),
             bytes: 0,
             work: 0,
         };
@@ -137,11 +141,14 @@ impl Schema {
                         Scope::Chat if path == "/left" && name == "tokens" => Scope::Hidden,
                         other => other,
                     };
-                    if matches!(next, Scope::Hidden) && live_signal(name, value) {
-                        self.hidden_signal = true;
-                    }
                     path.push('/');
                     path.push_str(&escaped.replace('*', "~2"));
+                    if matches!(next, Scope::Hidden)
+                        && live_signal(name, value)
+                        && self.hidden.len() < SIGNALS
+                    {
+                        self.hidden.insert(path.clone());
+                    }
                     self.visit(value, rules, next, path);
                     path.truncate(parent_len);
                     if self.limited {

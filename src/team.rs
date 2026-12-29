@@ -432,7 +432,7 @@ fn shown(output: engine::Output, p: &Profile) -> String {
         );
     }
     for warning in &output.warnings {
-        let _ = writeln!(err, "Note: {warning}");
+        let _ = writeln!(err, "{}", crate::noted(warning));
     }
     output.text
 }
@@ -574,7 +574,7 @@ fn once(cmd: &Command, workspace: &str, machine: bool, report: bool) -> Result<S
                     );
                 }
                 let o = engine::guarded(&input, &p, current.guard.as_ref().map(|g| &g.shape))
-                    .map_err(|e| engine::drifted(crate::explain(&input, &p, e), source))?;
+                    .map_err(|e| crate::explain_drift(&input, &p, e, source))?;
                 body["input_tokens"] = json!(o.input_tokens);
                 body["output_tokens"] = json!(o.output_tokens);
                 if let Some(prev) = published
