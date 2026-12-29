@@ -37,4 +37,5 @@ for item in packages:
         files.append(license_path)
     add(item['name']+' '+item['version']+' · '+item['license'],files)
 add("Instrument Sans · SIL Open Font License", [root/"team-web/InstrumentSans-OFL.txt"])
+add("Martian Mono · SIL Open Font License", [root/"licenses/OFL-MartianMono.txt"])
 (root/'THIRD_PARTY_LICENSES').write_text(''.join(parts))

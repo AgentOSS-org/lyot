@@ -139,6 +139,7 @@ fn scoped_help(cmd: Command) -> Command {
                 "workspace" => !matches!(
                     name,
                     "demo"
+                        | "hello"
                         | "try"
                         | "site"
                         | "doctor"
@@ -314,6 +315,19 @@ Clients set LYOT_TEAM_TOKEN_FILE to an absolute, private token file.
         after_help = "With --json, --stats or view options it filters a small sample inbox instead."
     )]
     Demo,
+    /// See Lyot shrink a sample report, choose its fields and get a card to share.
+    #[command(
+        after_help = "Keys: 1 to 4 choose fields, s saves the card as a picture, c copies it as text,
+Enter or q leaves. In a pipe or a small window it prints the text instead.
+Nothing is sent. Only s and --save write a file."
+    )]
+    Hello {
+        #[arg(long, value_name = "UNIX_MILLISECONDS", hide = true)]
+        installed_at: Option<u64>,
+        /// Write the card as a PNG and leave without a show.
+        #[arg(long, value_name = "FILE")]
+        save: Option<PathBuf>,
+    },
     /// See which fields of your JSON cost the most, and get a filter to start from.
     #[command(after_help = "Try docker inspect web | lyot try
 or lyot try report.json for a file.
