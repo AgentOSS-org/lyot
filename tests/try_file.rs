@@ -221,3 +221,89 @@ fn links_pipes_and_devices_behave_as_they_do_for_a_shell() {
     let errors = lab.refused(&["try", "closed.json"]);
     assert!(errors.contains("Unable to read that file."), "{errors}");
 }
+
+/// Opening a pipe that nobody writes to would wait for ever.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_waits_for_its_writer_but_not_for_ever() {
+    let lab = Lab::new();
+    let pipe = lab.root.join("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let start = std::time::Instant::now();
+    let errors = lab.refused(&["try", "pipe"]);
+    assert!(errors.contains("Nothing writes to that pipe."), "{errors}");
+    assert!(start.elapsed().as_secs() < 30);
+    // A writer that comes a little later is still heard.
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        fs::write(pipe, data()).unwrap();
+    });
+    let text = lab.ok(&["try", "pipe"], Stdio::null());
+    writer.join().unwrap();
+    assert!(text.starts_with("2 records"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn hostile_names_and_bytes_reach_neither_the_screen_nor_the_shell() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let lab = Lab::new();
+    let long = "canary ".repeat(200);
+    let row = format!(
+        r#"{{"id":1,"\u001b[2J\u009b31m":"{long}","\u202egnp":"{long}","a\u0000b":"{long}","$(id)'\"":"{long}"}}"#
+    );
+    let text = format!("[{row},{row}]");
+    let quiet = |text: &str| {
+        let bad = |c: char| c.is_control() && c != '\n' || c == '\u{202e}';
+        assert!(!text.contains(bad), "{text:?}");
+    };
+    for name in [
+        "-",
+        "--json",
+        "-x.json",
+        "a b",
+        "it's \"$(id)\"",
+        "\u{1b}[2J",
+        "\u{202e}x",
+        "a\nb",
+    ] {
+        lab.put(name, text.as_bytes());
+        let dotted = format!("./{name}");
+        for args in [&["try", &dotted][..], &["--json", "try", &dotted]] {
+            quiet(&lab.ok(args, Stdio::null()));
+        }
+        // After -- a name may start with a hyphen. A single one is still stdin.
+        if name != "-" {
+            quiet(&lab.ok(&["try", "--", name], Stdio::null()));
+        }
+    }
+    if cfg!(target_os = "linux") {
+        let name = OsStr::from_bytes(b"\xff.json");
+        fs::write(lab.root.join(name), &text).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_lyot"))
+            .arg("try")
+            .arg(name)
+            .current_dir(&lab.root)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        quiet(&String::from_utf8(out.stdout).unwrap());
+    }
+    // Cut off in the middle of a character, half a pair, the other byte order, NUL.
+    for bytes in [
+        &b"\xff\xfe["[..],
+        b"\xff\xfe\x00\xd8",
+        b"\xfe\xff\x00[\x00]",
+        b"\xef\xbb",
+        b"{\"canary\":\"\0\"}",
+        b"\0\0\0\0",
+        b"\xff\xfe",
+        b"\xef\xbb\xbf",
+        "[".repeat(5_000_000).as_bytes(),
+        "{\"a\":".repeat(1_000_000).as_bytes(),
+    ] {
+        lab.put("odd", bytes);
+        quiet(&lab.refused(&["try", "odd"]));
+    }
+}

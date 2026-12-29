@@ -462,6 +462,14 @@ def purge(pc, shell, uninstall, refused):
           and cache.is_dir(), "nothing behind the link changed")
     pc.data.rmdir() if WINDOWS else pc.data.unlink()
     aside.rename(pc.data)
+    if WINDOWS:
+        kept = pc.env.get("LYOT_HOME")
+        for start in ("\\\\?\\", "\\\\.\\", "//?/"):
+            pc.env["LYOT_HOME"] = start + str(pc.home)
+            refused("must be a full path", "the home folder is refused when its path starts with " + start, uninstall, option)
+        pc.env.pop("LYOT_HOME")
+        if kept is not None:
+            pc.env["LYOT_HOME"] = kept
 
     text = pc.install(shell, uninstall)
     check("stay in" in text and any(pc.data.glob("*.sqlite3")) and cache.is_dir() and all(g.is_file() for g in guides),
@@ -482,6 +490,20 @@ def purge(pc, shell, uninstall, refused):
     check(not pc.data.exists() and not cache.parent.exists() and "Agents still have" not in text, "nothing is left", text)
     text = pc.install(shell, uninstall, option)
     check("Lyot uninstalled." in text, "a second time is fine", text)
+    if WINDOWS:
+        done = subprocess.run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ROOT / "tests/purge.ps1"],
+                              env=pc.env, capture_output=True, text=True)
+        check(done.returncode == 0, "only databases that Lyot made are removed", done.stdout + done.stderr)
+        prepare()
+        ours = {p.name for p in pc.data.glob("*.sqlite3")}
+        header = b"SQLite format 3\0" + bytes(4096 - 16)
+        foreign = {"customers.sqlite3": header, "customers.sqlite3-wal": b"rows", "fake.sqlite3": b"not a database"}
+        for name, body in foreign.items():
+            (pc.data / name).write_bytes(body)
+        text = pc.install(shell, uninstall, option)
+        check(ours and {p.name: p.read_bytes() for p in pc.data.iterdir()} == foreign and "are still in" in text,
+              "databases of other programs stay", text)
+        shutil.rmtree(pc.data.parent)
     for folder in (".claude", ".agents"):
         shutil.rmtree(pc.home / folder, ignore_errors=True)
 

@@ -281,6 +281,115 @@ fn links_are_never_followed() {
     check(&["--project"]);
 }
 
+/// `--force` is about edits. It never reaches a file through a link, whatever that file holds.
+#[cfg(unix)]
+#[test]
+fn force_leaves_the_target_of_a_link_alone() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let lab = Lab::new();
+    let outside = lab.project.join("outside");
+    let precious = outside.join("SKILL.md");
+    put(&precious, "precious");
+    let before = fs::metadata(&precious).unwrap();
+    for (folder, option) in [
+        (".claude/skills", "claude"),
+        (".agents/skills", "codex"),
+        (".gemini/config/skills", "antigravity"),
+    ] {
+        let skill = lab.home.join(folder).join("lyot");
+        for whole in [true, false] {
+            if whole {
+                fs::create_dir_all(skill.parent().unwrap()).unwrap();
+                symlink(&outside, &skill).unwrap();
+            } else {
+                fs::create_dir_all(&skill).unwrap();
+                symlink(&precious, skill.join("SKILL.md")).unwrap();
+            }
+            for command in ["install", "uninstall"] {
+                lab.refused(&["skill", command, "--force", "--agent", option]);
+                // One bad place stops the good ones as well.
+                lab.refused(&["skill", command, "--force", "--agent", "all"]);
+            }
+            assert_eq!(lab.states(&["status", "--agent", option]), ["blocked"]);
+            if whole {
+                assert!(skill.is_symlink());
+                fs::remove_file(&skill).unwrap();
+            } else {
+                assert!(skill.join("SKILL.md").is_symlink());
+                fs::remove_dir_all(&skill).unwrap();
+            }
+        }
+    }
+    // A second name for the same file is not a link to follow: only this name changes.
+    let named = lab.home.join(CLAUDE);
+    for command in ["install", "uninstall"] {
+        fs::create_dir_all(named.parent().unwrap()).unwrap();
+        fs::hard_link(&precious, &named).unwrap();
+        lab.ok(&["skill", command, "--force", "--agent", "claude"]);
+        let _ = fs::remove_file(&named);
+    }
+    // In a project, no folder on the way may be a link either.
+    for place in [".claude", ".claude/skills", ".agents", ".agents/skills"] {
+        put(&outside.join("skills/lyot/SKILL.md"), "precious");
+        put(&outside.join("lyot/SKILL.md"), "precious");
+        let link = lab.project.join(place);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(&outside, &link).unwrap();
+        for command in ["install", "uninstall"] {
+            lab.refused(&["skill", command, "--force", "--project"]);
+        }
+        fs::remove_file(&link).unwrap();
+        for file in ["SKILL.md", "lyot/SKILL.md", "skills/lyot/SKILL.md"] {
+            assert_eq!(fs::read_to_string(outside.join(file)).unwrap(), "precious");
+        }
+    }
+    let after = fs::metadata(&precious).unwrap();
+    assert_eq!((after.ino(), after.len()), (before.ino(), before.len()));
+}
+
+/// A project can come from anybody, and so can the names of its folders.
+#[cfg(unix)]
+#[test]
+fn a_hostile_folder_name_cannot_change_the_screen_or_stop_the_program() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let run = |lab: &Lab, dir: &Path, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_lyot"))
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", &lab.home)
+            .output()
+            .unwrap();
+        assert!(matches!(out.status.code(), Some(0 | 2)), "{out:?}");
+        String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+    };
+    // macOS keeps no names that are not text.
+    let names: &[&[u8]] = if cfg!(target_os = "macos") {
+        &["x\u{1b}[2J\u{202e}y".as_bytes()]
+    } else {
+        &["x\u{1b}[2J\u{202e}y".as_bytes(), b"x\xff"]
+    };
+    for name in names {
+        let lab = Lab::new();
+        let dir = lab.project.join(OsStr::from_bytes(name));
+        fs::create_dir(&dir).unwrap();
+        for args in [
+            &["skill", "status", "--project"][..],
+            &["skill", "install", "--project"],
+            &["skill", "uninstall", "--project"],
+        ] {
+            let text = run(&lab, &dir, args);
+            assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text}");
+            let json = run(&lab, &dir, &[&["--json"], args].concat());
+            let out: Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(out["targets"].as_array().unwrap().len(), 2);
+        }
+        put(&dir.join(CLAUDE), "mine");
+        let text = run(&lab, &dir, &["skill", "install", "--project"]);
+        assert!(text.contains("--force"));
+        assert!(!text.contains(['\u{1b}', '\u{202e}']), "{text}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_linked_folder_at_home_is_the_owners_choice() {

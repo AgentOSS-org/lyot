@@ -399,7 +399,8 @@ function Find-Data {
   $mark = [string][System.IO.Path]::DirectorySeparatorChar
   foreach ($path in (Join-Path $lyotHome "data"), $env:LYOT_HOME) {
     if (-not $path) { continue }
-    if ($path -match '(^|[\\/])\.\.?([\\/]|$)' -or $path -match '^[A-Za-z]:([^\\/]|$)' -or
+    # A path such as \\?\C:\Users would not look like the home folder below.
+    if ($path -match '^[\\/]{2}[.?][\\/]' -or $path -match '(^|[\\/])\.\.?([\\/]|$)' -or $path -match '^[A-Za-z]:([^\\/]|$)' -or
         -not [System.IO.Path]::IsPathRooted($path)) {
       Stop-Install "the data folder $path must be a full path without . or .. in it. Nothing changed."
     }
@@ -432,12 +433,45 @@ function Remove-Files([string]$Folder, [string]$Names) {
   try { [System.IO.Directory]::Delete($Folder) } catch { }
 }
 
+# Whether Lyot made this database. SQLite starts each one with its own name, and Lyot marks its own
+# with an application_id, FK01, at byte 68.
+function Test-Database([string]$Path) {
+  $head = New-Object byte[] 72
+  $have = 0
+  try {
+    $file = New-Object System.IO.FileStream $Path, "Open", "Read", "ReadWrite, Delete"
+    try {
+      while ($have -lt 72 -and ($more = $file.Read($head, $have, 72 - $have)) -gt 0) { $have += $more }
+    } finally { $file.Dispose() }
+  } catch { return $false }
+  $text = [System.Text.Encoding]::ASCII
+  return $have -eq 72 -and [System.BitConverter]::ToString($head, 0, 16) -ceq [System.BitConverter]::ToString($text.GetBytes("SQLite format 3`0")) -and
+    [System.BitConverter]::ToString($head, 68, 4) -ceq [System.BitConverter]::ToString($text.GetBytes("FK01"))
+}
+
+# Removes the databases that Lyot made, each with the files that SQLite keeps beside it.
+function Remove-Databases([string]$Folder) {
+  $item = Get-Item -Force -LiteralPath $Folder -ErrorAction SilentlyContinue
+  if (-not $item -or -not $item.PSIsContainer -or (Test-Link $item)) { return }
+  foreach ($file in @(Get-ChildItem -Force -File -LiteralPath $Folder -ErrorAction SilentlyContinue)) {
+    if ($file.Name -notmatch '^.+\.sqlite3\z' -or (Test-Link $file) -or -not (Test-Database $file.FullName)) { continue }
+    # The database goes first. If a program still uses it, the files beside it stay too.
+    try { [System.IO.File]::Delete($file.FullName) } catch { continue }
+    foreach ($end in "-wal", "-shm", "-journal") {
+      $beside = Get-Item -Force -LiteralPath ($file.FullName + $end) -ErrorAction SilentlyContinue
+      if (-not $beside -or $beside.PSIsContainer -or (Test-Link $beside)) { continue }
+      try { [System.IO.File]::Delete($beside.FullName) } catch { }
+    }
+  }
+}
+
 function Remove-Data($Folders) {
-  # The person may keep other files there.
-  $ours = '^(.+\.sqlite3(-wal|-shm|-journal)?|setup\.lock)\z'
+  # The person may keep other files there, databases too.
   foreach ($folder in $Folders) {
-    Remove-Files (Join-Path $folder "teams") $ours
-    Remove-Files $folder $ours
+    foreach ($place in (Join-Path $folder "teams"), $folder) {
+      Remove-Databases $place
+      Remove-Files $place '^setup\.lock\z'
+    }
     if ([System.IO.Directory]::Exists($folder)) {
       Write-Host "Files that Lyot did not make, or that a running Lyot still uses, are still in $folder"
     } else {

@@ -1,6 +1,7 @@
 //! `lyot skill install`, `uninstall` and `status`. Copies the built-in guide to the folders where
 //! agents look for skills. Nothing is downloaded.
 use clap::{Args, Subcommand, ValueEnum};
+use lyot::engine;
 use rand::{RngCore, rngs::OsRng};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -90,6 +91,7 @@ enum State {
 
 #[derive(Debug, Serialize)]
 struct Target {
+    #[serde(serialize_with = "readable")]
     path: PathBuf,
     /// Who reads this folder.
     agents: &'static str,
@@ -152,6 +154,25 @@ fn folders(place: &Place, base: &Path) -> Vec<(&'static str, &'static str)> {
     found
 }
 
+/// A path for people. A folder that came with a project can have a name that would change the
+/// screen, or one that is not text.
+fn shown(path: &Path) -> String {
+    let mut text = String::new();
+    for c in path.to_string_lossy().chars() {
+        if engine::unsafe_char(c) {
+            text.extend(c.escape_unicode());
+        } else {
+            text.push(c);
+        }
+    }
+    text
+}
+
+/// JSON escapes what it has to itself. Only a name that is not text needs help.
+fn readable<S: serde::Serializer>(path: &Path, to: S) -> Result<S::Ok, S::Error> {
+    to.serialize_str(&path.to_string_lossy())
+}
+
 /// The guide with the line ends it has in the repository. A Windows checkout can change them.
 fn plain(text: &str) -> String {
     text.replace("\r\n", "\n")
@@ -165,7 +186,7 @@ fn published(text: &str) -> bool {
 fn unreadable(path: &Path) -> String {
     format!(
         "Unable to read a skill folder. Nothing changed.\nCheck {}",
-        path.display()
+        shown(path)
     )
 }
 
@@ -252,7 +273,7 @@ fn refuse(first: &str, targets: &[Target], state: State, hint: &str) -> Result<(
     let paths: Vec<_> = targets
         .iter()
         .filter(|t| t.state == state)
-        .map(|t| format!("  {}", t.path.display()))
+        .map(|t| format!("  {}", shown(&t.path)))
         .collect();
     if paths.is_empty() {
         return Ok(());
@@ -340,7 +361,7 @@ fn apply(target: &mut Target, install: bool, guide: &str, dry: bool) -> Result<(
     done.map_err(|_| {
         format!(
             "Unable to change a skill file. Places before it are done.\nCheck that you can write to {}",
-            target.path.display()
+            shown(&target.path)
         )
     })?;
     target.state = if install {
@@ -361,7 +382,7 @@ fn describe(targets: &[Target], name: &str, dry: bool) -> String {
             State::Absent => "absent",
             State::Blocked => "blocked",
         });
-        lines.push(format!("{word:<10}  {}  ({})", t.path.display(), t.agents));
+        lines.push(format!("{word:<10}  {}  ({})", shown(&t.path), t.agents));
     }
     if dry {
         lines.push("Dry run. Nothing changed.".into());

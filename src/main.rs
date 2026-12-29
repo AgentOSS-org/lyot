@@ -72,6 +72,20 @@ fn read_input() -> Result<String, String> {
     };
     read_json(io::stdin().lock(), "Unable to read stdin.", empty)
 }
+/// Opening a named pipe waits until somebody writes to it, which may be never.
+/// Give a writer that starts at the same time a moment, then stop waiting.
+fn open_soon(path: &Path) -> io::Result<File> {
+    if path.is_file() {
+        return File::open(path);
+    }
+    let (send, opened) = std::sync::mpsc::channel();
+    let path = path.to_owned();
+    // If it never returns, this thread ends with the program.
+    std::thread::Builder::new().spawn(move || send.send(File::open(path)))?;
+    opened
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|_| io::ErrorKind::TimedOut)?
+}
 /// Read a file that somebody named, as the shell would with <. Links, pipes
 /// and /dev/stdin work too. Errors never repeat the path or the contents.
 fn read_file(path: &Path) -> Result<String, String> {
@@ -80,7 +94,10 @@ fn read_file(path: &Path) -> Result<String, String> {
         return Err("That is a folder. Name one JSON file, as in lyot try data.json.".into());
     }
     let unreadable = "Unable to read that file. Check its permissions.";
-    let file = File::open(path).map_err(|e| match e.kind() {
+    let file = open_soon(path).map_err(|e| match e.kind() {
+        io::ErrorKind::TimedOut => {
+            "Nothing writes to that pipe. Start the command that fills it, then try again."
+        }
         io::ErrorKind::NotFound => "No file has that name. Check the path.",
         _ => unreadable,
     })?;
