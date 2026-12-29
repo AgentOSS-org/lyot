@@ -6,7 +6,7 @@ use super::{
     guide::{pointer, printable, record_lists, shell},
     private::{holds_secret, looks_secret},
     tokens::Tokenizer,
-    validate,
+    unsafe_char, validate,
 };
 use jiter::{Jiter, JiterError, Peek};
 use serde::Serialize;
@@ -56,6 +56,9 @@ const COMMON: [&str; 26] = [
 #[derive(Debug, Clone, Serialize)]
 pub struct Field {
     pub name: String,
+    /// The name is longer than a filter accepts, so this is only its start.
+    #[serde(skip_serializing_if = "is_false")]
+    pub shortened: bool,
     pub tokens: usize,
     /// How many records have it. If some lack it, --keep needs a ? after it.
     pub records: usize,
@@ -74,6 +77,24 @@ pub struct Field {
 #[allow(clippy::trivially_copy_pass_by_ref)] // Serde passes a reference.
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(flag: &bool) -> bool {
+    !flag
+}
+
+/// Up to this many bytes, --keep takes a name.
+const LONGEST: usize = 256;
+
+/// The start of a long name, and a mark that there is more. It fits the column
+/// of names on a screen.
+pub fn shorten(name: &str) -> String {
+    const SHOWN: usize = 37;
+    let mut start: String = name.chars().take(SHOWN).collect();
+    if start.len() < name.len() {
+        start.push('…');
+    }
+    start
 }
 
 /// A command and the size of exactly what it prints.
@@ -169,7 +190,16 @@ pub fn costs(input: &str) -> Result<Costs, String> {
     let mut fields: Vec<_> = seen.into_iter().map(|s| s.field).collect();
     fields.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.name.cmp(&b.name)));
     let total: usize = fields.iter().map(|f| f.tokens).sum();
-    fields.retain(|f| printable(&f.name));
+    // A long name can hold most of the input, so it is listed all the same.
+    fields.retain(|f| !f.name.is_empty() && !f.name.chars().any(unsafe_char));
+    for field in fields.iter_mut().filter(|f| !printable(&f.name)) {
+        field.inside_unlisted += field.inside.len();
+        field.inside.clear();
+        if field.name.len() > LONGEST {
+            field.name = shorten(&field.name);
+            field.shortened = true;
+        }
+    }
     fields.truncate(LISTED);
     out.unlisted_tokens = total - fields.iter().map(|f| f.tokens).sum::<usize>();
     out.fields = fields;
@@ -669,6 +699,7 @@ impl Field {
     fn new(name: &str) -> Self {
         Self {
             name: name.to_owned(),
+            shortened: false,
             tokens: 0,
             records: 0,
             inside: Vec::new(),
