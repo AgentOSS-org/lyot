@@ -116,8 +116,13 @@ class Computer:
             tools.mkdir()
             curl = tools / "curl"
             curl.write_text(f"""#!/bin/sh
-while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done
-exec cp "{self.site}/${{1#https://get.lyot.dev/}}" "$out"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out=$2; shift ;;
+        https://get.lyot.dev/*) echo "$1"; cp "{self.site}/${{1#https://get.lyot.dev/}}" "$out" || exit 22 ;;
+    esac
+    shift
+done
 """)
             curl.chmod(0o755)
             self.bin, self.data = self.home / ".local/bin", self.home / ".local/share/lyot"

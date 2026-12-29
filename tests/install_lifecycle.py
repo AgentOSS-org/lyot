@@ -198,29 +198,43 @@ def exercise(root):
     curl = root / "curl"
     curl.write_text("""#!/bin/sh
 set -eu
-origin=https://get.lyot.dev
-if [ "$2" = --config ]; then
-    test "$1" = -q
-    test "$3" = "$CURL_HOME/.curlrc"
-    grep -qx 'header = "X-Fixture: staging"' "$3"
-    origin=https://staging-get.lyot.dev
-    shift 3
-    set -- -q "$@"
-fi
-test "$1 $2 $3 $4 $5 $6" = "-q -fsS --proto =https --tlsv1.2 -o"
-test "$8 $9 ${10}" = "--connect-timeout 20 --max-time"
-test "${12} ${13} ${14} ${15} ${16}" = "--speed-time 30 --speed-limit 100 --max-filesize"
-# Seconds and bytes: generous for the archive, small for the lists and signatures.
-case "${18}" in
-    *.tar.gz) test "${11} ${17}" = "1800 268435456" ;;
-    *) test "${11} ${17}" = "120 4194304" ;;
-esac
-# The shell's own limit on the size of the file, in blocks of 512 bytes or of 1024.
-case "$(ulimit -f)" in "$((${17} / 512))" | "$((${17} / 1024))") ;; *) exit 1 ;; esac
-case "${18}" in
-    "$origin"/*) cp "$HOME/site/${18#"$origin"/}" "$7" ;;
-    *) exit 1 ;;
-esac
+test "$1 $2" = "-q --fail-early"
+shift 2
+most=0 files=0
+# The shell's own limit on the size of a file, in blocks of 512 bytes or of 1024.
+blocks=$(ulimit -f)
+while :; do
+    origin=https://get.lyot.dev
+    if [ "$1" = --config ]; then
+        test "$2" = "$CURL_HOME/.curlrc"
+        grep -qx 'header = "X-Fixture: staging"' "$2"
+        origin=https://staging-get.lyot.dev
+        shift 2
+    fi
+    # Every file names all of its limits, because --next forgets those of the file before it.
+    test "$1 $2 $3 $4 $5" = "-fsS --proto =https --tlsv1.2 -o"
+    test "$7 $8 $9" = "--connect-timeout 10 --max-time"
+    test "${11} ${12} ${13} ${14} ${15}" = "--speed-time 30 --speed-limit 100 --max-filesize"
+    test "${17} ${18}" = "-w %{url_effective}\\n"
+    # Seconds and bytes: small for the lists and signatures, the signed size and a little for the archive.
+    case "${19}" in
+        *.tar.gz) test "${10}" = 1800; test "${16}" -gt 4194304; test "${16}" -lt 5000000 ;;
+        *) test "${10} ${16}" = "120 4194304" ;;
+    esac
+    [ "${16}" -le "$most" ] || most=${16}
+    echo "${19}"
+    case "${19}" in
+        "$origin"/*) cp "$HOME/site/${19#"$origin"/}" "$6" ;;
+        *) exit 1 ;;
+    esac
+    files=$((files + 1))
+    shift 19
+    [ $# -gt 0 ] || break
+    test "$1" = --next
+    shift
+done
+test "$files" = 2 || test "$files" = 3
+case "$blocks" in "$(((most + 511) / 512))" | "$(((most + 511) / 1024))" | "$(((most + 1023) / 1024))") ;; *) exit 1 ;; esac
 """)
     curl.chmod(0o700)
     dest = root / "private bin"
