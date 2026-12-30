@@ -390,7 +390,7 @@ fn native_jsonl_works_in_try_filter_file_and_hook() {
 
     // `lyot try` handles JSONL directly.
     let tried = lab.ok(&["try"], &jsonl);
-    assert!(tried.contains("12 records."), "{tried}");
+    assert!(tried.contains("12 records (JSONL)."), "{tried}");
 
     // Direct filtering on JSONL stdin and file.
     let filtered = lab.ok(

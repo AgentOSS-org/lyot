@@ -1,6 +1,7 @@
 //! Zero-config PostToolUse hook for coding agents (`lyot hook install|status|uninstall|claude`).
-//! Intercepts oversized JSON/JSONL tool outputs before they flood context, caches them locally,
-//! and returns a compact field-cost card with ready-to-run `lyot replay` / `lyot show` commands.
+//! Intercepts oversized structured tool outputs (JSON, JSONL, YAML, XML, TOML, CSV, TSV) before
+//! they flood context, caches them locally, and returns a compact field-cost card with
+//! ready-to-run `lyot replay` / `lyot show` commands.
 use crate::{engine, read_file, read_input, store::Store};
 use clap::{Args, Subcommand};
 use rand::{RngCore, rngs::OsRng};
@@ -29,7 +30,7 @@ const CLAUDE_MATCHER: &str = "Bash|PowerShell|mcp__.*";
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Install the automatic large-JSON hook for Claude Code.
+    /// Install the automatic large-payload hook for Claude Code.
     #[command(
         after_help = "Adds a PostToolUse hook to ~/.claude/settings.json (or .claude/settings.local.json
 with --project). Existing settings and other hooks are preserved.
@@ -58,7 +59,7 @@ pub struct Place {
 pub struct Install {
     #[command(flatten)]
     pub place: Place,
-    /// Intercept JSON/JSONL outputs at or above this token count (default: 2500).
+    /// Intercept structured outputs at or above this token count (default: 2500).
     #[arg(long, default_value_t = DEFAULT_MIN_TOKENS, value_parser = clap::value_parser!(u32).range(100..=1_000_000))]
     pub min_tokens: u32,
     /// Explicit path to the `lyot` executable to put in settings.json.
@@ -80,7 +81,7 @@ pub struct Uninstall {
 
 #[derive(Debug, Args)]
 pub struct Run {
-    /// Intercept JSON/JSONL outputs at or above this token count.
+    /// Intercept structured outputs at or above this token count.
     #[arg(long, default_value_t = DEFAULT_MIN_TOKENS, value_parser = clap::value_parser!(u32).range(100..=1_000_000))]
     pub min_tokens: u32,
 }
@@ -382,7 +383,7 @@ fn install(args: &Install, cache_hours: u32, machine: bool) -> Result<String, St
         serde_json::to_string(&report).map_err(|_| "Unable to serialize status.".into())
     } else {
         Ok(format!(
-            "Claude Code PostToolUse hook {action} in {}\nIntercepts JSON/JSONL tool output >= {} tokens (cached locally for {cache_hours}h).\nStart a new Claude Code session to activate. Remove with: lyot hook uninstall{}",
+            "Claude Code PostToolUse hook {action} in {}\nIntercepts structured tool output (JSON, JSONL, YAML, XML, TOML, CSV) >= {} tokens (cached locally for {cache_hours}h).\nStart a new Claude Code session to activate. Remove with: lyot hook uninstall{}",
             report.path,
             args.min_tokens,
             if args.place.project { " --project" } else { "" }
@@ -710,18 +711,19 @@ fn render_card(
     cache_hours: u32,
 ) -> String {
     let mut out = String::new();
+    let fmt = costs.input_format.unwrap_or("JSON");
     match (run_id, persisted) {
         (Some(id), _) => {
             let _ = writeln!(
                 out,
-                "[Lyot intercepted a {}-token JSON response, cached locally as run {id} ({cache_hours}h)]",
+                "[Lyot intercepted a {}-token {fmt} response, cached locally as run {id} ({cache_hours}h)]",
                 format_commas(costs.input_tokens)
             );
         }
         (None, Some(path)) => {
             let _ = writeln!(
                 out,
-                "[Lyot intercepted a {}-token JSON response, saved at {}]",
+                "[Lyot intercepted a {}-token {fmt} response, saved at {}]",
                 format_commas(costs.input_tokens),
                 path.display()
             );
@@ -853,7 +855,8 @@ fn render_card(
             format!("{}/0/FIELD", costs.rows)
         };
         let _ = writeln!(out, "Single path: lyot show {id} {sample_ptr}");
-        let _ = write!(out, "Full JSON:   lyot raw {id}");
+        let label = format!("Full {fmt}:");
+        let _ = write!(out, "{label:<13}lyot raw {id}");
     } else if let Some(path) = persisted {
         let quoted = engine::shell(&path.to_string_lossy());
         let _ = writeln!(
@@ -954,8 +957,7 @@ fn run_claude(args: &Run, cache_hours_opt: Option<u32>, workspace: &str) -> Resu
         .filter(|&h| h <= 720)
         .unwrap_or_else(|| cache_hours_opt.unwrap_or(DEFAULT_CACHE_HOURS));
 
-    let trimmed = extracted.text().trim_start();
-    if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
+    if !engine::looks_structured_for_hook(extracted.text()) {
         return Ok(String::new());
     }
     // 1 token is at least 1 byte, so shorter payloads can never meet min_tokens.

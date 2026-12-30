@@ -7,11 +7,12 @@ pub fn present(opts: &Cli, db: &Store, source: &str, introduce: bool) -> Result<
     let stamp = snapshot.stamp();
     let profile = snapshot.profile.map(|n| n.profile).unwrap_or_default();
     let input = read_input()?;
-    let (out, introduced) = engine::present(
+    let (out, introduced) = engine::present_as(
         &input,
         &profile,
         snapshot.guard.as_ref().map(|g| &g.shape),
         introduce,
+        opts.input.unwrap_or_default(),
     )
     .map_err(|e| engine::drifted(e, source))?;
     // An unattended host must opt into payload retention independently.

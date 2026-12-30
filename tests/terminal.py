@@ -188,7 +188,7 @@ class Terminal(unittest.TestCase):
         jsonl = subprocess.run([BIN, "try"], env=self.env, input=b'{"a":1}\n{"a":2}\n',
                                capture_output=True, timeout=30)
         self.assertEqual(jsonl.returncode, 0, jsonl.stderr.decode())
-        self.assertIn("2 records.", jsonl.stdout.decode())
+        self.assertIn("2 records (JSONL).", jsonl.stdout.decode())
         # Typed without a pipe, it answers instead of waiting for input.
         for args in (("try",), ("try", "-")):
             self.assertIn("your-command | lyot try", self.screen(*args, status=2))

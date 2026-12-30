@@ -314,7 +314,7 @@ impl<'a> Node<'a> {
 /// If `input` is newline-delimited JSON (two or more non-empty lines, each a standalone
 /// JSON object or array), wrap them into a single JSON array string within `INPUT_LIMIT`.
 /// Returns `None` in O(1) for single-line JSON and normal pretty-printed JSON.
-fn jsonl_array(input: &str) -> Option<String> {
+pub(super) fn jsonl_array(input: &str) -> Option<String> {
     let mut non_empty = input.lines().map(str::trim).filter(|l| !l.is_empty());
     let first = non_empty.next()?;
     let second = non_empty.next()?;
@@ -352,14 +352,6 @@ fn jsonl_array(input: &str) -> Option<String> {
     }
     out.push(']');
     Some(out)
-}
-
-/// Normalize newline-delimited JSON (JSONL/NDJSON) to a JSON array when needed.
-pub(super) fn prepare(input: &str) -> Cow<'_, str> {
-    match jsonl_array(input) {
-        Some(joined) => Cow::Owned(joined),
-        None => Cow::Borrowed(input),
-    }
 }
 
 fn syntax(p: &Jiter<'_>) -> String {

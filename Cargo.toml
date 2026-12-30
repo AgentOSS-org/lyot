@@ -57,13 +57,17 @@ miniz_oxide = "0.9"
 serde_urlencoded = "0.7"
 axum = { version = "0.8", default-features = false, features = ["http1","tokio","json","query"] }
 clap = { version = "4.6", features = ["derive"] }
+csv = "1.4"
 jiter = { version = "0.21", default-features = false }
+quick-xml = "0.43"
 rand = { version = "0.8", default-features = false, features = ["getrandom"] }
 rusqlite = { version = "0.44", features = ["backup","bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 subtle = "2.6"
 tokio = { version = "1", features = ["macros","net","rt-multi-thread","signal","time","sync"] }
+toml = "1.2"
+yaml-rust2 = "0.13"
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs","process","termios"] }
 signal-hook = "0.4"

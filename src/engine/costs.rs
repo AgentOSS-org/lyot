@@ -2,7 +2,8 @@
 //! filter to start from. Only key names leave this module, never values.
 use super::{
     Profile, Request, bare, check_size,
-    document::{self, Fields, Node},
+    document::{Fields, Node},
+    format::{self, Detected, InputFormat},
     guide::{pointer, printable, record_lists, shell},
     private::{holds_secret, looks_secret},
     tokens::Tokenizer,
@@ -110,6 +111,8 @@ pub struct Suggestion {
 /// `fields`, `unlisted_tokens` and `outside_tokens` add up to `input_tokens`.
 #[derive(Debug, Serialize)]
 pub struct Costs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_format: Option<&'static str>,
     pub input_tokens: usize,
     pub rows: String,
     pub records: usize,
@@ -146,19 +149,32 @@ struct Seen<'a> {
 
 /// Lyot picks the records.
 pub fn costs(input: &str) -> Result<Costs, String> {
-    costs_at(input, None)
+    costs_as(input, None, InputFormat::Auto)
 }
 
 /// Lyot picks the records, unless `rows` points at them.
 pub fn costs_at(input: &str, rows: Option<&str>) -> Result<Costs, String> {
-    check_size(input)?;
-    let prepared = document::prepare(input);
-    let input = prepared.as_ref();
+    costs_as(input, rows, InputFormat::Auto)
+}
+
+/// Lyot picks the records using an explicit or auto-detected input format.
+pub fn costs_as(raw_input: &str, rows: Option<&str>, hint: InputFormat) -> Result<Costs, String> {
+    check_size(raw_input)?;
+    let norm = format::normalize(raw_input, hint)?;
+    let input = norm.json.as_ref();
     let doc = Node::parse(input)?;
     let tokenizer = Tokenizer::O200k;
     let starts = tokenizer.starts(input)?;
+    let json_tokens = starts.len();
+    let raw_tokens = if norm.format == Detected::Json {
+        json_tokens
+    } else {
+        tokenizer.count(raw_input)?
+    };
+    let input_format = (norm.format != Detected::Json).then_some(norm.format.label());
     let mut out = Costs {
-        input_tokens: starts.len(),
+        input_format,
+        input_tokens: raw_tokens,
         rows: String::new(),
         records: 0,
         other_lists: Vec::new(),
@@ -166,7 +182,7 @@ pub fn costs_at(input: &str, rows: Option<&str>) -> Result<Costs, String> {
         field_count: 0,
         fields: Vec::new(),
         unlisted_tokens: 0,
-        outside_tokens: starts.len(),
+        outside_tokens: raw_tokens,
         suggestion: None,
         reshape: None,
         note: None,
@@ -188,21 +204,34 @@ pub fn costs_at(input: &str, rows: Option<&str>) -> Result<Costs, String> {
     };
     let lost = "Unable to measure the fields of this input.";
     let spans = spans(input, &path, keyed.is_some()).map_err(|_| lost)?;
-    let seen = measure(input, &spans, &starts, &data(&doc, &path)).ok_or(lost)?;
+    let mut seen = measure(input, &spans, &starts, &data(&doc, &path)).ok_or(lost)?;
+    if raw_tokens != json_tokens {
+        scale_tokens(&mut seen, raw_tokens, json_tokens);
+    }
     out.rows = pointer(&path);
     out.records = records;
     (out.other_lists, out.outside_keys) = beside(&doc, &path);
     out.field_count = seen.len();
-    out.outside_tokens -= seen.iter().map(|s| s.field.tokens).sum::<usize>();
+    let field_total: usize = seen.iter().map(|s| s.field.tokens).sum();
+    out.outside_tokens = raw_tokens.saturating_sub(field_total);
 
     let request = Request {
-        input,
+        input: raw_input,
         doc,
         tokenizer,
-        input_tokens: Some(starts.len()),
+        input_tokens: Some(raw_tokens),
     };
     if let Some(name) = keyed {
-        out.reshape = Some(reshape(&path, &name)?);
+        let mut cmd = reshape(&path, &name)?;
+        if !norm.format.is_json_family() {
+            let input_flag = if hint != InputFormat::Auto {
+                format!("--input {} ", hint.cli_name())
+            } else {
+                String::new()
+            };
+            cmd = format!("lyot {input_flag}--format json | {cmd}");
+        }
+        out.reshape = Some(cmd);
         out.note = Some(format!(
             "Each entry is a record, not a field. Keeping a few would hide the rest, so turn them into a list first. This needs jq and saves each entry's name as \"{name}\":"
         ));
@@ -212,7 +241,7 @@ pub fn costs_at(input: &str, rows: Option<&str>) -> Result<Costs, String> {
             None => "This is already short, so a filter would save very little.".into(),
         });
     } else {
-        (out.suggestion, out.note) = suggest(&request, &out.rows, records, &seen)?;
+        (out.suggestion, out.note) = suggest(&request, &out.rows, records, &seen, hint)?;
     }
 
     let mut fields: Vec<_> = seen.into_iter().map(|s| s.field).collect();
@@ -232,6 +261,54 @@ pub fn costs_at(input: &str, rows: Option<&str>) -> Result<Costs, String> {
     out.unlisted_tokens = total - fields.iter().map(|f| f.tokens).sum::<usize>();
     out.fields = fields;
     Ok(out)
+}
+
+/// Proportionally map field token shares from canonical JSON back onto the raw
+/// original format's exact token count while preserving `sum(fields) <= raw_tokens`.
+fn scale_tokens(seen: &mut [Seen<'_>], raw_tokens: usize, json_tokens: usize) {
+    if raw_tokens == json_tokens || json_tokens == 0 {
+        return;
+    }
+    let scale = |n: usize| -> usize {
+        if n == 0 || raw_tokens == 0 {
+            return 0;
+        }
+        let scaled = (u128::from(n as u64) * u128::from(raw_tokens as u64)
+            + u128::from(json_tokens as u64) / 2)
+            / u128::from(json_tokens as u64);
+        usize::try_from(scaled).unwrap_or(raw_tokens).max(1)
+    };
+    for s in seen.iter_mut() {
+        s.field.tokens = scale(s.field.tokens);
+        for inner in &mut s.field.inside {
+            inner.tokens = scale(inner.tokens).min(s.field.tokens);
+        }
+    }
+    let sum: usize = seen.iter().map(|s| s.field.tokens).sum();
+    if sum > raw_tokens {
+        let mut excess = sum - raw_tokens;
+        let mut order: Vec<usize> = (0..seen.len()).collect();
+        order.sort_by_key(|&i| std::cmp::Reverse(seen[i].field.tokens));
+        while excess > 0 {
+            let mut changed = false;
+            for &i in &order {
+                if excess == 0 {
+                    break;
+                }
+                if seen[i].field.tokens > 0 {
+                    seen[i].field.tokens -= 1;
+                    excess -= 1;
+                    changed = true;
+                    for inner in &mut seen[i].field.inside {
+                        inner.tokens = inner.tokens.min(seen[i].field.tokens);
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
 }
 
 /// What else is there, so that nobody takes the chosen records for all of it.
@@ -794,7 +871,12 @@ fn pick(
     withheld: &HashSet<&str>,
 ) -> Vec<String> {
     let rank = |s: &Seen<'_>| {
-        let name = s.field.name.to_lowercase();
+        let name = s
+            .field
+            .name
+            .strip_prefix('@')
+            .unwrap_or(&s.field.name)
+            .to_lowercase();
         COMMON.iter().position(|c| *c == name)
     };
     // A field that some records lack is written with a mark, as in note?.
@@ -874,6 +956,7 @@ fn suggest(
     rows: &str,
     records: usize,
     seen: &[Seen<'_>],
+    hint: InputFormat,
 ) -> Result<(Option<Suggestion>, Option<String>), String> {
     let target = match request.doc.at(rows) {
         Some(Node::Array(items)) => items.as_slice(),
@@ -908,6 +991,9 @@ fn suggest(
         {
             let output_tokens = view.output_tokens;
             let mut argv = vec!["lyot".to_owned(), "--stats".into()];
+            if hint != InputFormat::Auto {
+                argv.extend(["--input".into(), hint.cli_name().into()]);
+            }
             if !rows.is_empty() {
                 argv.extend(["--rows".into(), rows.into()]);
             }
@@ -936,10 +1022,14 @@ fn suggest(
         ..Profile::default()
     };
     let view = request.render_for(&compact, false).ok();
-    let argv = ["lyot", "--stats", "--format", "compact"].map(str::to_owned);
+    let mut argv = vec!["lyot".to_owned(), "--stats".into()];
+    if hint != InputFormat::Auto {
+        argv.extend(["--input".into(), hint.cli_name().into()]);
+    }
+    argv.extend(["--format".into(), "compact".into()]);
     Ok((
         view.filter(|v| worthwhile(v.output_tokens))
-            .map(|v| Suggestion::new(argv.into(), Vec::new(), v.output_tokens)),
+            .map(|v| Suggestion::new(argv, Vec::new(), v.output_tokens)),
         Some(reason.into()),
     ))
 }

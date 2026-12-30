@@ -355,9 +355,13 @@ pub(super) fn dotted(path: &str) -> Option<String> {
 
 impl Shape {
     pub fn inspect(input: &str) -> Result<Self, String> {
+        Self::inspect_as(input, super::format::InputFormat::Auto)
+    }
+
+    pub fn inspect_as(input: &str, hint: super::format::InputFormat) -> Result<Self, String> {
         check_size(input)?;
-        let prepared = super::document::prepare(input);
-        Self::of(&Node::parse(&prepared)?)
+        let norm = super::format::normalize(input, hint)?;
+        Self::of(&Node::parse(&norm.json)?)
     }
 
     pub(super) fn of(doc: &Node<'_>) -> Result<Self, String> {

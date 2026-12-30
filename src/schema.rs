@@ -4,10 +4,10 @@ use crate::{
     args::Attribution,
     encoded,
     engine::{
-        self, Profile,
+        self, InputFormat, Profile,
         contract::{Drift, NESTED, Shape, UNFIXED},
     },
-    explain, read_input,
+    explain_as, read_input,
     store::{self, Stamp, Store},
 };
 use clap::Subcommand;
@@ -106,8 +106,9 @@ fn check(stamp: Stamp, guard: Option<i64>, version: Option<i64>) -> Result<(), S
     Ok(())
 }
 
-fn measure(input: &str, p: &Profile) -> Result<Value, String> {
-    let out = engine::preview_guarded(input, p).map_err(|e| explain(input, p, e))?;
+fn measure(input: &str, p: &Profile, hint: InputFormat) -> Result<Value, String> {
+    let out =
+        engine::preview_guarded_as(input, p, hint).map_err(|e| explain_as(input, p, e, hint))?;
     Ok(
         json!({"input":out.input_tokens,"output":out.output_tokens,"tokenizer":p.tokenizer,"format":out.format}),
     )
@@ -115,12 +116,12 @@ fn measure(input: &str, p: &Profile) -> Result<Value, String> {
 
 // Only suggest another rendering of an explicit column selection. JSON
 // framing may change, so never adopt the cheapest one automatically.
-fn smaller_view(input: &str, p: &Profile, measured: &Value) -> Option<Value> {
+fn smaller_view(input: &str, p: &Profile, measured: &Value, hint: InputFormat) -> Option<Value> {
     if p.keep.is_empty() || !matches!(p.format.as_str(), "compact" | "lines" | "table") {
         return None;
     }
     let cost = measured["output"].as_u64()?;
-    let best = engine::benchmark(input, p)
+    let best = engine::benchmark_as(input, p, hint)
         .ok()?
         .into_iter()
         .filter(|item| matches!(item.format.as_str(), "compact" | "lines" | "table"))
@@ -136,6 +137,7 @@ fn suggestion(
     new: &Shape,
     p: &Profile,
     input: &str,
+    hint: InputFormat,
 ) -> Option<Value> {
     if diff.count != 2 || diff.truncated {
         return None;
@@ -151,7 +153,7 @@ fn suggestion(
     };
     let (from, to) = (key("missing")?, key("added")?);
     let (_, fixed) = old.rename(new, p, &from, &to).ok()?;
-    let tokens = measure(input, &fixed).ok()?;
+    let tokens = measure(input, &fixed, hint).ok()?;
     Some(json!({"from":from,"to":to,"tokens":tokens,"requires_meaning_check":true}))
 }
 
@@ -201,7 +203,12 @@ pub fn unmatched(db: &Store, source: &str) -> Result<Option<String>, String> {
     }))
 }
 
-pub fn execute(db: &Store, cmd: &Command, machine: bool) -> Result<String, String> {
+pub fn execute(
+    db: &Store,
+    cmd: &Command,
+    hint: InputFormat,
+    machine: bool,
+) -> Result<String, String> {
     let source = match cmd {
         Command::History { source } => return encoded(&db.guard_history(source)?, machine),
         Command::Forget { source, guard, yes } => {
@@ -249,8 +256,8 @@ pub fn execute(db: &Store, cmd: &Command, machine: bool) -> Result<String, Strin
         check(stamp, Some(guard.unwrap_or(0)), *expected)?;
         let mut metadata = note(attribution, "learn")?;
         let input = read_input()?;
-        let shape = engine::learn_shape(&input, profile)?;
-        let sample = measure(&input, profile)?;
+        let shape = engine::learn_shape_as(&input, profile, hint)?;
+        let sample = measure(&input, profile, hint)?;
         metadata["sample"] = sample.clone();
         let mut result = db.install_guard(source, stamp, &shape, None, metadata)?;
         result["sample"] = sample;
@@ -266,18 +273,25 @@ pub fn execute(db: &Store, cmd: &Command, machine: bool) -> Result<String, Strin
         }
         Command::Diff { .. } => {
             let input = read_input()?;
-            let actual = Shape::inspect(&input)?;
+            let actual = Shape::inspect_as(&input, hint)?;
             let drift = current.shape.diff(&actual);
-            let tokens = measure(&input, profile);
+            let tokens = measure(&input, profile, hint);
             result["compatible"] = json!(drift.count == 0 && tokens.is_ok());
             result["observed"] = json!(actual.fingerprint()?);
             result["drift"] = json!(drift);
-            result["rename_candidate"] =
-                json!(suggestion(&drift, &current.shape, &actual, profile, &input));
+            result["rename_candidate"] = json!(suggestion(
+                &drift,
+                &current.shape,
+                &actual,
+                profile,
+                &input,
+                hint
+            ));
             match tokens {
                 Ok(sample) => {
                     if drift.count == 0 {
-                        result["smaller_view"] = json!(smaller_view(&input, profile, &sample));
+                        result["smaller_view"] =
+                            json!(smaller_view(&input, profile, &sample, hint));
                     }
                     result["sample"] = sample;
                 }
@@ -295,12 +309,12 @@ pub fn execute(db: &Store, cmd: &Command, machine: bool) -> Result<String, Strin
         } => {
             check(stamp, *guard, *expected)?;
             let input = read_input()?;
-            let actual = Shape::inspect(&input)?;
+            let actual = Shape::inspect_as(&input, hint)?;
             let (shape, fixed) = current
                 .shape
                 .rename(&actual, profile, from, to)
                 .map_err(|e| by_hand(e, source, stamp, profile, from, to))?;
-            let tokens = measure(&input, &fixed)?;
+            let tokens = measure(&input, &fixed, hint)?;
             if *apply {
                 let mut metadata = note(attribution, "repair")?;
                 metadata["mapping"] = json!({"from":from,"to":to});
