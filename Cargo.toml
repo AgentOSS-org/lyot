@@ -71,7 +71,7 @@ signal-hook = "0.4"
 # Exactly this version, so that an older lyot never gets a newer lyot-windows. Raise both together.
 lyot-windows = { path = "crates/lyot-windows", version = "=0.1.7" }
 [dev-dependencies]
-fancy-regex = "0.19.2"
+fancy-regex = "0.22.0"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 regex-syntax = "0.8.12"
 tempfile = "3.27"
