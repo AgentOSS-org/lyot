@@ -17,7 +17,7 @@ use axum::{
 use serde_json::{Value, json};
 use std::{
     io::Write,
-    net::{IpAddr, Ipv4Addr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -40,9 +40,13 @@ struct Team {
     instance: Option<String>,
 }
 /// With a claim it serves in the background, and `team stop` can end it.
+///
+/// The address only says where connections may come from. Whatever it is, browsers have to use
+/// the loopback address of this port or the public one, so a container needs its port published
+/// under the same number.
 pub(super) fn serve(
     project: &str,
-    port: u16,
+    address: SocketAddr,
     public: Option<&str>,
     claim: Option<Claim>,
 ) -> Result<(), String> {
@@ -63,10 +67,14 @@ pub(super) fn serve(
         .build()
         .map_err(|_| "Cannot start runtime.")?
         .block_on(async {
-            let socket = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            let socket = tokio::net::TcpListener::bind(address)
                 .await
                 .map_err(|e| format!("Cannot listen on the selected team port: {e}."))?;
-            let addr = socket.local_addr().map_err(|_| "Cannot read team port.")?;
+            let port = socket
+                .local_addr()
+                .map_err(|_| "Cannot read team port.")?
+                .port();
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
             let shutdown = lyot::os::shutdown().map_err(|_| "Cannot handle shutdown.")?;
             let asked = claim.as_ref().map(Claim::asked);
             let shutdown = async move {

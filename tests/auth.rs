@@ -112,7 +112,10 @@ impl Team {
         reply["token"].as_str().unwrap().to_owned()
     }
     fn serve(&mut self, extra: &[&str]) {
-        let args = [&["team", "serve", "--port", "0"], extra].concat();
+        self.serve_at(&["--port", "0"], extra);
+    }
+    fn serve_at(&mut self, place: &[&str], extra: &[&str]) {
+        let args = [&["team", "serve"], place, extra].concat();
         let mut child = self
             .command(&args)
             .stderr(Stdio::inherit())
@@ -688,6 +691,44 @@ fn a_public_https_address_gets_secure_cookies() {
         )
         .contains("https://HOST")
     );
+}
+
+/// In a container the service has to accept connections from outside of it. Which addresses a
+/// browser may use stays the same.
+#[test]
+fn a_wider_listener_still_takes_only_its_own_addresses() {
+    let mut team = Team::new();
+    team.user("casey", "admin");
+    team.serve_at(
+        &["--listen", "0.0.0.0:0"],
+        &["--public-url", "https://team.example.test"],
+    );
+    let port = team
+        .host
+        .strip_prefix("127.0.0.1:")
+        .expect("the loopback address");
+    assert_ne!(port, "0");
+    let body = json!({"handle":"casey","password":password()}).to_string();
+    let ask = |host: &str, origin: &str| {
+        let fields = [("Host", host), ("Origin", origin)];
+        team.raw("POST", "auth/login", &fields, &body).status
+    };
+    assert_eq!(ask(&team.host, &format!("http://{}", team.host)), 200);
+    assert_eq!(ask("team.example.test", "https://team.example.test"), 200);
+    for host in [
+        format!("0.0.0.0:{port}"),
+        format!("192.0.2.1:{port}"),
+        "127.0.0.1:1".into(),
+    ] {
+        assert_eq!(ask(&host, &format!("http://{host}")), 403, "{host}");
+    }
+    for wrong in [
+        &["serve", "--listen", "0.0.0.0:0", "--port", "0"][..],
+        &["serve", "--listen", "0.0.0.0"],
+        &["start", "--listen", "0.0.0.0:0"],
+    ] {
+        assert!(team.refused(wrong, "").contains("--listen"), "{wrong:?}");
+    }
 }
 
 /// The team tables exactly as 0.1.5 made them.

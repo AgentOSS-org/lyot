@@ -25,7 +25,7 @@ macos_targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 windows_targets = ["x86_64-pc-windows-msvc"]
 macos_bins = ["lyot", "lyot-server"]
 windows_bins = ["lyot.exe", "lyot-server.exe"]
-linux_targets = ["x86_64-unknown-linux-gnu"]
+linux_targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 linux_bins = ["lyot", "lyot-server"]
 cargo_packages = ["lyot"]
 demo_cmd = "lyot demo"
@@ -33,16 +33,27 @@ demo_cmd = "lyot demo"
 [channels]
 r2 = true
 github_release = true
-homebrew = false
-crates_io = false
+homebrew = true
+crates_io = true
 npm = true
-docker = false
-scoop = false
+docker = true
+scoop = true
 nix = false
 pypi = true
 winget = false
 deb_rpm = false
 mcp_registry = true
+
+[channels.crates_config]
+publish_order = ["lyot-windows", "lyot"]
+binstall_crate = "lyot"
+
+[channels.docker_config]
+image = "ghcr.io/agentoss-org/lyot"
+dockerfile = "deploy/Dockerfile.release"
+prebuilt = true
+platforms = ["linux/amd64", "linux/arm64"]
+
 [channels.mcp_config]
 server_name = "dev.lyot/lyot"
 transport = "streamable-http"

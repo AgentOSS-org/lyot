@@ -9,7 +9,7 @@ TEAR_SOURCE = f"git+https://github.com/anomalyco/tear?rev={TEAR_REV}#{TEAR_REV}"
 TEAR_LICENSE = "b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021"
 
 root = Path(__file__).resolve().parents[1]
-targets=['x86_64-unknown-linux-gnu','aarch64-apple-darwin','x86_64-apple-darwin','x86_64-pc-windows-msvc']
+targets=['x86_64-unknown-linux-gnu','aarch64-unknown-linux-gnu','aarch64-apple-darwin','x86_64-apple-darwin','x86_64-pc-windows-msvc']
 cmd=['cargo','metadata','--locked','--offline','--format-version','1']
 for target in targets:cmd+=['--filter-platform',target]
 packages=json.loads(subprocess.check_output(cmd,cwd=root))['packages']

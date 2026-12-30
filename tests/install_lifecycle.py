@@ -605,9 +605,12 @@ echo >> {count}
         ("Darwin", "arm64", "0", "", "lyot-aarch64-apple-darwin.tar.gz"),
         ("Darwin", "x86_64", "", "", "lyot-x86_64-apple-darwin.tar.gz"),
         ("Darwin", "x86_64", "1", "", "lyot-aarch64-apple-darwin.tar.gz"),
-        ("Linux", "x86_64", "", "", "requires Linux x86_64 with glibc, or macOS"),
-        ("Linux", "aarch64", "", "glibc 2.39", "requires Linux x86_64 with glibc, or macOS"),
-        ("FreeBSD", "amd64", "", "", "requires Linux x86_64 with glibc, or macOS"),
+        ("Linux", "x86_64", "", "", "requires Linux with glibc on x86_64 or ARM64, or macOS"),
+        ("Linux", "aarch64", "", "glibc 2.39", "lyot-aarch64-unknown-linux-gnu.tar.gz"),
+        ("Linux", "arm64", "", "glibc 2.39", "lyot-aarch64-unknown-linux-gnu.tar.gz"),
+        ("Linux", "aarch64", "", "", "requires Linux with glibc on x86_64 or ARM64, or macOS"),
+        ("Linux", "riscv64", "", "glibc 2.39", "requires Linux with glibc on x86_64 or ARM64, or macOS"),
+        ("FreeBSD", "amd64", "", "", "requires Linux with glibc on x86_64 or ARM64, or macOS"),
         ("MINGW64_NT-10.0-26100", "x86_64", "", "", "irm https://get.lyot.dev/install.ps1 | iex"),
     ) if replaceable else ():
         uname.write_text(f'#!/bin/sh\ncase "$1" in -s) echo {system} ;; -m) echo {machine} ;; esac\n')

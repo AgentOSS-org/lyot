@@ -21,6 +21,9 @@ const UV: &str = "uv tool upgrade lyot";
 const UVX: &str = "uvx lyot@latest";
 const PIPX: &str = "pipx upgrade lyot";
 const PIP: &str = "pip install -U lyot";
+const BREW: &str = "brew upgrade lyot";
+const SCOOP: &str = "scoop update lyot";
+const CARGO: &str = "cargo install --locked lyot";
 const NOTES: &str = "https://github.com/AgentOSS-org/lyot/releases/tag/v";
 
 #[derive(Debug, Serialize)]
@@ -140,8 +143,19 @@ fn command(dir: &Path) -> Option<&'static str> {
     {
         return Some(NPM);
     }
-    // uv and pipx give each tool a folder of its own and leave a note in it.
     let home = dir.parent()?;
+    // As in /opt/homebrew/Cellar/lyot/0.1.7/bin. Homebrew links to it from its own bin folder.
+    if home
+        .parent()
+        .is_some_and(|dir| dir.ends_with("Cellar/lyot"))
+    {
+        return Some(BREW);
+    }
+    // As in scoop\apps\lyot\current. The note is Scoop's own.
+    if home.ends_with("apps/lyot") && dir.join("install.json").is_file() {
+        return Some(SCOOP);
+    }
+    // uv and pipx give each tool a folder of its own and leave a note in it.
     if home.join("uv-receipt.toml").is_file() {
         return Some(UV);
     }
@@ -165,6 +179,14 @@ fn command(dir: &Path) -> Option<&'static str> {
     }
     if dir.join(RECEIPT).is_file() {
         return Some("lyot update");
+    }
+    // cargo install and cargo binstall list what they installed. A copy built from a checkout
+    // is listed too, but with its folder in place of the registry.
+    if fs::read_to_string(home.join(".crates.toml")).is_ok_and(|list| {
+        list.lines()
+            .any(|line| line.starts_with("\"lyot ") && line.contains("(registry+"))
+    }) {
+        return Some(CARGO);
     }
     #[cfg(windows)]
     return copied(dir, |name| env::var_os(name).map(PathBuf::from));
@@ -315,7 +337,7 @@ pub fn describe(r: &Report) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{PIP, PIPX, UV, UVX, command, copied, installer, quoted, rank};
+    use super::{BREW, CARGO, PIP, PIPX, SCOOP, UV, UVX, command, copied, installer, quoted, rank};
     use std::{fs, path::Path};
 
     /// Stands in for the installer. Answers with what it was given.
@@ -400,6 +422,14 @@ exit 1"#
                 &["pyvenv.cfg", listed][..],
                 Some(UVX),
             ),
+            ("Cellar/lyot/9.9.9/bin", &[][..], Some(BREW)),
+            ("Cellar/other/9.9.9/bin", &[][..], None),
+            (
+                "scoop/apps/lyot/current",
+                &["current/install.json"][..],
+                Some(SCOOP),
+            ),
+            ("work/apps/lyot/current", &[][..], None),
             (
                 "archive-v0/x/bin",
                 &["bin/.lyot-install.json"][..],
@@ -407,6 +437,19 @@ exit 1"#
             ),
         ] {
             assert_eq!(command(&place(dir, notes)), expected, "{dir}");
+        }
+        let cargo = place("cargo/bin", &[".crates.toml"]);
+        let list = cargo.parent().unwrap().join(".crates.toml");
+        for (source, expected) in [
+            (
+                "registry+https://github.com/rust-lang/crates.io-index",
+                Some(CARGO),
+            ),
+            ("path+file:///home/zoe/lyot", None),
+        ] {
+            let entry = format!("[v1]\n\"lyot 9.9.9 ({source})\" = [\"lyot\"]\n");
+            fs::write(&list, entry).unwrap();
+            assert_eq!(command(&cargo), expected, "{source}");
         }
         let bin = place("home/.local/bin", &[]);
         for (name, note, expected) in [
