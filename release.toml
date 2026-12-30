@@ -58,4 +58,4 @@ platforms = ["linux/amd64", "linux/arm64"]
 server_name = "dev.lyot/lyot"
 transport = "streamable-http"
 remote_url = "https://mcp.lyot.dev/mcp"
-description = "Filter large JSON responses, measure token costs, and share reviewed agent rules."
+description = "Ask questions about Lyot (CLI, docs, setup). Does not filter JSON; questions are logged."
