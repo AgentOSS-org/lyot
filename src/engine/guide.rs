@@ -42,7 +42,8 @@ impl From<String> for Found {
 }
 
 fn look(input: &str, p: &Profile) -> Option<Found> {
-    let doc = Node::parse(input).ok()?;
+    let prepared = super::document::prepare(input);
+    let doc = Node::parse(&prepared).ok()?;
     let Some(target) = doc.at(&p.rows) else {
         return Some(rows(&doc, &p.rows).into());
     };

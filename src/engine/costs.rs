@@ -2,7 +2,7 @@
 //! filter to start from. Only key names leave this module, never values.
 use super::{
     Profile, Request, bare, check_size,
-    document::{Fields, Node},
+    document::{self, Fields, Node},
     guide::{pointer, printable, record_lists, shell},
     private::{holds_secret, looks_secret},
     tokens::Tokenizer,
@@ -152,7 +152,9 @@ pub fn costs(input: &str) -> Result<Costs, String> {
 /// Lyot picks the records, unless `rows` points at them.
 pub fn costs_at(input: &str, rows: Option<&str>) -> Result<Costs, String> {
     check_size(input)?;
-    let doc = Node::parse(input).map_err(|e| if by_line(input) { LINES.into() } else { e })?;
+    let prepared = document::prepare(input);
+    let input = prepared.as_ref();
+    let doc = Node::parse(input)?;
     let tokenizer = Tokenizer::O200k;
     let starts = tokenizer.starts(input)?;
     let mut out = Costs {
@@ -230,13 +232,6 @@ pub fn costs_at(input: &str, rows: Option<&str>) -> Result<Costs, String> {
     out.unlisted_tokens = total - fields.iter().map(|f| f.tokens).sum::<usize>();
     out.fields = fields;
     Ok(out)
-}
-
-const LINES: &str = "This looks like one JSON value per line, and Lyot reads one value. Join the lines first: your-command | jq -s . | lyot try";
-fn by_line(input: &str) -> bool {
-    let mut lines = input.lines().filter(|l| !l.trim().is_empty());
-    let mut object = || matches!(lines.next().map(Node::parse), Some(Ok(Node::Object(_))));
-    object() && object()
 }
 
 /// What else is there, so that nobody takes the chosen records for all of it.
@@ -1206,8 +1201,8 @@ mod tests {
         assert!(c.suggestion.is_none() && c.note.unwrap().contains("only one field"));
         let c = costs(&rows(&|i| format!(r#"{{"{}":"v{i}"}}"#, ["a", "b"][i % 2]))).unwrap();
         assert!(c.suggestion.is_none() && c.note.unwrap().contains("every record"));
-        let lines = costs("{\"a\":1}\n{\"a\":2}\n").unwrap_err();
-        assert!(lines.contains("jq -s"));
+        let lines = costs("{\"a\":1}\n{\"a\":2}\n").unwrap();
+        assert_eq!(lines.records, 2);
         assert!(costs("{\"a\":").unwrap_err().starts_with("Invalid JSON"));
     }
 }

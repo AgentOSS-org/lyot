@@ -45,7 +45,7 @@ enum Action {
         #[arg(long, default_value_t = 0)]
         port: u16,
     },
-    /// Preview the product site with a synthetic test mailbox.
+    /// Preview the product site locally.
     Site {
         #[arg(long, default_value_t = 0)]
         port: u16,

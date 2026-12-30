@@ -356,7 +356,8 @@ pub(super) fn dotted(path: &str) -> Option<String> {
 impl Shape {
     pub fn inspect(input: &str) -> Result<Self, String> {
         check_size(input)?;
-        Self::of(&Node::parse(input)?)
+        let prepared = super::document::prepare(input);
+        Self::of(&Node::parse(&prepared)?)
     }
 
     pub(super) fn of(doc: &Node<'_>) -> Result<Self, String> {

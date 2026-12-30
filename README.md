@@ -1,6 +1,6 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="https://lyot.dev/brand/mark.svg"><img src="https://lyot.dev/brand/mark.svg" alt="" width="38" height="38" align="absmiddle"></picture> Lyot
 
-Lyot filters large JSON on your computer before your coding agent reads it. Pipe any command into `lyot try` to see which fields use up your tokens, keep only the fields you need, and stop with an error if an API renames one. Works with [Claude Code, Codex, OpenCode, Cursor, Gemini CLI and Antigravity](docs/agent.md#add-the-skill).
+Lyot filters large JSON and JSONL on your computer before your coding agent reads it. Install the one-command Claude Code hook to intercept oversized JSON tool outputs automatically, or pipe any command into `lyot try` to see what each field costs in tokens. Works with [Claude Code, Codex, OpenCode, Cursor, Gemini CLI and Antigravity](docs/agent.md#add-the-skill).
 
 ## Install
 
@@ -64,7 +64,19 @@ Swap "lyot try" for this, then change --keep to the fields you need:
   filtered  ▏                                            317 tokens
 ```
 
-`lyot try` prints field names, never values, and saves nothing. Add `--save ci.runs` to keep a working filter and reuse it as `lyot ci.runs`. Run `lyot skill install` to teach your coding agents to use it.
+`lyot try` prints field names, never values, and saves nothing. Filter files directly (`lyot --keep id,name runs.json`) or pipe JSONL without `jq -s .`. Add `--save ci.runs` to keep a filter and reuse it as `lyot ci.runs`.
+
+## Protect Claude Code automatically
+
+Instead of hoping your agent remembers to filter, install the built-in `PostToolUse` hook once:
+
+```sh
+lyot hook install
+```
+
+When a Bash, PowerShell, or MCP tool returns JSON or JSONL over `2,500` tokens, Lyot caches the full response locally for an hour and hands Claude a compact field-cost card instead. Claude reads only the exact fields it needs for that task with `lyot replay <id> --keep ...`, without re-running the upstream command.
+
+Run `lyot hook status` to inspect it, `lyot hook uninstall` to remove it, or `lyot skill install` to also add the skill for Codex, OpenCode, Cursor, Gemini CLI and Antigravity. Check how much context it saved with `lyot stats`.
 
 ## When an API renames a field
 
@@ -82,16 +94,16 @@ Fields: job, state
 
 Use `--keep 'note?'` or `--where 'reason?=Evicted'` when a field is optional. More examples in the [filter cookbook](examples/recipes/README.md).
 
-## Share filters with a team
+## Optional self-hosted dashboard and workflow filters
 
-An agent proposes a filter change, a teammate reviews what the agent will read, and everyone syncs approved rules with `lyot team sync`.
+For personal token savings, run `lyot stats` or `lyot-server ui` locally. If you want org-wide token visibility or reviewed filters for fixed team workflows (like CI triage or incident runbooks), `lyot-server` runs in the background with handle + password sign-in:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/team-dark.png">
   <img src="docs/images/team.png" width="840" alt="Team review queue showing ci.release dropping from 8,826 to 41 tokens with Approve and Reject controls.">
 </picture>
 
-*Reviewing a proposed change to `ci.release`: 8,826 tokens down to 41, with the exact field diff below.*
+*Reviewing a workflow filter change on `ci.release`: 8,826 tokens down to 41, with the field diff below.*
 
 1. Create an admin account and start the background server (`lyot-server` comes with the installer):
 
@@ -100,7 +112,7 @@ An agent proposes a filter change, a teammate reviews what the agent will read, 
    lyot-server team start
    ```
 
-2. Open `http://127.0.0.1:17731/` (or tunnel with `ssh -N -L 17731:127.0.0.1:17731 user@server`). Use `team status`, `team logs` and `team stop` to manage it, or run `lyot-server open` for a solo usage dashboard. See [team server setup](docs/team.md) and [Docker deployment](docs/deploy.md#self-host-with-docker).
+2. Open `http://127.0.0.1:17731/` (or tunnel with `ssh -N -L 17731:127.0.0.1:17731 user@server`). Use `team status`, `team logs` and `team stop` to manage it. See [team server setup](docs/team.md) and [Docker deployment](docs/deploy.md#self-host-with-docker).
 
 ### Top gotchas
 

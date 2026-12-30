@@ -125,11 +125,11 @@ fn a_file_in_place_of_a_filter_says_how_to_read_it() {
         lab.refused(&["sub/a b.json"], 4)
             .contains("lyot try 'sub/a b.json'")
     );
-    assert!(
-        lab.refused(&["--keep", "name", "c.json"], 4)
-            .contains("lyot try c.json")
-    );
-    // Before the options it is a label, even for a file of that name.
+    // With filter flags, passing an existing JSON file reads and filters it directly.
+    fs::write(lab.root.join("checks.json"), CHECKS).unwrap();
+    let direct = lab.ok(&["--rows", "/checks", "--keep", "name", "checks.json"]);
+    assert!(direct.contains("lint"), "{direct}");
+    // Before the options with piped stdin, it is still a label even if a file shares the name.
     let labelled = lab.ok(&["c.json", "--rows", "/checks", "--keep", "name"]);
     assert!(labelled.contains("lint"), "{labelled}");
     // Neither a folder nor a missing file, and a saved filter comes first.
