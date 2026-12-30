@@ -6,111 +6,45 @@
 </h1>
 
 <p align="center">
-  <strong>See what JSON costs your AI agent, then send only what it needs.</strong>
+  <strong>See what JSON costs your AI agent, keep only what it needs, and stop when a field goes missing.</strong>
 </p>
 
 <p align="center">
   <a href="https://lyot.dev/#fields">Live demo</a> ·
   <a href="https://lyot.dev/docs">Docs</a> ·
   <a href="docs/commands.md">CLI reference</a> ·
-  <a href="https://get.lyot.dev/">Downloads</a>
+  <a href="https://get.lyot.dev/">Downloads</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-Lyot is a command-line tool that runs on your machine. `lyot try` shows which JSON fields use up your agent's tokens. A filter then keeps the fields you choose, and **stops if one goes missing**. On our [sample build report](examples/build-report.json), your agent sees all three failures in **30 tokens instead of 8,826**.
+Lyot is a fast, local Rust CLI (zero telemetry, Apache 2.0) that sits between verbose API/CI JSON and your coding agent. `lyot try` X-rays which fields burn your context window, filters keep only what you choose (**8,826 → 30 tokens** on our [sample build report](examples/build-report.json)), and every run **stops loudly if an upstream field is renamed or removed**.
 
-## Install
+## Why not just use `jq`?
 
-**macOS and Linux**
+**`jq` answers one question. Lyot X-rays token cost, remembers and shares filters, and fails loudly when data changes.**
 
-```sh
-curl -fsSL https://get.lyot.dev/install.sh | sh
+Say an API update renames `status` to `state`. `jq` returns `[]` and exits `0` — looking identical to a healthy system. Lyot stops with exit code `2` and points to the new field name:
+
+```console
+$ echo '[{"job":"deploy","state":"failed"}]' | jq -c 'map(select(.status=="failed"))'
+[]
+
+$ echo '[{"job":"deploy","state":"failed"}]' | lyot --keep job --where status=failed
+E_INVALID  Missing field at row 1, condition 1.
+No field is called "status". Did you mean "state"?
+Fields: job, state
 ```
 
-**Windows**, in PowerShell
+- **X-rays:** `lyot try` ranks every field by token cost and suggests a ready-to-paste filter without printing values.
+- **Remembers:** add `--save NAME` to save a working filter, call it with `lyot NAME`, adjust it, or `lyot undo NAME`.
+- **Shares:** an agent [proposes a filter](docs/team.md), a teammate reviews the exact token diff and approves it, and everyone else syncs it.
+- **Stops:** every run verifies the fields you asked for still exist. New fields don't break anything.
 
-```powershell
-irm https://get.lyot.dev/install.ps1 | iex
-```
+`jq` is still the better choice for calculations, or for one quick question about JSON you already know.
 
-Then run `lyot demo`. Or run `lyot hello` for an interactive card that shows the sample report shrink from 8,826 tokens to 30 and can save it as a PNG. The installer verifies the signed release and prints the line to run if your terminal can't find `lyot` yet. It works on Macs with Apple silicon or Intel, on 64-bit Windows, and on x86-64 Linux with glibc 2.34 or newer. See [what it needs and where it puts things](docs/client.md).
+## X-ray your own JSON (`lyot try`)
 
-You can also use a package manager:
-
-```sh
-npm install -g @agentoss/lyot   # lyot
-uv tool install lyot            # lyot and lyot-server
-pipx install lyot               # lyot and lyot-server
-```
-
-These hold the same programs. You need `lyot-server` only for the dashboard or to host a team. Only the installer checks the release signature on your computer.
-
-<details>
-<summary>Build the CLI from source</summary>
-
-Run from the repository root with Rust 1.100.1 and a C compiler.
-
-```sh
-cargo build --release --locked --bin lyot
-export PATH="$PWD/target/release:$PATH"
-lyot demo
-```
-
-In PowerShell, the last two lines are:
-
-```powershell
-$env:Path = "$PWD\target\release;$env:Path"
-lyot demo
-```
-
-</details>
-
-<details>
-<summary>Update or uninstall</summary>
-
-```sh
-lyot update
-```
-
-It verifies the signed release before replacing anything, and keeps your filters and history. Lyot never checks for updates on its own. `lyot update --check` only tells you whether there is a newer version. If you have 0.1.1 or older, rerun the installer once to get this command. If you used npm, uv or pipx, it changes nothing and prints the command to run instead.
-
-To uninstall while keeping your data, on macOS and Linux:
-
-```sh
-curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --uninstall
-```
-
-On Windows:
-
-```powershell
-& ([scriptblock]::Create((irm https://get.lyot.dev/install.ps1))) -Uninstall
-```
-
-Add `--purge`, or `-Purge` on Windows, to also remove your saved filters and history and the agent skills you did not edit. This cannot be undone.
-
-</details>
-
-### What next
-
-**On your own:** pipe any command that prints JSON into `lyot try`, and run `lyot skill install` so that your coding agents use Lyot too.
-
-**With a team:** the installer also sets up `lyot-server`, which holds the filters your team shares. Run it on your computer or on a remote server. It stays in the background.
-
-```sh
-lyot-server team user add <handle> --role admin
-lyot-server team start    # also: status, logs, stop
-```
-
-If it runs on a remote server, connect from your laptop and open http://127.0.0.1:17731/:
-
-```sh
-ssh -N -L 17731:127.0.0.1:17731 user@server
-```
-
-[Set up a team server](docs/team.md) covers members, Windows and your own HTTPS address.
-
-## See what your own JSON costs
-
-Pipe in any command that prints JSON, or name a file as in `lyot try report.json`, up to 64 MiB. Lyot shows where the tokens go and gives you a filter to start from.
+Pipe in any command that prints JSON, or pass a file (`lyot try report.json`), up to 64 MiB. Here is a real `gh api` response for 10 GitHub Actions runs (**75,143 → 317 tokens, 237× less**):
 
 ```text
 $ gh api 'repos/cli/cli/actions/runs?per_page=10' | lyot try
@@ -136,38 +70,124 @@ Swap "lyot try" for this, then change --keep to the fields you need:
 237x less to read. Keeps 5 of 35 fields, and nothing outside the list.
 ```
 
-That is a real response from 23 December 2026, so your numbers will differ. `lyot try` prints field names but never values, and saves nothing. When an agent runs it, it lists every field.
-
-Then adjust the filter:
+That is a real response from 23 December 2026, so your numbers will differ. `lyot try` prints field names, never values, and saves nothing.
 
 | To | Write |
 | --- | --- |
 | Keep a nested field | `--keep user.login` |
 | Allow a field that some records lack | `--keep 'id,note?'` |
-| Keep only some records | `--where 'state!=success'` |
-| Always get plain JSON | `--format json`, the same as `compact` |
+| Keep only matching records | `--where 'state!=success'` |
+| Save a working filter by name | `--save ci.runs` (then run `lyot ci.runs`) |
+| Always get plain JSON | `--format json` (same as `compact`) |
 
-## Why not just use `jq`?
+## Install
 
-**`jq` answers one question. Lyot remembers what your agents need to read, shares it with the team, and stops when the data changes.**
+**macOS and Linux**
 
-Say an update renames `status` to `state`. `jq` finds no failed jobs and reports success. Lyot stops with exit code 2 and points to the new name.
-
-```console
-$ echo '[{"job":"deploy","state":"failed"}]' | jq -c 'map(select(.status=="failed"))'
-[]
-
-$ echo '[{"job":"deploy","state":"failed"}]' | lyot --keep job --where status=failed
-E_INVALID  Missing field at row 1, condition 1.
-No field is called "status". Did you mean "state"?
-Fields: job, state
+```sh
+curl -fsSL https://get.lyot.dev/install.sh | sh
 ```
 
-- **Remembers:** [save a filter](https://lyot.dev/docs#profiles) once, then use it by name. An agent can adjust it for the next task or undo a change.
-- **Shares:** an agent [proposes a filter](docs/team.md), a teammate approves it, and everyone else syncs it.
-- **Stops:** every run checks that the fields you asked for still exist. New fields don't get in the way.
+Then teach your coding agents (Claude Code, Codex, OpenCode, Cursor, Gemini CLI, Antigravity) to use Lyot with one command, or run `lyot hello` for the interactive `8,826 → 30` card:
 
-`jq` is still the better choice for calculations, or for one quick question about JSON you already know.
+```sh
+lyot skill install
+lyot hello
+```
+
+The installer verifies the signed release and works on Apple silicon & Intel Macs, 64-bit Windows, and x86-64 Linux (glibc 2.34+). See [what it needs and where it puts things](docs/client.md).
+
+<details>
+<summary>Windows PowerShell, npm, uv, pipx</summary>
+
+**Windows**, in PowerShell:
+
+```powershell
+irm https://get.lyot.dev/install.ps1 | iex
+```
+
+**Package managers:**
+
+```sh
+npm install -g @agentoss/lyot   # lyot
+uv tool install lyot            # lyot and lyot-server
+pipx install lyot               # lyot and lyot-server
+```
+
+These hold the same programs. You need `lyot-server` only for the dashboard or to host a team. Only the installer checks the release signature on your computer.
+
+</details>
+
+<details>
+<summary>Build from source</summary>
+
+Run from the repository root with Rust 1.100.1 and a C compiler.
+
+```sh
+cargo build --release --locked --bin lyot
+export PATH="$PWD/target/release:$PATH"
+lyot demo
+```
+
+In PowerShell, the last two lines are:
+
+```powershell
+$env:Path = "$PWD\target\release;$env:Path"
+lyot demo
+```
+
+</details>
+
+<details>
+<summary>Update or uninstall</summary>
+
+```sh
+lyot update
+```
+
+`lyot update` verifies the signed release before replacing anything and keeps your filters and history. Lyot never checks for updates on its own.
+
+To uninstall while keeping your data, on macOS and Linux:
+
+```sh
+curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --uninstall
+```
+
+On Windows:
+
+```powershell
+& ([scriptblock]::Create((irm https://get.lyot.dev/install.ps1))) -Uninstall
+```
+
+Add `--purge` (or `-Purge` on Windows) to also remove saved filters, history, and unmodified agent skills.
+
+</details>
+
+## Share and review filters across a team
+
+An agent proposes a filter change, a human inspects **what the agent will read** (records, conditions, fields, and exact token impact) in the web console, and teammates sync approved versions locally with `lyot team sync`.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/team-dark.png">
+    <img src="docs/images/team.png" alt="Lyot team review queue showing ci.release dropping from 8,826 to 41 tokens (99.5% saved) with Approve & publish and Reject controls" width="100%">
+  </picture>
+</p>
+
+The installer includes `lyot-server`, which runs in the background on your machine or a remote host:
+
+```sh
+lyot-server team user add <handle> --role admin
+lyot-server team start    # also: status, logs, stop
+```
+
+If it runs on a remote server, tunnel from your laptop and open `http://127.0.0.1:17731/`:
+
+```sh
+ssh -N -L 17731:127.0.0.1:17731 user@server
+```
+
+See [Set up a team server](docs/team.md) for members, roles, Windows, and HTTPS.
 
 ## Benchmarks
 
@@ -287,16 +307,9 @@ Need the logs? Change the selection to `--keep job,error,run` to see the run IDs
 
 ## Use Lyot with your tools
 
-Teach Claude Code, Codex, OpenCode, Cursor, Gemini CLI and others when to filter, with one command:
-
-```sh
-lyot skill install
-```
-
-It copies a short guide that is built into `lyot`, and `lyot skill uninstall` removes it. See [which agents read it](docs/agent.md#add-the-skill).
-
-- [Connect Claude Code](docs/agent.md#connect-claude-code) or [OpenCode](docs/agent.md#connect-opencode) to filter chosen tool results automatically with a hook.
-- [Compare token usage](https://lyot.dev/dashboard-tour) across a team.
+- **Agent skill:** `lyot skill install` copies the built-in 416-token guide to Claude Code, Codex, OpenCode, Cursor, Gemini CLI, and Antigravity (`lyot skill uninstall` removes it). See [which agents read it](docs/agent.md#add-the-skill).
+- **Automatic hooks:** [Connect Claude Code](docs/agent.md#connect-claude-code) or [OpenCode](docs/agent.md#connect-opencode) to filter chosen tool results automatically.
+- **Usage & console:** [Tour the dashboards](https://lyot.dev/dashboard-tour).
 
 Remove secrets before filtering. The hooks can pass through the original response. See [security](SECURITY.md) and [local storage](docs/storage.md).
 
