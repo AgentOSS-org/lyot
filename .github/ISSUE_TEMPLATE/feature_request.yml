@@ -1,0 +1,18 @@
+name: Feature request
+description: Suggest an improvement to the CLI, agent skill, hooks, or team console
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem you're trying to solve
+      description: What workflow or agent friction are you running into?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Show the CLI syntax, output, or behavior you'd like to see.
+    validations:
+      required: true
