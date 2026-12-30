@@ -21,7 +21,7 @@ pub const DEFAULT_CACHE_HOURS: u32 = 1;
 /// Maximum payload size stored in SQLite history (matches store::history::KEPT_INPUT).
 const MAX_CACHED_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum number of top fields shown in the compact auto-guard card.
-const CARD_FIELDS: usize = 8;
+const CARD_FIELDS: usize = 6;
 /// Maximum number of extra field names listed in "Other fields".
 const OTHER_FIELDS: usize = 16;
 /// Claude Code PostToolUse matcher for shell and MCP tools.
@@ -714,14 +714,14 @@ fn render_card(
         (Some(id), _) => {
             let _ = writeln!(
                 out,
-                "[Lyot intercepted a {}-token JSON response — cached locally as run {id} ({cache_hours}h)]",
+                "[Lyot intercepted a {}-token JSON response, cached locally as run {id} ({cache_hours}h)]",
                 format_commas(costs.input_tokens)
             );
         }
         (None, Some(path)) => {
             let _ = writeln!(
                 out,
-                "[Lyot intercepted a {}-token JSON response — saved at {}]",
+                "[Lyot intercepted a {}-token JSON response, saved at {}]",
                 format_commas(costs.input_tokens),
                 path.display()
             );
@@ -752,7 +752,7 @@ fn render_card(
             .iter()
             .flat_map(|f| {
                 std::iter::once(f.name.len())
-                    .chain(f.inside.iter().take(2).map(|i| i.name.len() + 2))
+                    .chain(f.inside.iter().take(1).map(|i| i.name.len() + 2))
             })
             .max()
             .unwrap_or(5)
@@ -771,7 +771,7 @@ fn render_card(
                 format_commas(field.tokens),
                 pct
             );
-            for inner in field.inside.iter().take(2) {
+            for inner in field.inside.iter().take(1) {
                 let ipct = if costs.input_tokens > 0 {
                     (inner.tokens as f64 / costs.input_tokens as f64) * 100.0
                 } else {
