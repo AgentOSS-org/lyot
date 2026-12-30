@@ -1,0 +1,31 @@
+# The Lyot team console on your own computer or server. See docs/deploy.md.
+#
+#   docker compose run --rm lyot team user add <handle> --role admin
+#   docker compose up -d
+#
+# Then open http://127.0.0.1:17731/ and sign in.
+name: lyot
+
+services:
+  lyot:
+    # Name a release, such as LYOT_VERSION=v0.1.7, to decide yourself when to update.
+    image: ghcr.io/agentoss-org/lyot:${LYOT_VERSION:-latest}
+    # Behind your own HTTPS proxy, which must keep the Host header:
+    # command: ["team", "serve", "--listen", "0.0.0.0:17731", "--public-url", "https://lyot.example.com"]
+    ports:
+      # Only this computer can connect, over plain HTTP. Keep 127.0.0.1 here. The console refuses
+      # any other port number than its own, so change it here and in --listen together.
+      - "127.0.0.1:17731:17731"
+    environment:
+      LYOT_PROJECT: ${LYOT_PROJECT:-default}
+    volumes:
+      # Members, rules, proposals and usage reports. "docker compose down -v" deletes them.
+      - lyot-data:/var/lib/lyot
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  lyot-data:

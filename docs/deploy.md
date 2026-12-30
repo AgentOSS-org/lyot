@@ -65,6 +65,35 @@ Use `--project` or `LYOT_PROJECT` consistently. An explicitly different project 
 
 Keep the same absolute `LYOT_HOME` for each running app or team instance, including status checks and shutdown. To change data directories, stop the service using its original settings first. To run both at once, give the additional instance its own state directory and port.
 
+## Self-host with Docker
+
+From 0.1.7 on, `ghcr.io/agentoss-org/lyot` holds the signed release programs for x86-64 and ARM64 Linux. It runs the team console as an unprivileged user and has no shell. Download [docker-compose.yml](../deploy/docker-compose.yml), add yourself as administrator and start it. The second command asks for a password of at least 10 characters.
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/AgentOSS-org/lyot/main/deploy/docker-compose.yml
+docker compose run --rm lyot team user add <handle> --role admin
+docker compose up -d
+```
+
+Open http://127.0.0.1:17731/ and sign in. For a remote server, run `ssh -N -L 17731:127.0.0.1:17731 user@server` on your laptop and open the same address. Every other `team user`, `team grant` and `team revoke` command also works after `docker compose run --rm lyot`. For `team grant`, add `-T` and send the output to a private file.
+
+Without Compose, these commands do the same:
+
+```sh
+docker run --rm -it -v lyot-data:/var/lib/lyot ghcr.io/agentoss-org/lyot team user add <handle> --role admin
+docker run -d --name lyot --restart unless-stopped -p 127.0.0.1:17731:17731 \
+  -v lyot-data:/var/lib/lyot ghcr.io/agentoss-org/lyot
+```
+
+- **Keep `127.0.0.1` in the published port.** The connection is plain HTTP, and Docker opens a port without it to your whole network, often past the firewall. Inside the container the server listens on every address with `--listen 0.0.0.0:17731`, because Docker connects from outside of it.
+- **Publish the port under the same number.** The console refuses any address other than `127.0.0.1` with its own port. For port 18000, use `--listen 0.0.0.0:18000` and `-p 127.0.0.1:18000:18000`.
+- **For an address without SSH,** put your own HTTPS proxy in front and add `--public-url https://HOST` to the command, as in the comment of the Compose file. The proxy must keep the `Host` header.
+- **Data** is in the volume, at `/var/lib/lyot` in the container. A folder of the host in place of the volume must belong to user 65532. `docker compose down` keeps the volume, and `down -v` deletes it.
+- **Everyone shares the limit of 20 wrong sign-ins a minute,** because all connections come from Docker's own address.
+- **To update,** back up the volume while the container is stopped, then run `docker compose pull` and `docker compose up -d`. Set `LYOT_VERSION=v0.1.7` to stay on one release.
+
+`LYOT_PROJECT` names the project, `default` if you leave it out. Run one container for each project, with its own port.
+
 ## Self-host with systemd
 
 The example Linux unit in `deploy/lyot-team.service` supervises one team on 127.0.0.1 port 17731. Use it instead of the detached launcher for that instance. It assumes an existing dedicated unprivileged user and group named `lyot`. From a trusted server bundle, install the binary and unit as an administrator on a fresh host. Check for existing files and services first. Reserve `/var/lib/lyot` for this service alone.

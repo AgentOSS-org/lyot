@@ -1,5 +1,17 @@
 # Changes
 
+## [0.1.7] - 2026-12-30
+
+**Lyot starts again on Linux with glibc 2.34,** such as Red Hat Enterprise Linux 9 and Amazon Linux 2023. 0.1.6 stopped there with "GLIBC_2.35 not found", because the card in `lyot hello` used a newer math function. `lyot update` cannot start there either, so run the install command again.
+
+**Lyot runs on ARM64 Linux.** The signed installer, `lyot update`, npm, PyPI and Docker all have it. Use the same command as on x86-64.
+
+**More ways to install.** `brew install AgentOSS-org/tap/lyot`, Scoop on Windows, `cargo binstall lyot` and `cargo install --locked lyot` join the installer, npm, uv and pipx. [All of them side by side](docs/client.md#install-with-a-package-manager). `lyot update` names the right command for each copy.
+
+**Host the team console with Docker.** `ghcr.io/agentoss-org/lyot` runs on x86-64 and ARM64, and there is a [Compose file](docs/deploy.md#self-host-with-docker). For containers, `lyot-server team serve` takes `--listen ADDRESS:PORT`.
+
+**Ask about Lyot over MCP.** The official MCP Registry lists `dev.lyot/lyot`, at `https://mcp.lyot.dev/mcp`. It answers questions about Lyot and keeps a record of them. It does not filter JSON, so never send it your data. Filtering stays on your computer.
+
 ## [0.1.6] - 2026-12-29
 
 **See it before you use it.** `lyot hello` shows the sample build report shrink from 8,826 tokens to 30. Choose its fields with the number keys, and save the card as a picture or copy it as text. Nothing is sent. On macOS and Linux, the installer shows it once after a first install at a terminal, never on updates, in pipes or in CI.

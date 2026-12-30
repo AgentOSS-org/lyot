@@ -3,7 +3,7 @@ use std::thread::JoinHandle;
 
 use crate::engine::{self, Profile};
 use crate::moment::{
-    Key, Kit, Next, Rgb, Scene, Sheet, can_play, ease, in_home, installed_in, mix, whole,
+    Key, Kit, Next, Rgb, Scene, Sheet, can_play, ease, in_home, installed_in, length, mix, whole,
 };
 
 const KIT: Kit = Kit {
@@ -156,7 +156,7 @@ impl Hello {
                     f32::from(i16::try_from(px).unwrap_or(0)) - x,
                     f32::from(i16::try_from(py).unwrap_or(0)) - y,
                 );
-                let far = dx.hypot(dy) - size;
+                let far = length(dx, dy) - size;
                 let ray = (dy.atan2(dx) * 6.0 + time * 0.5).sin() * 0.5
                     + (dy.atan2(dx) * 10.0 - time * 0.3).sin() * 0.5;
                 let glow = (-far.max(0.0) / (2.0 + 0.9 * ray)).exp();

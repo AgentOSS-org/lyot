@@ -45,7 +45,7 @@ To give the team an address without SSH, put your own HTTPS proxy in front and s
 
 All of them take `--project NAME`, or read `LYOT_PROJECT`. Each project has its own server, so give each one its own `--port`. Add `--json` for scripts. After an update, stop the server and start it again.
 
-`start` does not bring the server back after the computer restarts. For that, run `lyot-server team serve` from a supervisor. [Local deployment](deploy.md) has a systemd service.
+`start` does not bring the server back after the computer restarts. For that, run `lyot-server team serve` from a supervisor. [Local deployment](deploy.md) has a [container image](deploy.md#self-host-with-docker) and a systemd service.
 
 The log and a small record of the running server are in the `run` folder of the [data home](storage.md). Only your account can open them. `stop` ends a process only if that process itself answers with the name in the record, so it never ends another program that got the same number.
 
