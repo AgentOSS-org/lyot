@@ -1,3 +1,5 @@
 # why: allow unwrap/expect inside unit tests while workspace lints deny them in production code
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+# why: on Linux it needs glibc 2.35, so Lyot would not start on Red Hat 9 or Amazon Linux 2023
+disallowed-methods = [{ path = "f32::hypot", reason = "needs glibc 2.35. Use moment::length" }]

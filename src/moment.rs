@@ -120,13 +120,13 @@ impl Sheet {
 
     pub fn disc(&mut self, x: f32, y: f32, r: f32, ink: Rgb, share: f32) {
         let room = around(x, y, r + 1.0);
-        self.shape(room, ink, share, |px, py| (px - x).hypot(py - y) - r);
+        self.shape(room, ink, share, |px, py| length(px - x, py - y) - r);
     }
 
     pub fn ring(&mut self, x: f32, y: f32, r: f32, wide: f32, ink: Rgb) {
         let room = around(x, y, r + wide + 1.0);
         self.shape(room, ink, 1.0, |px, py| {
-            ((px - x).hypot(py - y) - r).abs() - wide / 2.0
+            (length(px - x, py - y) - r).abs() - wide / 2.0
         });
     }
 
@@ -141,7 +141,7 @@ impl Sheet {
         );
         self.shape(room, ink, share, |x, y| {
             let t = (((x - from.0) * dx + (y - from.1) * dy) / long).clamp(0.0, 1.0);
-            (x - from.0 - t * dx).hypot(y - from.1 - t * dy) - wide / 2.0
+            length(x - from.0 - t * dx, y - from.1 - t * dy) - wide / 2.0
         });
     }
 
@@ -307,6 +307,11 @@ fn printable(ch: char) -> char {
         _ if LETTERS.contains(ch) => ch,
         _ => '?',
     }
+}
+
+/// `f32::hypot` would call a function that glibc has only since 2.35, and Lyot runs on 2.34.
+pub fn length(x: f32, y: f32) -> f32 {
+    (x * x + y * y).sqrt()
 }
 
 fn around(x: f32, y: f32, r: f32) -> (i32, i32, i32, i32) {
