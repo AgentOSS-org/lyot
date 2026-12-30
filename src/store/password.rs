@@ -1,10 +1,7 @@
 //! Passwords for the team console. Only an Argon2id hash is ever stored.
 //! Every function here is slow on purpose. Call them outside a transaction.
 use super::Result;
-use argon2::{
-    Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
-    password_hash::SaltString,
-};
+use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
 use rand::{RngCore, rngs::OsRng};
 use std::sync::LazyLock;
 
@@ -38,9 +35,8 @@ fn digest(text: &str) -> Result<Hashed> {
     OsRng
         .try_fill_bytes(&mut salt)
         .map_err(|_| "Cannot generate a salt.")?;
-    let salt = SaltString::encode_b64(&salt).map_err(|_| "Cannot generate a salt.")?;
     let hash = hasher()?
-        .hash_password(text.as_bytes(), &salt)
+        .hash_password_with_salt(text.as_bytes(), &salt)
         .map_err(|_| "Cannot hash the password.")?;
     Ok(Hashed(hash.to_string()))
 }
@@ -99,6 +95,14 @@ mod tests {
         assert!(verify("correct horse", Some(first.as_str())).unwrap());
         assert!(!verify("correct horsf", Some(first.as_str())).unwrap());
         assert!(!format!("{first:?}").contains("argon2"));
+    }
+
+    #[test]
+    fn hashes_from_v0_1_7_still_verify() {
+        // Real Argon2id PHC hash produced by Lyot 0.1.7 (argon2 0.5.3) for "correct horse".
+        const V017_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$dfWWh5v6donsyEzgj6n6+g$uCtlo7xiQdgeUDbAsLuDYL9RjavRo/JN2LWXoUI/hRM";
+        assert!(verify("correct horse", Some(V017_HASH)).unwrap());
+        assert!(!verify("wrong password", Some(V017_HASH)).unwrap());
     }
 
     #[test]

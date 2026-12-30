@@ -179,8 +179,17 @@ fn plain(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 fn published(text: &str) -> bool {
-    let digest = format!("{:x}", Sha256::digest(plain(text)));
+    let digest = hex(&Sha256::digest(plain(text)));
     PUBLISHED.contains(&digest.as_str())
 }
 
@@ -427,7 +436,7 @@ mod tests {
 
     #[test]
     fn the_guide_is_in_the_published_list() {
-        let digest = format!("{:x}", Sha256::digest(plain(crate::GUIDE)));
+        let digest = hex(&Sha256::digest(plain(crate::GUIDE)));
         assert!(
             published(crate::GUIDE),
             "SKILL.md changed. Add its digest to PUBLISHED, or the next version takes this one for an edited file: {digest}"

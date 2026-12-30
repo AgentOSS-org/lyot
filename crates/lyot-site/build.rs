@@ -124,9 +124,7 @@ fn main() -> io::Result<()> {
             ));
         }
         let bytes = fs::read(site.join(&route[1..]))?;
-        if !format!("{:x}", Sha256::digest(&bytes))
-            .starts_with(&route[start.len()..start.len() + 10])
-        {
+        if !hex(&Sha256::digest(&bytes)).starts_with(&route[start.len()..start.len() + 10]) {
             return Err(io::Error::other(
                 "Stale asset fingerprint. Regenerate the site.",
             ));
@@ -135,4 +133,13 @@ fn main() -> io::Result<()> {
     }
     routes.push_str("_ => None, } }\n");
     fs::write(out.join("routes.rs"), routes)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
