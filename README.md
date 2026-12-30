@@ -12,12 +12,27 @@
 <p align="center">
   <a href="https://lyot.dev/#fields">Live demo</a> ·
   <a href="https://lyot.dev/docs">Docs</a> ·
+  <a href="examples/recipes/README.md">Cookbook</a> ·
   <a href="docs/commands.md">CLI reference</a> ·
   <a href="https://get.lyot.dev/">Downloads</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-103b32?style=flat-square" alt="Apache 2.0 License"></a>
+  <a href="https://github.com/AgentOSS-org/lyot/releases/latest"><img src="https://img.shields.io/github/v/release/AgentOSS-org/lyot?style=flat-square&color=0e7a56&label=release" alt="Latest release"></a>
+  <a href="https://www.npmjs.com/package/@agentoss/lyot"><img src="https://img.shields.io/npm/v/%40agentoss%2Flyot?style=flat-square&logo=npm&logoColor=white&color=1f2924&label=npm" alt="npm package"></a>
+  <a href="https://pypi.org/project/lyot/"><img src="https://img.shields.io/pypi/v/lyot?style=flat-square&logo=pypi&logoColor=white&color=1f2924&label=PyPI" alt="PyPI package"></a>
+  <a href="https://github.com/AgentOSS-org/lyot/discussions"><img src="https://img.shields.io/github/discussions/AgentOSS-org/lyot?style=flat-square&color=103b32" alt="GitHub Discussions"></a>
+</p>
+
 Lyot is a fast, local Rust CLI (zero telemetry, Apache 2.0) that sits between verbose API/CI JSON and your coding agent. `lyot try` X-rays which fields burn your context window, filters keep only what you choose (**8,826 → 30 tokens** on our [sample build report](examples/build-report.json)), and every run **stops loudly if an upstream field is renamed or removed**.
+
+<p align="center">
+  <img src="docs/images/demo.gif" alt="Lyot terminal demo: X-raying a 75,143-token gh api call to 317 tokens, catching a renamed field where jq returns [], and filtering a build report from 8,826 to 30 tokens" width="880">
+</p>
+
+> **AI agents and crawlers:** read [lyot.dev/llms.txt](https://lyot.dev/llms.txt) for the full documentation map, [skills/lyot/SKILL.md](skills/lyot/SKILL.md) for the 416-token agent guide, or install the skill directly via `lyot skill install` or `npx skills add AgentOSS-org/lyot`.
 
 ## Why not just use `jq`?
 
@@ -79,6 +94,8 @@ That is a real response from 23 December 2026, so your numbers will differ. `lyo
 | Keep only matching records | `--where 'state!=success'` |
 | Save a working filter by name | `--save ci.runs` (then run `lyot ci.runs`) |
 | Always get plain JSON | `--format json` (same as `compact`) |
+
+See the [Filter Cookbook](examples/recipes/README.md) for copy-pasteable recipes covering `gh api`, `kubectl`, `docker inspect`, `aws`, and `terraform show -json`.
 
 ## Install
 
@@ -307,10 +324,12 @@ Need the logs? Change the selection to `--keep job,error,run` to see the run IDs
 
 ## Use Lyot with your tools
 
-- **Agent skill:** `lyot skill install` copies the built-in 416-token guide to Claude Code, Codex, OpenCode, Cursor, Gemini CLI, and Antigravity (`lyot skill uninstall` removes it). See [which agents read it](docs/agent.md#add-the-skill).
+- **Agent skill:** `lyot skill install` (or `npx skills add AgentOSS-org/lyot`) installs the built-in 416-token guide for Claude Code, Codex, OpenCode, Cursor, Gemini CLI, and Antigravity (`lyot skill uninstall` removes it). See [which agents read it](docs/agent.md#add-the-skill).
+- **Context7 & LLM docs:** `context7.json` is shipped in this repo for Context7-enabled IDEs, and [lyot.dev/llms.txt](https://lyot.dev/llms.txt) indexes all docs.
+- **Filter Cookbook:** ready-to-use filters for `gh`, `kubectl`, `docker`, `aws`, and `terraform` in [examples/recipes/README.md](examples/recipes/README.md).
 - **Automatic hooks:** [Connect Claude Code](docs/agent.md#connect-claude-code) or [OpenCode](docs/agent.md#connect-opencode) to filter chosen tool results automatically.
 - **Usage & console:** [Tour the dashboards](https://lyot.dev/dashboard-tour).
 
 Remove secrets before filtering. The hooks can pass through the original response. See [security](SECURITY.md) and [local storage](docs/storage.md).
 
-[Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Apache 2.0](LICENSE) + [CLA](https://github.com/AgentOSS-org/.github/blob/main/CLA.md) · [Notice](NOTICE) · [AgentOSS](https://agentoss.org/)
+[Discussions](https://github.com/AgentOSS-org/lyot/discussions) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Apache 2.0](LICENSE) + [CLA](https://github.com/AgentOSS-org/.github/blob/main/CLA.md) · [Notice](NOTICE) · [AgentOSS](https://agentoss.org/)

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Discussions & Q&A
+    url: https://github.com/AgentOSS-org/lyot/discussions
+    about: Ask questions, share filter recipes, or discuss agent workflows.
+  - name: Security Vulnerability
+    url: https://github.com/AgentOSS-org/lyot/blob/main/SECURITY.md
+    about: Please report security issues privately rather than opening a public issue.

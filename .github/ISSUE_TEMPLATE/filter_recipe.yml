@@ -1,0 +1,24 @@
+name: Filter recipe
+description: Share a useful Lyot filter for a noisy CLI or API (gh, kubectl, aws, terraform, etc.)
+labels: ["recipe"]
+body:
+  - type: input
+    id: tool
+    attributes:
+      label: Tool or API
+      placeholder: "e.g. kubectl get pods -o json / stripe events list"
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Lyot filter command
+      placeholder: |
+        kubectl get pods -A -o json | lyot --rows /items --keep metadata.name,status.phase --where 'status.phase!=Running'
+    validations:
+      required: true
+  - type: input
+    id: savings
+    attributes:
+      label: Observed token reduction (optional)
+      placeholder: "e.g. 42,000 → 380 tokens"

@@ -1,0 +1,27 @@
+name: Bug report
+description: Report a bug in lyot, lyot-server, or the web console
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Include the exact command and minimal sanitized JSON (no secrets).
+      placeholder: |
+        echo '[{"id":1,"status":"ok"}]' | lyot --stateless --keep id,status
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lyot version and OS
+      placeholder: "lyot 0.1.6 · macOS 15 arm64 / Ubuntu 24.04 x86_64 / Windows 11"
+    validations:
+      required: true
