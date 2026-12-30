@@ -1,0 +1,15 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "Lyot",
+  "description": "Local Rust CLI and optional self-hosted team server that X-rays JSON token cost for AI coding agents, keeps only chosen fields, saves and shares filters, and exits with an error when an expected field goes missing.",
+  "rules": [
+    "Run `cmd | lyot try` or `lyot try file.json` first on unfamiliar JSON to see per-field o200k_base token costs and a ready-to-paste filter command. `lyot try` prints field names, never values, and saves nothing.",
+    "Filter JSON with `--rows /pointer` (JSON Pointer, not JSONPath `$.items`), `--keep a,b,nested.field,'optional?'`, `--where 'status!=passed'`, `--retain top_key`, and `--format table|compact|json`.",
+    "Append `--save NAME` to any working filter command to save it immediately, then invoke it later with `cmd | lyot NAME`. Use `lyot undo NAME` to roll back a saved profile change.",
+    "Use `--keep 'field?'` or `--where 'field?=value'` for sparse fields that may be absent from some records; without `?`, a missing field stops with `E_INVALID` (exit code 2) and suggests close matches.",
+    "Always pass `--stateless` for one-off exploratory commands that should not read or write local profiles or history, and `--stats` to print token savings on stderr separately from filtered JSON on stdout.",
+    "Use `lyot skill install` to install the built-in 416-token agent guide for Claude Code, Codex, OpenCode, Cursor, Gemini CLI, and Antigravity. Use `lyot run -- cmd args` with optional `--show-stderr` to capture child exit codes.",
+    "For teams, run `lyot-server team user add <handle> --role admin` and `lyot-server team start` (with `status`, `logs`, `stop`) to host the web review console in the background; agents propose filter updates with `lyot team propose` and teammates sync approved versions with `lyot team sync`.",
+    "Prefer `jq` for arithmetic, sorting, or one-off transforms on familiar JSON; prefer Lyot when an AI agent needs token budgeting, saved/shared filters, and loud schema-drift errors."
+  ]
+}
