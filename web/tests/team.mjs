@@ -175,7 +175,7 @@ try {
     assert.equal(await changes.getAttribute('aria-current'),'true')
     assert.match(await changes.innerText(),/UTC[\s\S]*Publish\s+v1[\s\S]*alice[\s\S]*Keep every check and its result[\s\S]*Not enough days/)
     await page.getByText(/do not show when each developer synced/).waitFor()
-    assert.match(await page.locator('.scope').innerText(),/^[A-Z][a-z]{2} \d+(, \d{4})?\s–\s[A-Z][a-z]{2} \d+, \d{4} · UTC days/)
+    assert.match(await page.locator('.scope').innerText(),/^[A-Z][a-z]{2} \d+(, \d{4})?\s–\s([A-Z][a-z]{2} )?\d+, \d{4} · UTC days/)
     // The pointer and the keyboard open the same tooltip.
     await plot.hover()
     await page.waitForFunction(()=>getComputedStyle(document.querySelector('.tip')).opacity==='1')

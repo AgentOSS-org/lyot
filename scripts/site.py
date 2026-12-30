@@ -381,7 +381,7 @@ page('/docs','Try Lyot with a sample build report','Try the filter in your brows
 <p>Open the <a href="/#compare">sample build report</a> and select <strong>Add run IDs</strong>. You’ll see that the failed deployment was run 7843. The extra column takes the filtered response from {cost} to {extended} tokens.</p>
 <p><a href="https://get.lyot.dev/">Download the example files</a> to compare the full report with the two filtered results. You can open all three in a text editor.</p>
 <h2 id="build">Install Lyot</h2>
-<p>Run this command on a Mac or on x86-64 Linux. Then try <code>~/.local/bin/lyot demo</code> to see a build report filtered offline. Pipe your own JSON into <code>lyot try</code> to see what each field costs.</p>
+<p>Run this command on a Mac or on x86-64 or ARM64 Linux. Then try <code>~/.local/bin/lyot demo</code> to see a build report filtered offline. Pipe your own JSON into <code>lyot try</code> to see what each field costs.</p>
 {install_example}
 <p>The shell script verifies the release signatures and checksums, then installs <code>lyot</code> and <code>lyot-server</code> in <code>~/.local/bin</code>. It leaves the server stopped.</p>
 <p>To update later, run <code>lyot update</code>. Lyot never checks for updates on its own.</p>
@@ -526,7 +526,7 @@ The CLI filters JSON offline. Download the sample report from https://get.lyot.d
 
 ## First run
 
-- [Command line]({url}/docs#build) — On a Mac or x86-64 Linux, install with `{install_command}`. On Windows, use `irm https://get.lyot.dev/install.ps1 | iex` in PowerShell. Then run `~/.local/bin/lyot demo`. Pipe your own JSON into `lyot try` to see what each field costs. Save the report under `examples/build-report.json` to reproduce the browser example.
+- [Command line]({url}/docs#build) — On a Mac or on x86-64 or ARM64 Linux, install with `{install_command}`. On Windows, use `irm https://get.lyot.dev/install.ps1 | iex` in PowerShell. Then run `~/.local/bin/lyot demo`. Pipe your own JSON into `lyot try` to see what each field costs. Save the report under `examples/build-report.json` to reproduce the browser example.
 - [Build report]({url}/#compare) — On the synthetic examples/build-report.json, o200k_base measures {original} original tokens, {minimum} minified, {cost} for job and error or {extended} with run IDs. Try `lyot --stateless --stats {args} < examples/build-report.json`. The input already groups failures.
 - [Field selection]({url}/features) — Run `lyot try FILE` to see what each field costs. Add `--where 'state!=success'` to keep only some records. A saved filter keeps its conditions. `--format json` returns plain JSON. Use `lyot resolve` to check the source before editing. Preserve errors and pagination. Use stateless compact JSON when every field matters.
 - [Agent setup]({url}/docs#agents) — `lyot skill install` puts a 416-token skill where Claude Code, Codex, OpenCode, Cursor, Gemini CLI and Antigravity look for it.

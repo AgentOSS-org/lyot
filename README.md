@@ -112,10 +112,10 @@ lyot skill install
 lyot hello
 ```
 
-The installer verifies the signed release and works on Apple silicon & Intel Macs, 64-bit Windows, and x86-64 Linux (glibc 2.34+). See [what it needs and where it puts things](docs/client.md).
+The installer verifies the signed release and works on Apple silicon & Intel Macs, 64-bit Windows, and x86-64 and ARM64 Linux with glibc 2.34+. See [what it needs and where it puts things](docs/client.md).
 
 <details>
-<summary>Windows PowerShell, npm, uv, pipx</summary>
+<summary>Windows PowerShell, Homebrew, Scoop, Cargo, Docker, npm, uv, pipx</summary>
 
 **Windows**, in PowerShell:
 
@@ -126,12 +126,31 @@ irm https://get.lyot.dev/install.ps1 | iex
 **Package managers:**
 
 ```sh
-npm install -g @agentoss/lyot   # lyot
-uv tool install lyot            # lyot and lyot-server
-pipx install lyot               # lyot and lyot-server
+brew install AgentOSS-org/tap/lyot   # macOS and Linux
+cargo binstall lyot                  # downloads the release programs
+cargo install --locked lyot          # compiles them from source
+npm install -g @agentoss/lyot        # lyot only, without lyot-server
+uv tool install lyot
+pipx install lyot
 ```
 
-These hold the same programs. You need `lyot-server` only for the dashboard or to host a team. Only the installer checks the release signature on your computer.
+**Scoop**, on Windows:
+
+```powershell
+scoop bucket add agentoss https://github.com/AgentOSS-org/scoop-bucket
+scoop install agentoss/lyot
+```
+
+You need `lyot-server` only for the dashboard or to host a team. Only the installer checks the release signature on your computer. [How to update each of these](docs/client.md#install-with-a-package-manager).
+
+**Docker**, to host the team console. Run this in a copy of this repository, then open http://127.0.0.1:17731/:
+
+```sh
+docker compose -f deploy/docker-compose.yml run --rm lyot team user add <handle> --role admin
+docker compose -f deploy/docker-compose.yml up -d
+```
+
+See [Self-host with Docker](docs/deploy.md#self-host-with-docker).
 
 </details>
 

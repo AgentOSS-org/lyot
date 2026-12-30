@@ -1,7 +1,7 @@
 {
   "name": "lyot-console",
   "private": true,
-  "version": "0.1.6",
+  "version": "0.1.7",
   "type": "module",
   "scripts": {
     "lint": "cd .. && web/node_modules/.bin/eslint team-web/*.js web/tests/*.mjs --config web/eslint.config.js",
