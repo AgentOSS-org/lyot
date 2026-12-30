@@ -23,7 +23,7 @@ def add(title, files):
 for item in packages:
     if item['source'] is None:continue
     path=Path(item['manifest_path']).parent
-    files=sorted(f for f in path.iterdir() if f.is_file() and f.name.upper().startswith(('LICENSE','COPYING','NOTICE','UNLICENSE')))
+    files=sorted(f for f in path.iterdir() if f.is_file() and (f.name.upper().startswith(('LICENSE','COPYING','NOTICE','UNLICENSE')) or f.name.upper().endswith(('-LICENSE','_LICENSE'))))
     if item['name']=='tiktoken-rs':
         files=sorted((root/'licenses').glob('tiktoken*.txt'))
     # Tear keeps one MIT license at the root of its pinned Git workspace.

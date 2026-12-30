@@ -2,13 +2,20 @@
 
 ## [Unreleased]
 
-**One-command Claude Code protection.** `lyot hook install` adds a native Rust `PostToolUse` hook to `~/.claude/settings.json` (or `.claude/settings.local.json` with `--project`), with no Node.js or route configuration required. Large JSON or JSONL tool responses (`>= 2,500` tokens by default) are cached locally for an hour and replaced in context with a compact field-cost card so Claude can pull only the fields it needs via `lyot replay <id> --keep ...`, `lyot show`, or `lyot raw` without re-running the command.
+**Multi-format structured data support (JSON, JSONL, YAML, XML, TOML, CSV, TSV).**
 
-**Cleaner CLI and native JSONL.**
+- `lyot try`, filtering (`--rows`, `--keep`, `--where`, `--retain`, `--exclude`), schema guards, `show`, `replay`, and the Claude Code hook now handle XML, YAML, TOML, CSV, TSV, and JSONL alongside JSON with one unified syntax.
+- Auto-detects format from stdin or file extensions (`Cargo.lock`, `.toml`, `.yaml`/`.yml`, `.xml`/`.svg`/`.plist`/`.csproj`, `.csv`, `.tsv`, `.jsonl`/`.ndjson`), or force any parser explicitly with `--input FORMAT`.
+- XML attributes use `@name` (e.g. `--rows /testcase --keep '@name,@time,failure.@message?'`), mixed-content text uses `#text`, repeated sibling tags fold to arrays, and custom/external XML entities (XXE and entity bombs) are never expanded.
+- YAML supports multi-document `---` streams, anchors, and `<<` merge keys while bounding alias expansion to stop billion-laughs payloads cleanly.
+- Token counts in `lyot try` and `--stats` measure the raw original format and keep exact `fields + unlisted + outside == input_tokens` accounting.
 
-- `lyot --help` now focuses on the 11 core commands in logical order and removes leftover inbox/mailbox copy.
-- Pass JSON or JSONL files directly when filtering (`lyot --keep id,name runs.json`), with no `<` redirection needed on Unix or PowerShell.
-- Native JSONL / NDJSON support in `lyot try`, filtering, `show`, `replay`, and hooks, so you no longer have to pipe through `jq -s .`.
+**One-command Claude Code protection.** `lyot hook install` adds a native Rust `PostToolUse` hook to `~/.claude/settings.json` (or `.claude/settings.local.json` with `--project`), with no Node.js or route configuration required. Large structured tool responses (`>= 2,500` tokens by default) are cached locally for an hour and replaced in context with a compact field-cost card so Claude can pull only the fields it needs via `lyot replay <id> --keep ...`, `lyot show`, or `lyot raw` without re-running the command.
+
+**Cleaner CLI.**
+
+- `lyot --help` now focuses on the core commands in logical order and removes leftover inbox/mailbox copy.
+- Pass structured files directly when filtering (`lyot --keep id,name runs.json`, `lyot --keep id,status report.csv`), with no `<` redirection needed on Unix or PowerShell.
 - `lyot profile list` prints a compact one-line-per-profile table on a terminal (`--json` and pipes keep JSON).
 
 ## [0.1.7] - 2026-12-30

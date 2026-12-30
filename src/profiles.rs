@@ -444,6 +444,9 @@ pub fn command(opts: &Cli, name: Option<&str>) -> String {
         out.extend(on.then(|| flag.to_owned()));
     }
     out.extend(opts.cache_hours.map(|h| format!("--cache-hours {h}")));
+    if let Some(fmt) = opts.input.filter(|f| *f != engine::InputFormat::Auto) {
+        out.push(format!("--input {}", fmt.cli_name()));
+    }
     let view = apply(opts, Profile::default()).map(|p| flags(&p).join(" "));
     match view {
         Ok(text) if text.len() <= 1000 => out.extend((!text.is_empty()).then_some(text)),

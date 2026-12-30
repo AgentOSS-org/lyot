@@ -26,29 +26,44 @@ fn formats() -> impl TypedValueParser<Value = String> {
     .map(canonical)
 }
 
+fn input_formats() -> impl TypedValueParser<Value = lyot::engine::InputFormat> {
+    PossibleValuesParser::new([
+        PossibleValue::new("auto"),
+        PossibleValue::new("json"),
+        PossibleValue::new("jsonl").alias("ndjson"),
+        PossibleValue::new("yaml").alias("yml"),
+        PossibleValue::new("xml"),
+        PossibleValue::new("toml"),
+        PossibleValue::new("csv"),
+        PossibleValue::new("tsv"),
+    ])
+    .map(|name: String| lyot::engine::InputFormat::parse_name(&name).unwrap_or_default())
+}
+
 #[derive(Debug, Parser)]
 #[command(
     version, bin_name = "lyot", color = clap::ColorChoice::Never, disable_help_subcommand = true,
-    about = "Filter JSON locally before it reaches an agent",
+    about = "Filter structured data locally before it reaches an agent",
     override_usage = "lyot [OPTIONS] [SOURCE|FILE]
        lyot [OPTIONS] <COMMAND> [ARGS]...",
-    before_help = "Pipe JSON or JSONL into lyot try to see what each field costs, or run lyot demo.",
+    before_help = "Pipe JSON, JSONL, YAML, XML, TOML or CSV into lyot try to see what each field costs, or run lyot demo.",
     after_help = "Examples
   gh api repos/OWNER/REPO/actions/runs | lyot try
-  lyot --keep id,name,status runs.json
-  kubectl get pods -o json | lyot --rows /items --keep metadata.name,status.phase --save pods
+  lyot --rows /testcase --keep @name,@time,failure.@message? junit.xml
+  kubectl get pods -o yaml | lyot --rows /items --keep metadata.name,status.phase
+  lyot --keep id,name,status report.csv
   lyot run -- gh pr list --json number,title
+  lyot hook install
 
 More commands (run lyot <cmd> --help)
   Cached runs & edits: history, search, show, replay, raw, inspect, diff, benchmark, add, remove, undo, usage, settings, doctor
-  Dashboard and team server: lyot-server --help
 
-Use --stateless to skip the local database, or --format json for raw JSON output."
+Use --stateless to skip the local database, --input FORMAT to force a parser, or --format json for raw JSON output."
 )]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Action>,
-    /// Source name or JSON file to filter. Defaults to stdin.
+    /// Source name or structured file (JSON, JSONL, YAML, XML, TOML, CSV, TSV) to filter. Defaults to stdin.
     #[arg(value_name = "SOURCE")]
     pub name: Option<String>,
     /// Save this filter under a name once it has worked on this input. Use it later as
@@ -85,6 +100,9 @@ pub struct Cli {
     /// Output format. json means compact. Profile update saves view options for future runs.
     #[arg(long, global = true, value_parser = formats())]
     pub format: Option<String>,
+    /// Input format. Auto-detects JSON, JSONL, YAML, XML, TOML, CSV and TSV by default.
+    #[arg(long, global = true, value_name = "FORMAT", value_parser = input_formats())]
+    pub input: Option<lyot::engine::InputFormat>,
     /// Tokenizer for local counts.
     #[arg(long,global=true,value_parser=["o200k_base","cl100k_base"])]
     pub tokenizer: Option<String>,
@@ -178,6 +196,10 @@ fn scoped_help(cmd: Command) -> Command {
                         | "preview"
                 ),
                 "rows" if name == "try" => true,
+                "input" => matches!(
+                    name,
+                    "try" | "run" | "benchmark" | "replay" | "diff" | "present" | "show" | "learn"
+                ),
                 "stateless" => matches!(name, "run" | "resolve" | "benchmark"),
                 "cache_hours" => matches!(name, "run" | "present" | "hook-install" | "claude"),
                 "stats" => matches!(name, "run" | "demo" | "replay"),
@@ -458,19 +480,19 @@ pub fn usage_error(error: &clap::Error, argv: &[OsString]) -> (String, Option<St
 
 #[derive(Debug, Subcommand)]
 pub enum Action {
-    /// See which fields of your JSON cost the most, and get a filter to start from.
+    /// See which fields of your data cost the most, and get a filter to start from.
     #[command(after_help = "Try docker inspect web | lyot try
-or lyot try report.json for a file (JSON or JSONL).
+or lyot try report.xml for a file (JSON, JSONL, YAML, XML, TOML, CSV, TSV).
 It prints field names, never values, and saves nothing. The filter it suggests
 is picked by size and common names. You decide which fields matter.
-Add --rows /orders to measure another list in the same document.")]
+Add --rows /orders to measure another list, or --input FORMAT to force a parser.")]
     Try {
-        /// A JSON or JSONL file to read instead of stdin. A single - also means stdin.
+        /// A structured file to read instead of stdin. A single - also means stdin.
         file: Option<PathBuf>,
     },
-    /// Automatically intercept oversized JSON responses in Claude Code.
+    /// Automatically intercept oversized structured responses in Claude Code.
     #[command(
-        after_help = "One command to protect Claude Code from giant JSON responses:
+        after_help = "One command to protect Claude Code from giant JSON, YAML, XML, TOML, or CSV outputs:
   lyot hook install
   lyot hook status
   lyot hook uninstall"
@@ -488,7 +510,7 @@ Add --rows /orders to measure another list in the same document.")]
         #[arg(long)]
         full: bool,
     },
-    /// Run one program by argv and filter its JSON stdout. Child stderr is suppressed.
+    /// Run one program by argv and filter its structured stdout. Child stderr is suppressed.
     #[command(
         after_help = "Put Lyot options before -- and the program and its arguments after it.
   lyot run --source ci.checks -- cat examples/checks.json

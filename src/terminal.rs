@@ -216,9 +216,13 @@ pub fn costs(c: &Costs, file: bool, wrap: bool, style: bool) -> Result<String, S
     let count = |n: usize| i64::try_from(n).map_err(|_| "Invalid token count.".to_owned());
     let input = count(c.input_tokens)?;
     let total = plural(input, "token");
+    let kind = c
+        .input_format
+        .map(|f| format!(" ({f})"))
+        .unwrap_or_default();
     if c.records == 0 {
         let note = c.note.as_deref().unwrap_or_default();
-        return Ok(fold(&format!("{total}. {note}")));
+        return Ok(fold(&format!("{total}{kind}. {note}")));
     }
     let place = if c.rows.is_empty() {
         String::new()
@@ -226,7 +230,7 @@ pub fn costs(c: &Costs, file: bool, wrap: bool, style: bool) -> Result<String, S
         format!(" at {}", c.rows)
     };
     let mut text = format!(
-        "{}{place}. The whole input is {total}.\n\n",
+        "{}{place}{kind}. The whole input is {total}.\n\n",
         if c.reshape.is_some() {
             format!("{} entries keyed by name", commas(count(c.records)?))
         } else {
@@ -290,7 +294,11 @@ pub fn costs(c: &Costs, file: bool, wrap: bool, style: bool) -> Result<String, S
         let label = if c.reshape.is_some() {
             "(entry names and the rest)"
         } else if c.rows.is_empty() {
-            "(brackets and spacing)"
+            if c.input_format.is_some_and(|f| f != "JSONL") {
+                "(markup and spacing)"
+            } else {
+                "(brackets and spacing)"
+            }
         } else if c.records == 1 {
             "(the rest of the input)"
         } else {
