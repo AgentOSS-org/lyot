@@ -2,9 +2,14 @@
 name = "lyot-windows"
 version = "0.1.6"
 edition = "2024"
-description = "The Windows calls Lyot needs that the standard library does not cover"
+description = "The Windows calls Lyot needs that the standard library does not cover. Internal part of Lyot: the API can change in any release."
 license = "Apache-2.0"
-publish = false
+repository = "https://github.com/AgentOSS-org/lyot"
+homepage = "https://lyot.dev"
+readme = "README.md"
+keywords = ["lyot", "windows"]
+categories = ["os::windows-apis"]
+publish = true
 
 [lints]
 workspace = true

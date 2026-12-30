@@ -5,7 +5,40 @@ version = "0.1.6"
 edition = "2024"
 description = "Shape tool output before it enters model context"
 license = "Apache-2.0"
-publish = false
+repository = "https://github.com/AgentOSS-org/lyot"
+homepage = "https://lyot.dev"
+readme = "README.md"
+keywords = ["json", "tokens", "ai", "agents", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+publish = true
+# What crates.io gets: the programs, everything built into them, and the notices.
+include = [
+  "/build.rs",
+  "/src/**",
+  "/assets/**",
+  "/docs/agent-reference.md",
+  "/examples/*.json",
+  "/install/**",
+  "/site/**",
+  "/skills/**",
+  "/team-web/**",
+  "/licenses/**",
+  "/CHANGELOG.md",
+  "/LICENSE",
+  "/NOTICE",
+  "/README.md",
+  "/SECURITY.md",
+  "/THIRD_PARTY_LICENSES",
+]
+
+# cargo binstall takes the programs from the signed release archives.
+[package.metadata.binstall]
+pkg-url = "https://get.lyot.dev/v{ version }/lyot-{ target }{ archive-suffix }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
 
 [workspace]
 members = ["crates/lyot-site", "crates/lyot-sim", "crates/lyot-windows"]
@@ -35,7 +68,8 @@ tokio = { version = "1", features = ["macros","net","rt-multi-thread","signal","
 rustix = { version = "1", features = ["fs","process","termios"] }
 signal-hook = "0.4"
 [target.'cfg(windows)'.dependencies]
-lyot-windows = { path = "crates/lyot-windows" }
+# Exactly this version, so that an older lyot never gets a newer lyot-windows. Raise both together.
+lyot-windows = { path = "crates/lyot-windows", version = "=0.1.6" }
 [dev-dependencies]
 fancy-regex = "0.19.2"
 proptest = { version = "1.12", default-features = false, features = ["std"] }

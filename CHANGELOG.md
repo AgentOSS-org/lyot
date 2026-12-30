@@ -1,5 +1,17 @@
 # Changes
 
+## [Unreleased]
+
+**More ways to install.** Homebrew, Scoop, `cargo binstall` and `cargo install` join the installer, npm, uv and pipx. [All of them side by side](docs/client.md#install-with-a-package-manager). `lyot update` names the right command for each copy.
+
+**Lyot runs on ARM64 Linux.** Use the same install command as on x86-64.
+
+**Host the team console with Docker.** `ghcr.io/agentoss-org/lyot` runs on x86-64 and ARM64, and there is a [Compose file](docs/deploy.md#self-host-with-docker). For containers, `lyot-server team serve` takes `--listen ADDRESS:PORT`.
+
+Fixed:
+
+- `lyot` starts again on Linux with glibc 2.34, such as Red Hat Enterprise Linux 9 and Amazon Linux 2023. 0.1.6 stopped there with "GLIBC_2.35 not found".
+
 ## [0.1.6] - 2026-12-29
 
 **See it before you use it.** `lyot hello` shows the sample build report shrink from 8,826 tokens to 30. Choose its fields with the number keys, and save the card as a picture or copy it as text. Nothing is sent. On macOS and Linux, the installer shows it once after a first install at a terminal, never on updates, in pipes or in CI.

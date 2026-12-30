@@ -6,6 +6,7 @@ use serde_json::json;
 use std::{
     env,
     io::{self, Write},
+    net::{Ipv4Addr, SocketAddr},
     process::ExitCode,
 };
 #[path = "team/auth.rs"]
@@ -101,6 +102,11 @@ enum Operator {
     Serve {
         #[command(flatten)]
         listen: Listen,
+        /// Where to accept connections, for a container: 0.0.0.0:17731. Without it, only this
+        /// computer can connect. Browsers still have to open http://127.0.0.1:PORT/ or the
+        /// address of --public-url. The connection is plain HTTP, so never open the port to a network.
+        #[arg(long = "listen", value_name = "ADDRESS:PORT", conflicts_with_all = ["port", "background"])]
+        address: Option<SocketAddr>,
         /// Set by team start.
         #[arg(long, hide = true)]
         background: bool,
@@ -295,16 +301,19 @@ fn execute(args: Args) -> Result<(), String> {
                     &project,
                     usize::try_from(lines).unwrap_or(usize::MAX),
                 )?),
-                Operator::Serve { listen, background } => {
+                Operator::Serve {
+                    listen,
+                    address,
+                    background,
+                } => {
+                    let address = match address {
+                        Some(address) => address,
+                        None => (Ipv4Addr::LOCALHOST, port(listen.port)?).into(),
+                    };
                     let claim = background
                         .then(|| daemon::Claim::take(&project))
                         .transpose()?;
-                    return http::serve(
-                        &project,
-                        port(listen.port)?,
-                        listen.public_url.as_deref(),
-                        claim,
-                    );
+                    return http::serve(&project, address, listen.public_url.as_deref(), claim);
                 }
                 Operator::Grant { user, role } => {
                     let token = store::Store::team(&project)?.grant(&user, &role)?;
@@ -352,7 +361,7 @@ fn main() -> ExitCode {
             "Use lyot-server team grant USER ROLE. Choose reader, writer, reviewer or admin. Redirect stdout to a private file."
         }
         Some("start" | "serve") if team => {
-            "Use lyot-server team start or serve [--port N] [--project NAME] [--public-url https://HOST]."
+            "Use lyot-server team start or serve [--port N] [--project NAME] [--public-url https://HOST]. In a container, serve takes --listen 0.0.0.0:PORT instead of --port."
         }
         Some("revoke") if team => "Use lyot-server team revoke USER.",
         Some("user") if team => {

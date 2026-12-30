@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs signed Lyot programs on Linux x86_64 (glibc) and macOS.
+# Installs signed Lyot programs on Linux (glibc, x86_64 or ARM64) and macOS.
 # Needs curl, tar, gzip and OpenSSH ssh-keygen -Y verify. Run with --help for the options.
 set -eu
 # Unix time in milliseconds. A Mac may not show parts of a second. Without date there is no time to show.
@@ -33,7 +33,7 @@ usage() {
 usage: install.sh [--bin-dir DIR] [--version VERSION] [--print-latest]
                   [--no-run-demo] [--uninstall [--purge]]
 
-Install signed Lyot programs on Linux x86_64 (glibc) or macOS.
+Install signed Lyot programs on Linux (glibc, x86_64 or ARM64) or macOS.
 
   --bin-dir DIR      where to put lyot and lyot-server (default: ~/.local/bin)
   --version VERSION  latest or a listed vX.Y.Z tag (default: latest)
@@ -106,8 +106,12 @@ cleanup() {
 platform() {
     case "$(uname -s) $(uname -m)" in
         "Linux x86_64")
-            has_glibc || die "requires Linux x86_64 with glibc, or macOS"
+            has_glibc || die "requires Linux with glibc on x86_64 or ARM64, or macOS"
             target=x86_64-unknown-linux-gnu
+            ;;
+        "Linux aarch64" | "Linux arm64")
+            has_glibc || die "requires Linux with glibc on x86_64 or ARM64, or macOS"
+            target=aarch64-unknown-linux-gnu
             ;;
         "Darwin arm64") target=aarch64-apple-darwin ;;
         "Darwin x86_64")
@@ -116,7 +120,7 @@ platform() {
             [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" != 1 ] || target=aarch64-apple-darwin
             ;;
         MINGW* | MSYS* | CYGWIN*) die "on Windows, run this in PowerShell: irm $HOST/install.ps1 | iex" ;;
-        *) die "requires Linux x86_64 with glibc, or macOS" ;;
+        *) die "requires Linux with glibc on x86_64 or ARM64, or macOS" ;;
     esac
     archive="lyot-$target.tar.gz"
 }
@@ -128,7 +132,7 @@ has_glibc() {
             *) return 1 ;;
         esac
     fi
-    [ -e /lib64/ld-linux-x86-64.so.2 ]
+    [ -e /lib64/ld-linux-x86-64.so.2 ] || [ -e /lib/ld-linux-aarch64.so.1 ]
 }
 
 # Downloads files into $work over one connection, which saves a slow link several trips. Each

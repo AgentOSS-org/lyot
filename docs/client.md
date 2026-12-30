@@ -4,12 +4,30 @@ The [installer](https://lyot.dev/docs#build) sets up the CLI and the server. Try
 
 | | macOS | Linux | Windows |
 | --- | --- | --- | --- |
-| Works on | Apple silicon and Intel | x86-64 with glibc 2.34 or newer | 64-bit x86 |
+| Works on | Apple silicon and Intel | x86-64 or ARM64 with glibc 2.34 or newer | 64-bit x86 |
 | Programs | `~/.local/bin` | `~/.local/bin` | `%LOCALAPPDATA%\lyot\bin` |
 | Saved data | `~/.local/share/lyot` | `~/.local/share/lyot` | `%LOCALAPPDATA%\lyot\data` |
 | Installer needs | Nothing extra | `curl`, `ca-certificates` and OpenSSH’s `ssh-keygen` | The OpenSSH client, which Windows includes |
 
-Every release is tested on macOS 15 and Windows Server 2025 machines, as well as Linux.
+Every release is tested on macOS 15 and Windows Server 2025 machines, as well as x86-64 Linux. The ARM64 build for Linux starts with 0.1.7. The same installer picks it on a machine such as a Raspberry Pi with a 64-bit system or an AWS Graviton server.
+
+## Install with a package manager
+
+These hold the same programs as the installer. Homebrew, Scoop and crates.io start with 0.1.7.
+
+| | Install | Update |
+| --- | --- | --- |
+| Homebrew, on macOS and Linux | `brew install AgentOSS-org/tap/lyot` | `brew upgrade lyot` |
+| Scoop, on Windows | `scoop bucket add agentoss https://github.com/AgentOSS-org/scoop-bucket`<br>`scoop install agentoss/lyot` | `scoop update lyot` |
+| cargo binstall | `cargo binstall lyot` | `cargo binstall lyot` |
+| Cargo, from source | `cargo install --locked lyot` | `cargo install --locked lyot` |
+| npm | `npm install -g @agentoss/lyot` | `npm install -g @agentoss/lyot@latest` |
+| uv | `uv tool install lyot` | `uv tool upgrade lyot` |
+| pipx | `pipx install lyot` | `pipx upgrade lyot` |
+
+npm sets up `lyot` only. The others also set up `lyot-server`, which you need only for the dashboard or to host a team. To host a team in a container, see [Self-host with Docker](deploy.md#self-host-with-docker).
+
+`cargo binstall` downloads the release archive for your system. `cargo install` compiles Lyot and needs a current stable Rust and a C compiler. Only the installer checks the release signature on your computer. [`lyot update`](commands.md#update-lyot) leaves these copies alone and names the command that updates them.
 
 ## Use Lyot on Windows
 
