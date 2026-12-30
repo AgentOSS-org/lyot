@@ -73,14 +73,11 @@ fn one_shot_views_match_compact() {
         ok(&home, &args, "")
     };
     assert_eq!(ran("json"), ran("compact"));
-    // Other words are still refused, and the list names each format once.
+    // Other words are still refused, and the list names each public format once.
     let out = run(&home, &["--stateless", "--format", "yaml"], DATA);
     assert_eq!(out.status.code(), Some(2));
     let errors = String::from_utf8(out.stderr).unwrap();
-    assert!(
-        errors.contains("auto, compact, chat, table, lines"),
-        "{errors}"
-    );
+    assert!(errors.contains("auto, compact, table, lines"), "{errors}");
 }
 
 #[test]

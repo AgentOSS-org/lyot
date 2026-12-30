@@ -473,6 +473,24 @@ pub fn saved(n: &Named) -> String {
     text
 }
 
+pub fn list_table(list: &[Named]) -> String {
+    if list.is_empty() {
+        return "No saved profiles in this workspace.".into();
+    }
+    let width = list.iter().map(|n| n.source.len()).max().unwrap_or(0);
+    list.iter()
+        .map(|n| {
+            format!(
+                "{:<width$}  v{:<3} {}",
+                n.source,
+                n.version,
+                options(&n.profile)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn versions(list: &[Named]) -> String {
     let line = |n: &Named| {
         let note = n.provenance.as_ref();

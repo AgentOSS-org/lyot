@@ -255,7 +255,7 @@ pub fn validate(p: &Profile) -> Result<(), String> {
                         !matches!(k.as_str(), "from" | "body" | "id" | "tokens" | "age_s")
                     }))))
     {
-        return Err("Chat uses the entire inbox. Leave keep empty or keep from and body, plus optional id, age_s or tokens. Use another format for other rules.".into());
+        return Err("Format \"chat\" is for conversation payloads. Leave keep empty or keep from and body, plus optional id, age_s or tokens. Use another format for other rules.".into());
     }
     Ok(())
 }

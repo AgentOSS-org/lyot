@@ -1,5 +1,16 @@
 # Changes
 
+## [Unreleased]
+
+**One-command Claude Code protection.** `lyot hook install` adds a native Rust `PostToolUse` hook to `~/.claude/settings.json` (or `.claude/settings.local.json` with `--project`), with no Node.js or route configuration required. Large JSON or JSONL tool responses (`>= 2,500` tokens by default) are cached locally for an hour and replaced in context with a compact field-cost card so Claude can pull only the fields it needs via `lyot replay <id> --keep ...`, `lyot show`, or `lyot raw` without re-running the command.
+
+**Cleaner CLI and native JSONL.**
+
+- `lyot --help` now focuses on the 11 core commands in logical order and removes leftover inbox/mailbox copy.
+- Pass JSON or JSONL files directly when filtering (`lyot --keep id,name runs.json`), with no `<` redirection needed on Unix or PowerShell.
+- Native JSONL / NDJSON support in `lyot try`, filtering, `show`, `replay`, and hooks, so you no longer have to pipe through `jq -s .`.
+- `lyot profile list` prints a compact one-line-per-profile table on a terminal (`--json` and pipes keep JSON).
+
 ## [0.1.7] - 2026-12-30
 
 **Lyot starts again on Linux with glibc 2.34,** such as Red Hat Enterprise Linux 9 and Amazon Linux 2023. 0.1.6 stopped there with "GLIBC_2.35 not found", because the card in `lyot hello` used a newer math function. `lyot update` cannot start there either, so run the install command again.

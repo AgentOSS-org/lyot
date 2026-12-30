@@ -3,6 +3,7 @@
 mod agent;
 mod args;
 mod hello;
+mod hook;
 mod moment;
 use lyot::{engine, store};
 mod profiles;
@@ -176,8 +177,16 @@ struct Resolution {
     profile: Profile,
 }
 impl Resolution {
-    fn new(opts: &Cli, db: Option<&Store>, argv: &[std::ffi::OsString]) -> Result<Self, String> {
-        let named = opts.source.as_deref().or(opts.name.as_deref());
+    fn new(
+        opts: &Cli,
+        db: Option<&Store>,
+        argv: &[std::ffi::OsString],
+        positional_file: bool,
+    ) -> Result<Self, String> {
+        let named = opts
+            .source
+            .as_deref()
+            .or_else(|| (!positional_file).then_some(opts.name.as_deref()).flatten());
         // A filter that is being saved counts for its new name. What that name
         // held before is replaced, so it must not shape this view.
         let replacing = named.is_none() && opts.save.is_some();
@@ -293,39 +302,73 @@ fn explain_drift(input: &str, profile: &Profile, error: String, source: &str) ->
     }
 }
 
+fn filtering(opts: &Cli) -> bool {
+    opts.selects() || opts.format.is_some() || opts.rules.is_some()
+}
+
+enum Positional {
+    None,
+    Stdin(String),
+    File(String),
+}
+
 /// `lyot --keep name result` reads result as a source. Without a saved filter
 /// of that name it is almost surely a field, and dropping it in silence would
 /// hide it. With one it can be either, and only the input can tell, so this
-/// returns the input if it had to read it. Before the options, as in `lyot ci
-/// --keep name`, the word labels the input. A file name in either place is a
-/// habit from other tools.
-fn check_positional(opts: &Cli, db: Option<&Store>) -> Result<Option<String>, String> {
-    let Some(name) = opts.name.as_deref().filter(|_| opts.rules.is_none()) else {
-        return Ok(None);
+/// returns the input if it had to read it. If an existing file is named along
+/// with filter options, read that file directly instead of forcing shell
+/// redirection. Before the options, as in `lyot ci --keep name`, a word with
+/// piped stdin still labels the input.
+fn check_positional(opts: &Cli, db: Option<&Store>) -> Result<Positional, String> {
+    let Some(name) = opts.name.as_deref() else {
+        return Ok(Positional::None);
     };
-    if let Some(db) = db.filter(|_| valid_name(name)) {
+    if opts.rules.is_none()
+        && let Some(db) = db.filter(|_| valid_name(name))
+    {
         let saved = db.snapshot(name)?;
         if saved.profile.is_some() || saved.guard.is_some() {
             if !opts.trailing {
-                return Ok(None);
+                return Ok(Positional::None);
             }
             let input = read_input()?;
             if engine::mentions(&input, name) {
                 return Err(both(opts, name));
             }
-            return Ok(Some(input));
+            return Ok(Positional::Stdin(input));
         }
+    }
+    if Path::new(name).is_file() {
+        if filtering(opts) {
+            if opts.trailing
+                || !valid_name(name)
+                || opts.source.is_some()
+                || io::stdin().is_terminal()
+            {
+                return Ok(Positional::File(read_file(Path::new(name))?));
+            }
+            return match read_input() {
+                Ok(input) => Ok(Positional::Stdin(input)),
+                Err(e) if e.starts_with(NO_INPUT) => {
+                    Ok(Positional::File(read_file(Path::new(name))?))
+                }
+                Err(e) => Err(e),
+            };
+        }
+        if let Some(error) = is_file(opts, name) {
+            return Err(error);
+        }
+    }
+    if opts.rules.is_some() {
+        return Ok(Positional::None);
     }
     // With input piped in, a label may share its name with a file. A path
     // cannot be a label.
     if opts.selects() && !opts.trailing && valid_name(name) && !io::stdin().is_terminal() {
-        return Ok(None);
-    }
-    if let Some(error) = is_file(opts, name) {
-        return Err(error);
+        return Ok(Positional::None);
     }
     if !opts.trailing {
-        return Ok(None);
+        return Ok(Positional::None);
     }
     let mut hint = String::new();
     if let Some(names) = joined(opts.keep.as_ref(), name) {
@@ -389,21 +432,27 @@ const NO_FILTER: &str = "No saved filter";
 
 /// A mistyped filter name must never print the whole input. Naming the fields
 /// in the same command, or using --source, says that no saved filter is meant.
-fn check_name(opts: &Cli, db: Option<&Store>, resolution: &Resolution) -> Result<(), String> {
+fn check_name(
+    opts: &Cli,
+    db: Option<&Store>,
+    resolution: &Resolution,
+    positional_file: bool,
+) -> Result<(), String> {
     let saved = resolution.version.is_some() || resolution.guard.is_some();
     let typed = opts.rules.is_some()
         || opts.rows.is_some()
         || opts.keep.is_some()
         || opts.exclude.is_some();
     // A filter to be saved is a new one, so it is not one that is missing.
-    let typed = typed || (opts.save.is_some() && opts.name.is_none());
-    let wanted = opts.name.as_ref().or(opts.source.as_ref());
+    let typed = typed || (opts.save.is_some() && (opts.name.is_none() || positional_file));
+    let name = (!positional_file).then_some(opts.name.as_ref()).flatten();
+    let wanted = name.or(opts.source.as_ref());
     let Some(wanted) = wanted.filter(|_| !saved && !typed) else {
         return Ok(());
     };
     let names = db.map(Store::names).transpose()?.unwrap_or_default();
     let near = engine::nearest(wanted, names.iter());
-    if opts.name.is_none() {
+    if name.is_none() {
         if let Some(name) = near {
             let _ = writeln!(
                 io::stderr().lock(),
@@ -736,10 +785,18 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
     if opts.cache_hours.is_some()
         && !matches!(
             &opts.command,
-            None | Some(Action::Run { .. } | Action::Present { .. })
+            None | Some(
+                Action::Run { .. }
+                    | Action::Present { .. }
+                    | Action::Hook {
+                        action: hook::Command::Install(_) | hook::Command::Claude(_)
+                    }
+            )
         )
     {
-        return Err("Use --cache-hours only on a stdin filter, run or present.".into());
+        return Err(
+            "Use --cache-hours only on a filter, run, present, or hook install/claude.".into(),
+        );
     }
     let overriding = opts.selects()
         || opts.format.is_some()
@@ -790,7 +847,10 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 .into(),
         );
     }
-    if opts.name.is_some() && opts.source.is_some() {
+    let file_arg = opts.command.is_none()
+        && filtering(opts)
+        && opts.name.as_deref().is_some_and(|n| Path::new(n).is_file());
+    if opts.name.is_some() && opts.source.is_some() && !file_arg {
         return Err("Name the source once, either as a positional name or --source.".into());
     }
     if opts.stateless
@@ -814,6 +874,9 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         );
     }
     match &opts.command {
+        Some(Action::Hook { action }) => {
+            return hook::execute(action, opts.cache_hours, &workspace, machine);
+        }
         Some(Action::Team { action }) => return team::execute(action, &workspace, machine),
         Some(Action::Skill {
             action: Some(action),
@@ -923,13 +986,18 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 }
                 profiles::check_new(db, name)?;
             }
-            let read = check_positional(opts, db.as_ref())?;
-            let resolution = Resolution::new(opts, db.as_ref(), &[])?;
-            check_name(opts, db.as_ref(), &resolution)?;
+            let pos = check_positional(opts, db.as_ref())?;
+            let (read, is_file_arg) = match pos {
+                Positional::None => (None, false),
+                Positional::Stdin(s) => (Some(s), false),
+                Positional::File(s) => (Some(s), true),
+            };
+            let resolution = Resolution::new(opts, db.as_ref(), &[], is_file_arg)?;
+            check_name(opts, db.as_ref(), &resolution, is_file_arg)?;
             return filter(opts, db.as_ref(), &resolution, read, false);
         }
         Some(Action::Resolve { argv }) => {
-            return Resolution::new(opts, db.as_ref(), argv)?.explain(
+            return Resolution::new(opts, db.as_ref(), argv, false)?.explain(
                 opts,
                 db.as_ref(),
                 &workspace,
@@ -940,8 +1008,8 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             timeout,
             argv,
         }) => {
-            let resolution = Resolution::new(opts, db.as_ref(), argv)?;
-            check_name(opts, db.as_ref(), &resolution)?;
+            let resolution = Resolution::new(opts, db.as_ref(), argv, false)?;
+            check_name(opts, db.as_ref(), &resolution, false)?;
             let how = (*timeout, *show_stderr);
             return wrap(opts, db.as_ref(), &resolution, argv, how, ended);
         }
@@ -949,7 +1017,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             id: None,
             include_text,
         }) => {
-            let resolution = Resolution::new(opts, db.as_ref(), &[])?;
+            let resolution = Resolution::new(opts, db.as_ref(), &[], false)?;
             if resolution.blocked() {
                 return Err("Name the saved view with --source before benchmarking.".into());
             }
@@ -1110,7 +1178,16 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             alternatives(opts, &s.input, &p, *include_text)
         }
         Action::Profile {action:Edit::Changes{source}}=>encoded(&db.latest_changes(source)?,machine),
-        Action::Profile { action: Edit::List { query, offset, limit } } => encoded(&db.profile_page(query, *offset, *limit)?, machine),
+        Action::Profile {
+            action: Edit::List { query, offset, limit },
+        } => {
+            let list = db.profile_page(query, *offset, *limit)?;
+            if !machine && terminal::attached() {
+                Ok(profiles::list_table(&list))
+            } else {
+                encoded(&list, machine)
+            }
+        }
         Action::Profile {
             action: Edit::Show { source },
         } => encoded(
@@ -1222,7 +1299,9 @@ fn fail(
 }
 fn main() -> ExitCode {
     let mut argv = env::args_os().collect::<Vec<_>>();
-    if (argv.len() == 1 && io::stdin().is_terminal()) || (argv.len() == 2 && argv[1] == "team") {
+    if (argv.len() == 1 && io::stdin().is_terminal())
+        || (argv.len() == 2 && (argv[1] == "team" || argv[1] == "hook"))
+    {
         argv.push("--help".into());
     }
     match args::spelled_out(&mut argv) {
@@ -1302,6 +1381,13 @@ fn main() -> ExitCode {
         );
     }
     if !text.ends_with('\n')
+        && !(text.is_empty()
+            && matches!(
+                opts.command,
+                Some(Action::Hook {
+                    action: hook::Command::Claude(_)
+                })
+            ))
         && !matches!(
             opts.command,
             Some(Action::Raw { .. } | Action::Present { .. })

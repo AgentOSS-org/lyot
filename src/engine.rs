@@ -94,7 +94,8 @@ pub fn tokens(text: &str, tokenizer: &str) -> Result<usize, String> {
 pub fn extract(input: &str, pointer: &str) -> Result<String, String> {
     check_size(input)?;
     profile::check_pointer(pointer)?;
-    let doc = Node::parse(input)?;
+    let prepared = document::prepare(input);
+    let doc = Node::parse(&prepared)?;
     let item = doc.at(pointer).ok_or(
         "Field not found. Check the JSON Pointer and use numeric indexes instead of wildcards.",
     )?;
@@ -105,7 +106,7 @@ pub fn extract(input: &str, pointer: &str) -> Result<String, String> {
 /// trailing ?. Input that Lyot refuses has none.
 pub fn mentions(input: &str, name: &str) -> bool {
     check_size(input).is_ok()
-        && Node::parse(input).is_ok_and(|doc| {
+        && Node::parse(&document::prepare(input)).is_ok_and(|doc| {
             select::mentions(&doc, name) || select::mentions(&doc, select::bare(name))
         })
 }
@@ -120,7 +121,8 @@ pub fn guarded(
     profile: &Profile,
     baseline: Option<&contract::Shape>,
 ) -> Result<Output, String> {
-    let request = Request::parse(input, profile)?;
+    let prepared = document::prepare(input);
+    let request = Request::parse(&prepared, profile)?;
     verify_shape(&request, baseline, true)?;
     request.render_for(profile, baseline.is_some())
 }
@@ -134,7 +136,8 @@ pub fn guarded_unmeasured(
     profile: &Profile,
     baseline: Option<&contract::Shape>,
 ) -> Result<Output, String> {
-    let request = Request::new(input, profile, false)?;
+    let prepared = document::prepare(input);
+    let request = Request::new(&prepared, profile, false)?;
     verify_shape(&request, baseline, true)?;
     request.render_for(profile, baseline.is_some())
 }
@@ -234,7 +237,8 @@ pub fn present(
     introduce: bool,
 ) -> Result<(Output, bool), String> {
     const NOTICE: &str = "\n[Lyot may hide fields. Use `lyot more` to inspect or tune.]";
-    let request = Request::parse(input, profile)?;
+    let prepared = document::prepare(input);
+    let request = Request::parse(&prepared, profile)?;
     verify_shape(&request, baseline, false)?;
     // The host shows errors to people who may not see the names of fields.
     let mut view = request.render_for(profile, true).map_err(|e| {
@@ -278,7 +282,8 @@ pub fn present(
 /// Refuse to infer a row contract from an empty result set.
 pub fn learn_shape(input: &str, p: &Profile) -> Result<contract::Shape, String> {
     check_size(input)?;
-    let doc = Node::parse(input)?;
+    let prepared = document::prepare(input);
+    let doc = Node::parse(&prepared)?;
     if matches!(doc.at(&p.rows),Some(Node::Array(rows)) if rows.is_empty()) {
         return Err("Cannot learn from empty rows. Use a trusted sample with records.".into());
     }
@@ -288,13 +293,15 @@ pub fn learn_shape(input: &str, p: &Profile) -> Result<contract::Shape, String> 
 /// Preview the same omission checks without requiring the proposed shape
 /// to match the currently pinned baseline.
 pub fn preview_guarded(input: &str, p: &Profile) -> Result<Output, String> {
-    Request::parse(input, p)?.render_for(p, true)
+    let prepared = document::prepare(input);
+    Request::parse(&prepared, p)?.render_for(p, true)
 }
 
 /// Measure valid representations of the same selection. Strict field rules and
 /// token limits stay in effect. Never retry a failed projection with broader rules.
 pub fn benchmark(input: &str, profile: &Profile) -> Result<Vec<Output>, String> {
-    let request = Request::parse(input, profile)?;
+    let prepared = document::prepare(input);
+    let request = Request::parse(&prepared, profile)?;
     let mut views = vec![request.render_for(profile, false)?];
     if profile.format == "chat" && !profile.keep.is_empty() {
         return Ok(views);
