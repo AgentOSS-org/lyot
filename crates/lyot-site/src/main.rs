@@ -11,7 +11,7 @@ use clap::Parser;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io,
+    io::{self, Read},
     net::{Ipv4Addr, SocketAddrV4},
     sync::Arc,
 };
@@ -144,17 +144,33 @@ async fn main() -> io::Result<()> {
     let mut hash = Sha256::new();
     // Hash the running executable even if an operator atomically switched releases.
     let mut file = File::open("/proc/self/exe")?;
-    io::copy(&mut file, &mut hash)?;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     let site = Site {
         domain: args.public_url.trim_start_matches("https://").to_owned(),
         local: listener.local_addr()?.to_string(),
         health: format!(
-            r#"{{"status":"ok","binary_sha256":"{:x}"}}"#,
-            hash.finalize()
+            r#"{{"status":"ok","binary_sha256":"{}"}}"#,
+            hex(&hash.finalize())
         ),
     };
     println!("Origin http://{} for {}", site.local, args.public_url);
     let app = Router::new().fallback(serve).with_state(Arc::new(site));
     axum::serve(listener, app).await
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }

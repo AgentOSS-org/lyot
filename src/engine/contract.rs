@@ -14,6 +14,15 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 const LIMIT: &str = "Schema exceeds inspection limits. Use a smaller, representative input. No partial schema was accepted.";
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
 const MAX_BYTES: usize = 128 * 1024;
 /// Why a repair stops when the saved format may change with the data.
 pub const UNFIXED: &str = "Repair needs a fixed format.";
@@ -387,10 +396,8 @@ impl Shape {
     }
 
     pub fn fingerprint(&self) -> Result<String, String> {
-        Ok(format!(
-            "{:x}",
-            Sha256::digest(self.canonical()?.as_bytes())
-        ))
+        let digest = Sha256::digest(self.canonical()?.as_bytes());
+        Ok(hex(&digest))
     }
 
     pub fn diff<'a>(&'a self, actual: &'a Self) -> Drift<'a> {
