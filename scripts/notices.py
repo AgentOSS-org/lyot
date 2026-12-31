@@ -13,7 +13,7 @@ targets=['x86_64-unknown-linux-gnu','aarch64-unknown-linux-gnu','aarch64-apple-d
 cmd=['cargo','metadata','--locked','--offline','--format-version','1']
 for target in targets:cmd+=['--filter-platform',target]
 packages=json.loads(subprocess.check_output(cmd,cwd=root))['packages']
-parts=['Lyot dependency notices\n\nLinux, macOS and Windows Cargo resolution, including build and test dependencies, plus frontend components.\n']
+parts=['Lyot dependency notices\n\nLinux, macOS and Windows Cargo resolution, including build and test dependencies.\n']
 def add(title, files):
     if not files:
         raise SystemExit(f"Missing license text for {title}")
@@ -36,6 +36,5 @@ for item in packages:
             raise SystemExit(f"Review the workspace license for {item['name']} at {TEAR_REV}")
         files.append(license_path)
     add(item['name']+' '+item['version']+' · '+item['license'],files)
-add("Instrument Sans · SIL Open Font License", [root/"team-web/InstrumentSans-OFL.txt"])
 add("Martian Mono · SIL Open Font License", [root/"licenses/OFL-MartianMono.txt"])
 (root/'THIRD_PARTY_LICENSES').write_text(''.join(parts))

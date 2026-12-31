@@ -67,11 +67,10 @@ done''')
         folder = self.site / ("v" + version)
         folder.mkdir(parents=True)
         with tarfile.open(folder / ARCHIVE, "w:gz") as tar:
-            for name in ("lyot", "lyot-server"):
-                body = f"#!/bin/sh\necho {name} {says or version}\n".encode() if starts else b"#!/bin/sh\nexit 1\n"
-                member = tarfile.TarInfo("./" + name)
-                member.mode, member.size = 0o755, len(body)
-                tar.addfile(member, io.BytesIO(body))
+            body = f"#!/bin/sh\necho lyot {says or version}\n".encode() if starts else b"#!/bin/sh\nexit 1\n"
+            member = tarfile.TarInfo("./lyot")
+            member.mode, member.size = 0o755, len(body)
+            tar.addfile(member, io.BytesIO(body))
         data = (folder / ARCHIVE).read_bytes()
         (folder / "SHA256SUMS").write_text(f"{digest(data)}  {ARCHIVE}\n")
         artifact = dict(name=ARCHIVE, path=f"v{version}/{ARCHIVE}", sha256=digest(data), bytes=len(data))
@@ -88,13 +87,16 @@ def main(root):
     folder = root / "Zo\u00eb's bin"
     lyot, server, data = folder / "lyot", folder / "lyot-server", root / "data"
 
-    def install(managed=True):
+    def install(managed=True, legacy_server=False):
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(mode=0o700)
         shutil.copy(BIN, lyot)
-        server.write_text("old server")
+        installed = [lyot]
+        if legacy_server:
+            server.write_text("old server")
+            installed.append(server)
         if managed:
-            hashes = {p.name: digest(p.read_bytes()) for p in (lyot, server)}
+            hashes = {p.name: digest(p.read_bytes()) for p in installed}
             (folder / RECEIPT).write_text(json.dumps(dict(version="v" + HERE, hashes=hashes)))
 
     def run(*args, code=0, stand_in=True, changed=False):
@@ -129,12 +131,13 @@ def main(root):
 
     text = run("update", changed=True)
     assert text.startswith(f"Updated Lyot from {HERE} to 99.10.0."), text
-    assert "releases/tag/v99.10.0" in text and "restart" in text
-    assert "99.10.0" in lyot.read_text() and "99.10.0" in server.read_text()
+    assert "releases/tag/v99.10.0" in text
+    assert "99.10.0" in lyot.read_text() and not server.exists()
     assert json.loads((folder / RECEIPT).read_text())["version"] == "v99.10.0"
-    install()
+    install(legacy_server=True)
     assert json.loads(run("upgrade", "--json", changed=True)) == dict(installed="99.10.0", latest="99.10.0", available=False, updated=True)
-    print("PASS update replaces both programs and their receipt")
+    assert not server.exists(), "upgrading from a legacy two-binary install removes lyot-server"
+    print("PASS update replaces lyot, updates receipt, and removes legacy lyot-server")
 
     install()
     index = release.site / "releases.json"
@@ -157,7 +160,12 @@ def main(root):
     error = json.loads(run("update", "--check", "--json", code=1))["error"]
     assert error["code"] == "E_UPDATE", error
     (root / "offline").unlink()
+    install(legacy_server=True)
     server.write_text("my own change")
+    assert "refusing to replace" in run("update", code=1)
+    install()
+    with lyot.open("ab") as out:
+        out.write(b"# my own change\n")
     assert "refusing to replace" in run("update", code=1)
     install(managed=False)
     text = run("update", code=1)
@@ -205,10 +213,10 @@ def main(root):
         out, err = done.communicate(timeout=60)
         # The second may find the new program in its place before it has asked anything.
         assert done.returncode == 0 or "99.10.0" in out + err, (done.returncode, out, err)
-    assert "99.10.0" in lyot.read_text() and "99.10.0" in server.read_text()
+    assert "99.10.0" in lyot.read_text() and not server.exists()
     assert json.loads((folder / RECEIPT).read_text()) == dict(
-        version="v99.10.0", hashes={p.name: digest(p.read_bytes()) for p in (lyot, server)})
-    assert sorted(p.name for p in folder.iterdir()) == sorted(("lyot", "lyot-server", RECEIPT)), list(folder.iterdir())
+        version="v99.10.0", hashes={"lyot": digest(lyot.read_bytes())})
+    assert sorted(p.name for p in folder.iterdir()) == sorted(("lyot", RECEIPT)), list(folder.iterdir())
     print("PASS two updates at once leave one whole new version")
 
     install()

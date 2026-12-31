@@ -217,6 +217,7 @@ pub fn costs_as(raw_input: &str, rows: Option<&str>, hint: InputFormat) -> Resul
 
     let request = Request {
         input: raw_input,
+        input_format: norm.format.label(),
         doc,
         tokenizer,
         input_tokens: Some(raw_tokens),

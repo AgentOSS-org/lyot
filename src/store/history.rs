@@ -220,6 +220,17 @@ impl Store {
                 params![id, source, now, out.format, input_tokens, output_tokens, expires],
             ).checked()?;
             let seq = tx.last_insert_rowid();
+            let input_fmt = match out.input_format {
+                "JSON" | "JSONL" | "YAML" | "XML" | "TOML" | "CSV" | "TSV" => out.input_format,
+                _ => "JSON",
+            };
+            tx.execute(
+                "INSERT INTO usage_formats(format, calls, input, output) VALUES (?1, 1, ?2, ?3)
+                 ON CONFLICT(format) DO UPDATE SET calls=calls+1, input=input+excluded.input,
+                   output=output+excluded.output",
+                params![input_fmt, input_tokens, output_tokens],
+            )
+            .checked()?;
             trim(tx, config.max_entries)?;
             if expires.is_some() {
                 cache(tx, now, seq, input, out, p)?;

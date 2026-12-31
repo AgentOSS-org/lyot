@@ -12,6 +12,17 @@
 
 **One-command Claude Code protection.** `lyot hook install` adds a native Rust `PostToolUse` hook to `~/.claude/settings.json` (or `.claude/settings.local.json` with `--project`), with no Node.js or route configuration required. Large structured tool responses (`>= 2,500` tokens by default) are cached locally for an hour and replaced in context with a compact field-cost card so Claude can pull only the fields it needs via `lyot replay <id> --keep ...`, `lyot show`, or `lyot raw` without re-running the command.
 
+**Persistent token-savings proof (`lyot stats` & `lyot stats --save`).**
+
+- Every recorded filter and Claude Code hook interception tracks input, output, and saved tokens across **today**, **last 7 days**, **all time**, and **format** (`JSON`, `JSONL`, `YAML`, `XML`, `TOML`, `CSV`, `TSV`). Counters live in SQLite and survive history rotation and `lyot clear --yes`.
+- `lyot stats --save [FILE]` renders a shareable `1200×630` PNG proof card (default `lyot-stats.png`) showing only aggregate token savings and format breakdown, never source names, file paths, or data values.
+- `lyot --json stats` now includes `saved_tokens`, `reduction`, `all_time`, `today`, `last_7_days`, and `by_format`.
+- `lyot usage` is now a top-level command beside `lyot stats` for per-source breakdown and `--trend SOURCE --days 7|30|90`.
+
+**Focused single-binary CLI.**
+
+- Removed `lyot-server`, `lyot team`, the embedded web console, and the Docker server image so `lyot` ships as one lean, zero-daemon, zero-telemetry Rust binary. Existing local `v0.1.x` workspace databases open and migrate automatically without losing profiles, guards, or usage counters, and upgrading with the installer cleanly removes any old `lyot-server` binary.
+
 **Cleaner CLI.**
 
 - `lyot --help` now focuses on the core commands in logical order and removes leftover inbox/mailbox copy.
@@ -26,7 +37,7 @@
 
 **More ways to install.** `brew install AgentOSS-org/tap/lyot`, Scoop on Windows, `cargo binstall lyot` and `cargo install --locked lyot` join the installer, npm, uv and pipx. [All of them side by side](docs/client.md#install-with-a-package-manager). `lyot update` names the right command for each copy.
 
-**Host the team console with Docker.** `ghcr.io/agentoss-org/lyot` runs on x86-64 and ARM64, and there is a [Compose file](docs/deploy.md#self-host-with-docker). For containers, `lyot-server team serve` takes `--listen ADDRESS:PORT`.
+**Host the team console with Docker.** `ghcr.io/agentoss-org/lyot` runs on x86-64 and ARM64, and there is a Compose file. For containers, `lyot-server team serve` takes `--listen ADDRESS:PORT`.
 
 **Ask about Lyot over MCP.** The official MCP Registry lists `dev.lyot/lyot`, at `https://mcp.lyot.dev/mcp`. It answers questions about Lyot and keeps a record of them. It does not filter JSON, so never send it your data. Filtering stays on your computer.
 
@@ -38,7 +49,7 @@
 
 **A team server in one command.** `lyot-server team start` runs it in the background, also after you close the terminal or the SSH session. `team status`, `team logs` and `team stop` manage it, and `--project NAME` works with every `team` command. The installer now shows how to set it up and how to connect from your laptop. `team serve` still runs in the terminal, for systemd and Docker.
 
-**Team members sign in with a password.** The team console takes a handle and a password, and a reload keeps you signed in. Administrators add members, change roles and issue CLI tokens under **Members**. Tokens you already use keep working. Before `lyot-server` updates a team database it saves a copy, so you can [go back to 0.1.5](docs/team.md#update-from-015-and-go-back).
+**Team members sign in with a password.** The team console takes a handle and a password, and a reload keeps you signed in. Administrators add members, change roles and issue CLI tokens under **Members**. Tokens you already use keep working. Before `lyot-server` updates a team database it saves a copy, so you can go back to 0.1.5.
 
 **Reviewers see what an agent will read.** The team console sums up the records, conditions, fields and token savings of a proposal, and warns when it costs more tokens than the current version. The reject dialog takes a reason.
 
@@ -206,7 +217,7 @@ Added opt-in host display filtering, an OpenCode v2 hook, a short agent skill, o
 
 Added optional strict local schemas, typed drift reports, format suggestions, previewed field renames, paired rollback and revision checks at commit. Enrolling the first source upgrades a workspace to v2. Update every local binary using that workspace first. Existing workspaces stay at v1 until enrollment. Use `--source schema` for commands named schema.
 
-After a team server restore, members can [recover retained usage](docs/connection.md#recover-reported-counts) with `lyot team report SOURCE --reconcile`. Use `lyot team report --reconcile-all` only with consent for every source in the current enrollment. Both can disclose previously unsent labels, counts and activity dates to all members. Upgrade the server first. Unchanged retries add zero. Reset or lost counters and daily details beyond 90 UTC days cannot be recovered. Ordinary reports now accept an optional exact source.
+After a team server restore, members can recover retained usage with `lyot team report SOURCE --reconcile`. Use `lyot team report --reconcile-all` only with consent for every source in the current enrollment. Both can disclose previously unsent labels, counts and activity dates to all members. Upgrade the server first. Unchanged retries add zero. Reset or lost counters and daily details beyond 90 UTC days cannot be recovered. Ordinary reports now accept an optional exact source.
 
 Fixed intermittent HTTP 400 responses when another SQLite connection closed during a team request. Lyot briefly waits for a disappearing sidecar to clear and validates any replacement before opening the database.
 

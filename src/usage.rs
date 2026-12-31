@@ -1,7 +1,6 @@
-//! Usage stays local until an enrolled user explicitly requests a report.
+//! Local per-source usage tables and daily UTC trends.
 use crate::{
     store::{Store, Tally},
-    team::{Command, Session},
     terminal,
 };
 use serde_json::{Value, json};
@@ -10,18 +9,12 @@ use std::fmt::Write;
 #[derive(Debug, clap::Args)]
 pub struct Options {
     /// Daily usage and revision events for one exact source, by UTC day.
-    #[arg(long,value_name="SOURCE",conflicts_with_all=["query","group","offset","limit","sort"])]
+    #[arg(long,value_name="SOURCE",conflicts_with_all=["query","offset","limit","sort"])]
     trend: Option<String>,
     /// Trend window including today.
     #[arg(long,requires="trend",value_parser=["7","30","90"])]
     days: Option<String>,
-    /// Group by command or account.
-    #[arg(long,default_value="source",value_parser=["source","developer"])]
-    group: String,
-    /// Filter by one exact developer account.
-    #[arg(long, default_value = "")]
-    developer: String,
-    /// Find a group by part of its name. Totals remain unfiltered by this search.
+    /// Find a source by part of its name. Totals remain unfiltered by this search.
     #[arg(long, default_value = "")]
     query: String,
     #[arg(long, default_value_t = 0)]
@@ -31,13 +24,18 @@ pub struct Options {
     #[arg(long,default_value="calls",value_parser=["calls","input","output","saved","name"])]
     sort: String,
 }
+
 impl Options {
     fn body(&self) -> Value {
         if let Some(source) = &self.trend {
-            return json!({"source":source,"developer":self.developer,"days": self.days.as_deref().and_then(|s|s.parse::<u32>().ok()).unwrap_or(30)});
+            return json!({
+                "source": source,
+                "days": self.days.as_deref().and_then(|s| s.parse::<u32>().ok()).unwrap_or(30)
+            });
         }
-        json!({"group":self.group,"developer":self.developer,"q":self.query,"offset":self.offset,"limit":self.limit,"sort":self.sort})
+        json!({"q": self.query, "offset": self.offset, "limit": self.limit, "sort": self.sort})
     }
+
     pub fn local(&self, db: &Store, workspace: &str, machine: bool) -> Result<String, String> {
         let body = self.body().to_string();
         if self.trend.is_some() {
@@ -45,31 +43,30 @@ impl Options {
         }
         self.show(&db.usage(workspace, body.as_bytes())?, machine)
     }
+
     fn show(&self, data: &Value, machine: bool) -> Result<String, String> {
         if machine || !terminal::attached() {
             return render(data, machine);
         }
         self.page(data, terminal::styled())
     }
+
     fn show_trend(&self, data: &Value, machine: bool) -> Result<String, String> {
         if machine || !terminal::attached() {
             return trend(data, machine);
         }
         calendar(data, terminal::styled())
     }
+
     fn page(&self, data: &Value, style: bool) -> Result<String, String> {
         let totals = tally(&data["totals"])?;
-        let local = data["local"] == true;
         if totals.calls == 0 {
-            return Ok(if local && self.developer.is_empty() {
-                "Nothing counted yet in this workspace.
+            return Ok("Nothing counted yet in this workspace.
 
-Name a source to start counting. Runs with --stateless are never counted.
-  your-command | lyot --source my.source --keep id,status"
-                    .into()
-            } else {
-                "No reported usage matches.".into()
-            });
+Filter a file or pipe (without --stateless), or install the Claude Code hook:
+  your-command | lyot --keep id,status
+  lyot hook install"
+                .into());
         }
         let rows = data["rows"].as_array().ok_or("Invalid usage response.")?;
         let mut cells = Vec::with_capacity(rows.len());
@@ -86,13 +83,11 @@ Name a source to start counting. Runs with --stateless are never counted.
             }
             return Ok(text);
         }
-        let by_source = self.group != "developer";
-        let kind = if by_source { "SOURCE" } else { "DEVELOPER" };
         let _ = write!(
             text,
             "\n\n{}",
             terminal::table(
-                [kind, "CALLS", "ORIGINAL", "FILTERED", "SAVED", "LESS"],
+                ["SOURCE", "CALLS", "ORIGINAL", "FILTERED", "SAVED", "LESS"],
                 &cells
             )
         );
@@ -102,7 +97,7 @@ Name a source to start counting. Runs with --stateless are never counted.
         let next = u64::from(self.offset) + u64::try_from(cells.len()).unwrap_or(u64::MAX);
         if next < matching {
             let _ = write!(text, "\n\n{} more. Add --offset {next}", matching - next);
-        } else if local && by_source && self.query.is_empty() && self.offset == 0 {
+        } else if self.query.is_empty() && self.offset == 0 {
             let _ = write!(
                 text,
                 "\n\nBy day: lyot usage --trend {}",
@@ -112,6 +107,7 @@ Name a source to start counting. Runs with --stateless are never counted.
         Ok(text)
     }
 }
+
 fn tally(row: &Value) -> Result<Tally, String> {
     let count = |key: &str| {
         row[key]
@@ -125,12 +121,14 @@ fn tally(row: &Value) -> Result<Tally, String> {
         output: count("output")?,
     })
 }
+
 fn name(value: &Value) -> Result<&str, String> {
     value
         .as_str()
         .filter(|s| crate::valid_name(s))
         .ok_or_else(|| "Invalid usage label.".into())
 }
+
 fn cells_for(label: &str, t: Tally) -> Vec<String> {
     vec![
         label.to_owned(),
@@ -141,6 +139,7 @@ fn cells_for(label: &str, t: Tally) -> Vec<String> {
         reduction(t.input, t.output),
     ]
 }
+
 fn calendar(data: &Value, style: bool) -> Result<String, String> {
     let source = name(&data["source"])?;
     let points = data["points"].as_array().ok_or("Missing daily usage.")?;
@@ -162,7 +161,6 @@ fn calendar(data: &Value, style: bool) -> Result<String, String> {
             _ => format!("{age} days ago"),
         };
         rows.push(cells_for(&label, t));
-        // Under its own day, so a busy day of edits never widens the table.
         if let Some((_, last)) = changes.split_last() {
             let mut note = format!("  {}", changes[changes.len() - 1]);
             if !last.is_empty() {
@@ -189,6 +187,7 @@ fn calendar(data: &Value, style: bool) -> Result<String, String> {
     );
     Ok(text)
 }
+
 /// Part of a whole, never rounded to nothing or to everything.
 pub fn share(part: i64, whole: i64) -> String {
     match (part * 1000 + whole / 2).checked_div(whole) {
@@ -198,7 +197,8 @@ pub fn share(part: i64, whole: i64) -> String {
         Some(t) => format!("{}.{}%", t / 10, t % 10),
     }
 }
-// Round the same way as the dashboard. Keep very small changes visible.
+
+/// Keep very small changes visible.
 pub fn reduction(input: i64, output: i64) -> String {
     if input == 0 {
         return "—".into();
@@ -308,81 +308,6 @@ fn render(data: &Value, machine: bool) -> Result<String, String> {
         data["total"], data["offset"]
     );
     Ok(lines)
-}
-pub fn send(
-    db: &Store,
-    session: &Session,
-    source: Option<&str>,
-    reconcile: bool,
-) -> Result<Value, String> {
-    let user = session
-        .user
-        .as_deref()
-        .ok_or("Use lyot team join before reporting. Only calls while joined can be shared.")?;
-    let mut after = String::new();
-    let mut count = 0usize;
-    let mut added = 0u64;
-    let mut daily = 0u64;
-    loop {
-        let batch = db.pending_usage(&session.id, user, &after, source, reconcile)?;
-        let Some(last) = batch.rows.last() else { break };
-        after.clone_from(&last.source);
-        let data = serde_json::to_value(&batch).map_err(|_| "Cannot prepare usage report.")?;
-        let reply = session.request("report", Some(data))?;
-        if reply["ok"] != true || reply["accepted"] != batch.rows.len() {
-            return Err("Incomplete usage acknowledgment. Retry the same report command.".into());
-        }
-        added = added
-            .checked_add(
-                reply["added"]
-                    .as_u64()
-                    .ok_or("Missing usage acknowledgment.")?,
-            )
-            .ok_or("Invalid usage acknowledgment.")?;
-        if reconcile {
-            daily =
-                daily
-                    .checked_add(reply["added_daily_calls"].as_u64().ok_or(
-                        "Missing reconciliation acknowledgment. Check the server version.",
-                    )?)
-                    .ok_or("Invalid usage acknowledgment.")?;
-        }
-        db.acknowledge_usage(&batch)?;
-        count += batch.rows.len();
-        if source.is_some() {
-            break;
-        }
-    }
-    let mut result =
-        json!({"project":session.project,"developer":user,"sources":count,"added_calls":added});
-    if let Some(name) = source {
-        result["source"] = json!(name);
-    }
-    if reconcile {
-        result["reconcile"] = json!(true);
-        result["added_daily_calls"] = json!(daily);
-        result["limits"] = json!(
-            "Only retained counters for this workspace and account. Daily detail covers at most 90 UTC days. Reset or lost counters cannot be recovered."
-        );
-    }
-    Ok(result)
-}
-pub fn team(db: &Store, session: &Session, cmd: &Command, machine: bool) -> Result<String, String> {
-    match cmd {
-        Command::Usage(opts) if opts.trend.is_some() => {
-            opts.show_trend(&session.request("trend", Some(opts.body()))?, machine)
-        }
-        Command::Usage(opts) => opts.show(&session.request("usage", Some(opts.body()))?, machine),
-        Command::Report {
-            source,
-            reconcile,
-            reconcile_all,
-        } => crate::encoded(
-            &send(db, session, source.as_deref(), *reconcile || *reconcile_all)?,
-            machine,
-        ),
-        _ => Err("Unknown usage command.".into()),
-    }
 }
 
 #[cfg(test)]

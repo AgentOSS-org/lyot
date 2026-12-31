@@ -315,8 +315,7 @@ pub fn describe(r: &Report) -> String {
     if r.updated {
         format!(
             "Updated Lyot from {HERE} to {latest}. Your filters and history are unchanged.\n\
-             What's new: {NOTES}{latest}\n\
-             If lyot-server is running, restart it to use the new version."
+             What's new: {NOTES}{latest}"
         )
     } else if r.available {
         format!(

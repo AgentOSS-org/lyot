@@ -56,7 +56,7 @@ fn input_formats() -> impl TypedValueParser<Value = lyot::engine::InputFormat> {
   lyot hook install
 
 More commands (run lyot <cmd> --help)
-  Cached runs & edits: history, search, show, replay, raw, inspect, diff, benchmark, add, remove, undo, usage, settings, doctor
+  Cached runs & edits: history, search, show, replay, raw, inspect, diff, benchmark, add, remove, undo, settings, doctor
 
 Use --stateless to skip the local database, --input FORMAT to force a parser, or --format json for raw JSON output."
 )]
@@ -146,10 +146,7 @@ impl Cli {
 // on either side of the command but show only relevant ones in its help.
 fn scoped_help(cmd: Command) -> Command {
     let name = cmd.get_name().to_owned();
-    // Top-level diff compares rendered output. Team diff reads one proposal.
-    let name = if name == "diff" && !cmd.get_arguments().any(|a| a.get_id() == "other") {
-        "team-diff"
-    } else if name == "update" && cmd.get_arguments().any(|a| a.get_id() == "check") {
+    let name = if name == "update" && cmd.get_arguments().any(|a| a.get_id() == "check") {
         // Updating Lyot itself. Profile update is the one that takes view options.
         "self-update"
     } else if name == "install" && cmd.get_arguments().any(|a| a.get_id() == "min_tokens") {
@@ -163,7 +160,7 @@ fn scoped_help(cmd: Command) -> Command {
                 return arg;
             }
             let visible = match arg.get_id().as_str() {
-                "json" => !matches!(name, "ui" | "site" | "serve"),
+                "json" => true,
                 "source_override" => {
                     matches!(
                         name,
@@ -177,23 +174,12 @@ fn scoped_help(cmd: Command) -> Command {
                         | "try"
                         | "hook"
                         | "hook-install"
-                        | "site"
                         | "doctor"
                         | "skill"
                         | "install"
                         | "uninstall"
                         | "status"
                         | "self-update"
-                        | "team-diff"
-                        | "team"
-                        | "grant"
-                        | "revoke"
-                        | "serve"
-                        | "state"
-                        | "approve"
-                        | "reject"
-                        | "rollback"
-                        | "preview"
                 ),
                 "rows" if name == "try" => true,
                 "input" => matches!(
@@ -231,9 +217,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, clap::Erro
 /// Whether a filter with this name could never be used by its name, because
 /// Lyot reads the word as a command of its own.
 pub fn is_command(name: &str) -> bool {
-    // The last two moved to lyot-server and still say so.
-    ["help", "version", "ui", "site"].contains(&name)
-        || Cli::command().find_subcommand(name).is_some()
+    ["help", "version"].contains(&name) || Cli::command().find_subcommand(name).is_some()
 }
 
 /// Command names, for suggesting one.
@@ -532,18 +516,35 @@ If it fails, Lyot exits 1 and --json gives its own exit code as child_exit."
     #[command(after_help = "Start with a local selection
   lyot profile update ci.checks --rows /checks --keep name,result --format table
   lyot ci.checks < examples/checks.json
-  lyot profile show ci.checks
-  lyot team propose --help")]
+  lyot profile show ci.checks")]
     Profile {
         #[command(subcommand)]
         action: Edit,
     },
-    /// Show the tokens you saved. Totals only, with no source names or data.
+    /// Show the tokens you saved, or save a shareable proof card (--save).
     #[command(
-        after_help = "On a terminal, totals cover every counted call. Pipes and --json print totals
-for retained history only. Use lyot usage to see each source."
+        after_help = "Shows lifetime, 7-day, and today's token savings plus a per-format breakdown.
+Prints totals only, with no source names or data. Safe to share.
+Save a PNG proof card with: lyot stats --save [lyot-stats.png]
+Use lyot usage to see savings broken down by source and by day."
     )]
-    Stats,
+    Stats {
+        /// Write a shareable PNG proof card (defaults to lyot-stats.png).
+        #[arg(
+            long,
+            value_name = "FILE",
+            num_args = 0..=1,
+            default_missing_value = "lyot-stats.png"
+        )]
+        save: Option<PathBuf>,
+    },
+    /// Breakdown of saved tokens by source and daily UTC trends.
+    #[command(
+        after_help = "Counts every stateful filter and hook interception since the last reset.
+Use --trend SOURCE --days 7|30|90 for a daily UTC breakdown.
+Use --stateless on a filter to skip counting."
+    )]
+    Usage(crate::usage::Options),
     /// See a sample build report before and after filtering. Nothing is saved.
     #[command(
         after_help = "With --stats or view options it filters a small sample payload instead. With --json
@@ -567,27 +568,6 @@ Nothing is sent. Only s and --save write a file."
     Schema {
         #[command(subcommand)]
         action: crate::schema::Command,
-    },
-    /// Share reviewed workflow filters over an optional self-hosted team server.
-    #[command(
-        after_help = "From an extracted bundle, try a disposable project (Python 3.11+)
-  python3 examples/team_demo.py --check ./lyot
-
-For setup see docs/team.md. LYOT_PROJECT defaults to 'default'.
-LYOT_TEAM_PORT defaults to 17731. Use lyot-server team on the host.
-Clients set LYOT_TEAM_TOKEN_FILE to an absolute, private token file.
-
-  lyot team usage --group developer
-  lyot team state
-  lyot team propose ci.checks --agent triage --reason 'Include run IDs'
-  lyot team diff ID
-  lyot team preview ci.checks --proposal ID < examples/checks.json
-  lyot team approve ID       # separate reviewer
-  lyot team sync ci.checks"
-    )]
-    Team {
-        #[command(subcommand)]
-        action: crate::team::Command,
     },
     /// Install the newest signed release over this copy.
     #[command(
@@ -613,14 +593,7 @@ To see what is new without installing it, use lyot update --check"
     /// Find recent source names or inspect omitted paths for one cached run.
     #[command(hide = true)]
     More { id: Option<String> },
-    /// Running token totals beyond retained history. Use --json for agents.
-    #[command(
-        hide = true,
-        after_help = "Counts successful stateful filters since this upgrade or the last reset.
-Use --stateless to skip counting. To share enrolled counts use lyot team report."
-    )]
-    Usage(crate::usage::Options),
-    /// Remove local counters and pending reports. Remote reports and history remain.
+    /// Remove local lifetime token counters. History and profiles remain.
     #[command(hide = true)]
     ResetUsage {
         #[arg(long)]

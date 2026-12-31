@@ -1,14 +1,10 @@
 """Offline upgrade checks. Optionally pass the previous CLI after the Lyot path."""
-from contextlib import closing, contextmanager
-from http.client import HTTPConnection
 import json
 from pathlib import Path
-import select
 import subprocess
 import sys
 import tempfile
 import unittest
-from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else ROOT / "target/release/lyot"
@@ -16,31 +12,6 @@ PREVIOUS = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else CLIENT
 CHECKS = (ROOT / "examples/checks.json").read_bytes()
 PROFILE = ("profile", "update", "checks", "--rows", "/checks", "--format", "table",
            "--keep", "name,result")
-
-
-def server(binary):
-    return binary.with_name(binary.name + "-server")
-
-
-@contextmanager
-def service(binary, env):
-    with subprocess.Popen([server(binary), "team", "serve", "--port", "0"],
-                          env=env, stdout=subprocess.PIPE, text=True) as proc:
-        try:
-            if not select.select([proc.stdout], [], [], 15)[0]:
-                raise RuntimeError("Team service startup timed out")
-            address = urlsplit(proc.stdout.readline().strip())
-            if address.hostname != "127.0.0.1" or not address.port:
-                raise RuntimeError("Missing local team address")
-            yield str(address.port)
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
 
 
 class Migration(unittest.TestCase):
@@ -118,64 +89,6 @@ class Migration(unittest.TestCase):
         result = self.invoke("run", "--source", "probe", "--", sys.executable, "-c",
                     "import json,os; print(json.dumps({'exposed':any('TEAM_TOKEN' in key for key in os.environ)}))", env=env)
         self.assertFalse(json.loads(result["output"]["text"])["exposed"])
-
-    def test_enrolled_account_stays_bound_across_upgrade(self):
-        seed = dict(self.env, FIELDKEEP_PROJECT="builds", FIELDKEEP_HOME=str(self.data / "fieldkeep"))
-        tokens = [self.invoke("team", "grant", name, "writer", binary=server(PREVIOUS),
-                              env=seed)["token"] for name in ("one", "two")]
-        path = self.home / "member.token"
-        path.touch(mode=0o600)
-        path.write_text(tokens[0])
-        with service(PREVIOUS, seed) as port:
-            before = self.invoke("team", "join", "--project", "builds", "--port", port,
-                                 "--token-file", str(path), binary=PREVIOUS,
-                                 env=dict(self.env, FIELDKEEP_HOME=seed["FIELDKEEP_HOME"]))
-            self.assertEqual(before["user"], "one")
-            after = self.invoke("team", "status")
-            self.assertEqual((after["joined"], after["user"], after["project_id"]),
-                             (True, "one", before["project_id"]))
-            path.write_text(tokens[1])
-            self.invoke(*PROFILE)
-            self.invoke("team", "propose", "checks", "--reason", "Review", fail=True)
-            path.write_text(tokens[0])
-            self.assertEqual(self.invoke("team", "state")["proposals"], [])
-        self.assertEqual(self.invoke("team", "status")["connection"], "offline")
-
-    def test_mixed_servers_and_legacy_environment(self):
-        service_env = dict(self.env, FIELDKEEP_PROJECT="builds")
-        seed = dict(service_env, FIELDKEEP_HOME=str(self.data / "fieldkeep"))
-        token = self.invoke("team", "grant", "bob", "reader",
-                            binary=server(PREVIOUS), env=seed)["token"]
-        member = dict(self.env, FIELDKEEP_HOME=str(self.home / "member"),
-                      FIELDKEEP_TEAM_TOKEN=token, FIELDKEEP_PROJECT="builds")
-        with service(PREVIOUS, seed) as port:
-            env = dict(member, FIELDKEEP_TEAM_PORT=port)
-            project = self.invoke("team", "state", env=env)["project_id"]
-        with service(CLIENT, service_env) as port:
-            env = dict(member, FIELDKEEP_TEAM_PORT=port)
-            for binary in (PREVIOUS, CLIENT):
-                state = self.invoke("team", "state", env=env, binary=binary)
-                self.assertEqual(state["project_id"], project)
-                self.assertEqual(state["user"], "bob")
-            self.assertEqual(self.invoke("team", "status", env=env)["role"], "reader")
-            self.invoke("team", "state", env=dict(env, LYOT_TEAM_PORT=port,
-                        LYOT_PROJECT="builds"), fail=True)
-            self.invoke("team", "state", env=dict(env, LYOT_TEAM_TOKEN=token), fail=True)
-            self.invoke("team", "state", env=dict(env, FIELDKEEP_TEAM_TOKEN="0"*64,
-                        LYOT_TEAM_PORT=port, LYOT_PROJECT="builds", LYOT_TEAM_TOKEN=token))
-            for field, correct, wrong, status in [
-                ("Project", "builds", "other", 403),
-                ("Project-Id", project, "0"*32, 403),
-                ("User", "bob", "alice", 401),
-            ]:
-                for current in (True, False):
-                    headers = {"Authorization": "Bearer " + token, "X-Fieldkeep-" + field: wrong}
-                    if current:
-                        headers["X-Lyot-" + field] = correct
-                    with closing(HTTPConnection("127.0.0.1", int(port), timeout=6)) as conn:
-                        conn.request("GET", "/api/state", headers=headers)
-                        self.assertEqual(conn.getresponse().status, status)
-        self.assertFalse((self.data / "lyot").exists())
 
 
 if __name__ == "__main__":

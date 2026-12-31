@@ -49,25 +49,6 @@ with tempfile.TemporaryDirectory() as tmp:
           "Trace conforms: 5 observations matched; the recorded run is a behaviour of Model.")
     model(["conform", *main, "-trace", str(forged)], 20,
           "Error: Trace does not conform to Model: line 5 (observation 5 of 5) cannot be matched.")
-    # Usage reports: counted once, never lost, with messages that repeat, cross or vanish.
-    report = ["-config", "specs/report.cfg"]
-    exact = model(report, 0, "Model checking completed. No error has been found.", "specs/Report.tla")
-    require("1405 states generated, 239 distinct states found, 0 states left on queue." in exact
-            and any(line.startswith("Finished checking temporal properties") for line in exact),
-            "expected the complete report state graph and its liveness check")
-    for config, witness in (("report-sum", ["/\\ server = 2", "/\\ local = 1"]),
-                            ("report-ack", ["/\\ dirty = FALSE", "/\\ server = 1", "/\\ local = 2"])):
-        broken = model(["-config", f"specs/{config}.cfg"], 12, "Error: Invariant Exact is violated.",
-                       "specs/Report.tla")
-        end = len(broken) - broken[::-1].index("/\\ dirty = " + ("FALSE" if config == "report-ack" else "TRUE"))
-        require(all(line in broken[end - 6:end + 5] for line in witness), "wrong counterexample for " + config)
-    conform = ["conform", *report, "-hidden", "2", "-trace"]
-    model([*conform, str(Path(tmp) / "report.jsonl")], 0,
-          "Trace conforms: 8 observations matched; the recorded run is a behaviour of Report.", "specs/Report.tla")
-    for forged in ("report-lost", "report-doubled"):
-        r = subprocess.run(["everystate", *conform, str(Path(tmp) / (forged + ".jsonl")), "specs/Report.tla"],
-                           text=True, capture_output=True, timeout=120)
-        require(r.returncode in (12, 20), f"{forged}: a forged run was accepted")
-print(json.dumps(dict(check="formal", assertions=10, tool=version, invariant=invariant,
+print(json.dumps(dict(check="formal", assertions=5, tool=version, invariant=invariant,
                       sha256=hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest())))
 PY

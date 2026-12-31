@@ -996,6 +996,7 @@ fn run_claude(args: &Run, cache_hours_opt: Option<u32>, workspace: &str) -> Resu
     let record_out = engine::Output {
         text: preview_card,
         format: "hook".into(),
+        input_format: costs.input_format.unwrap_or("JSON"),
         input_tokens: costs.input_tokens,
         output_tokens: card_tokens,
         fields: costs.fields.iter().map(|f| f.name.clone()).collect(),

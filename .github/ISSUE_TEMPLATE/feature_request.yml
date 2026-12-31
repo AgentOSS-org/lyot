@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest an improvement to the CLI, agent skill, hooks, or team console
+description: Suggest an improvement to the CLI, format support, agent skill, or hooks
 labels: ["enhancement"]
 body:
   - type: textarea

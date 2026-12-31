@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "target/bundle/release"
-ROLES = {"client": "lyot", "server": "lyot-server"}
+ROLES = {"client": "lyot"}
 ARCH = "linux-x86_64"
 VERIFICATION_FILES = (
     "crates/lyot-sim/Cargo.toml", "crates/lyot-sim/src/main.rs", "tear.pins.json",
@@ -34,7 +34,7 @@ def inventory():
                 path.suffix in {".db", ".pyc", ".pem", ".key", ".token"}):
             raise SystemExit(f"Unexpected source file {name}")
         files[name] = path
-    if "src/main.rs" not in files or "src/server_main.rs" not in files:
+    if "src/main.rs" not in files:
         raise SystemExit("Package from the Lyot checkout")
     missing = [name for name in VERIFICATION_FILES if name not in files or not files[name].stat().st_size]
     if missing:
@@ -63,29 +63,23 @@ def main():
         parser.error("Choose a directory outside the checkout")
     out.mkdir(parents=True, exist_ok=True)
     source = inventory()
-    client, server, combined = {}, {}, {}
+    client, combined = {}, {}
     for name, path in source.items():
         top = name.split('/')[0]
         if top in {'LICENSE', 'NOTICE', 'THIRD_PARTY_LICENSES', 'SECURITY.md', 'licenses',
                    'docs', 'CHANGELOG.md'} or name in {"brand/fonts/OFL.txt", "scripts/install.py"}:
-            client[name] = server[name] = path
+            client[name] = path
         if top in {'examples', 'skills', 'integrations'}:
             client[name] = path
-        if top == "deploy" or name.startswith("deploy-"):
-            server[name] = path
-        if top in {'brand', 'README.md', 'CONTRIBUTING.md'} or name == "web/README.md":
+        if top in {'brand', 'README.md', 'CONTRIBUTING.md'}:
             combined[name] = path
     client["lyot"] = BIN / "lyot"
-    server["lyot-server"] = BIN / "lyot-server"
     combined.update(client)
-    combined.update(server)
-    for role, files in (('client', client), ('server', server)):
-        files["README.md"] = source[f"docs/{role}.md"]
+    client["README.md"] = source["docs/client.md"]
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         stage = Path(tmp)
         manifest = ""
-        for label, files in (("source", source), (ARCH, combined),
-                             (f"client-{ARCH}", client), (f"server-{ARCH}", server)):
+        for label, files in (("source", source), (ARCH, combined), (f"client-{ARCH}", client)):
             stem = f"lyot-{label}"
             manifest += write_archive(stage / (stem + ".tar.gz"),
                                       "lyot" if label == "source" else stem, files)

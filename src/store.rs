@@ -8,23 +8,14 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub mod enrollment;
-pub use enrollment::Enrollment;
 mod files;
 mod guards;
 pub use guards::{Guard, Snapshot, Stamp};
 mod history;
-mod members;
-pub use members::{
-    BAD_TOKEN, Caller, Change, Changed, Credential, DENIED, EXISTS, LAST_ADMIN, NO_MEMBER, Opened,
-    Principal, REVOKED, SESSION_SECONDS, SIGNED_OUT, Target, WRONG_PASSWORD,
-};
-pub mod password;
 mod profiles;
 pub use profiles::agent_note;
 mod recap;
-pub use recap::{Recap, Tally};
-mod team;
+pub use recap::{FormatTally, Recap, Tally};
 #[cfg(test)]
 mod tests;
 mod trend;
@@ -72,13 +63,6 @@ fn label(value: &str) -> Result<()> {
         return Err("Use 1 to 96 ASCII letters, digits, dots, hyphens or underscores, starting with a letter or digit.".into());
     }
     Ok(())
-}
-
-/// The folder for the record and the log of a team service in the background.
-/// None if it does not exist and `make` is false.
-pub fn run_folder(project: &str, make: bool) -> Result<Option<std::path::PathBuf>> {
-    label(project)?;
-    files::run_folder(make)
 }
 
 #[derive(Clone, Debug, Serialize)]

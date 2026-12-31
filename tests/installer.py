@@ -114,9 +114,9 @@ class Home:
         require(not (self.path / ".local/share").exists(), "The installer created a data directory")
 
 
-def lifecycle(base, old, new, name="lyot", role="client"):
+def lifecycle(base, old, new, name="lyot", role="client", label=None):
     """N-1 to N with the explicit digest, then refusal of N to N-1."""
-    home = Home(base, "lifecycle-" + role)
+    home = Home(base, "lifecycle-" + (label or role))
     dest = home.bin / name
     out = home.run(old, role)
     require(f"Installed {dest}" in out and digest(dest) == digest(old / name), "Fresh install differs")
@@ -287,7 +287,6 @@ def environment(base, old, new):
     foreign = archive(base, "foreign", "0.3.0")
     (foreign / "lyot").write_bytes(b"\x7fELF\x02\x01\x01" + bytes(57))
     require("does not run on this computer" in fresh.run(foreign, "client", ok=False), "Foreign executable")
-    require("Missing server" in fresh.run(new, "server", ok=False), "Missing component")
     require(not fresh.bin.exists() or not any(fresh.bin.iterdir()), "A refused archive installed something")
     fresh.run(new, "client", "--replace-sha256", "0" * 64, ok=False)
     # A destination through a symlink or open to other accounts is refused.
@@ -375,9 +374,9 @@ def main():
         base = Path(tmp).resolve()
         old, new = archive(base, "old", "0.1.0"), archive(base, "new", "0.2.0")
         report["lifecycle"] = lifecycle(base, old, new)
-        server_old = archive(base, "server-old", "0.2.0-rc.1", name="lyot-server")
-        server_new = archive(base, "server-new", "0.2.0", name="lyot-server")
-        report["prerelease"] = lifecycle(base, server_old, server_new, name="lyot-server", role="server")
+        pre_old = archive(base, "pre-old", "0.2.0-rc.1")
+        pre_new = archive(base, "pre-new", "0.2.0")
+        report["prerelease"] = lifecycle(base, pre_old, pre_new, label="prerelease")
         altered(base, old, new)
         interrupted(base, old, new)
         report["pythons"] = environment(base, old, new)
