@@ -490,7 +490,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "lyot"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "clap",
  "csv",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "lyot-sim"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "lyot",
  "serde",
@@ -525,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "lyot-windows"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "windows-sys 0.101.0",
 ]
