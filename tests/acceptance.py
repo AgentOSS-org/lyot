@@ -34,7 +34,10 @@ class TestLyot(unittest.TestCase):
         self.assertTrue(self.read('doctor')['ok'])
         self.assertEqual(self.read('doctor')['role'], 'client')
         self.assertIn(b'name: lyot',self.run_cli('skill').stdout)
-        self.assertIn(b'lyot run',self.run_cli('--help').stdout)
+        help_text=self.run_cli('--help').stdout
+        self.assertLessEqual(len(help_text.splitlines()),18)
+        self.assertIn(b'lyot help --all',help_text)
+        self.assertRegex(self.run_cli('help','--all').stdout,rb'(?m)^  run +Run ')
         o=self.read('--stateless',data=INBOX)['output']
         self.assertEqual((o['input_tokens'],o['output_tokens']),(137,23))
         self.assertEqual(o,self.read('demo')['output'])

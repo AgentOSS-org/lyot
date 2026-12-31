@@ -1,10 +1,24 @@
 # Command reference
 
-On macOS and Linux the installer puts `lyot` in `~/.local/bin`. If your shell can't find it, run `export PATH="$HOME/.local/bin:$PATH"` and add that line to your shell's startup file. On Windows, see [Use Lyot on Windows](client.md#use-lyot-on-windows). Commands below that read `examples/` need a source checkout. From an extracted archive use `./lyot`. With no arguments, Lyot shows help on a terminal and filters redirected or piped JSON. Append `--help` to a command, including nested commands such as `lyot profile update --help`. Shell scripts should check the exit code. The normal output is the selected text alone. `--stats` prints a summary to stderr. An opted-in cache run also prints its ID on stderr unless JSON mode is selected.
+On macOS and Linux the installer puts `lyot` in `~/.local/bin`. If your shell can't find it, run `export PATH="$HOME/.local/bin:$PATH"` and add that line to your shell's startup file. On Windows, see [Use Lyot on Windows](client.md#use-lyot-on-windows). Commands below that read `examples/` need a source checkout. From an extracted archive use `./lyot`. With no arguments on an interactive terminal, Lyot opens setup on first use and shows help once configured. Redirected and piped input still goes straight to the filter. Run `lyot help --all` for the full reference. Append `--help` to a command, including nested commands such as `lyot profile update --help`. Shell scripts should check the exit code. The normal output is the selected text alone. `--stats` prints a summary to stderr. An opted-in cache run also prints its ID on stderr unless JSON mode is selected.
 
 For [automatic agent views](agent.md), `lyot present SOURCE` handles one authorized JSON result on stdin. It emits no cache banner. Use `--json` for a private host receipt and `--introduce` for a savings-funded hint. Use `lyot more [ID]` on demand. The short skill is available with `lyot skill` and its reference with `lyot skill --full`. `lyot skill install` puts the short one where your agents look for it, `lyot skill status` shows whether each copy is current and `lyot skill uninstall` removes it. They take `--agent`, `--project` and `--json`, and the two that change files also take `--dry-run` and `--force`. Existing stdin sources called present or more can use `--source present` or `--source more`.
 
-Lyot is a single local binary (`lyot`) covering multi-format filtering (JSON, JSONL, YAML, XML, TOML, CSV, TSV), local profiles, schema guards, Claude Code hooks, and persistent token-savings stats.
+Lyot is a single local binary (`lyot`) covering multi-format filtering (JSON, JSONL, YAML, XML, TOML, CSV, TSV), local profiles, schema guards, hooks for coding agents and local token savings.
+
+## Set up Lyot
+
+Run `lyot setup` to review the token threshold, cache lifetime and workspace. Move with the arrow keys and press Enter to edit or confirm. On the second screen press Space to choose agents, Enter to finish or Esc to return to your settings. Run `lyot init --status` to inspect connections and `lyot init` for agent-specific setup.
+
+```sh
+lyot setup --json
+lyot setup --non-interactive --min-tokens 5000 --cache-hours 2 --workspace work --json
+lyot setup --non-interactive --agent claude,codex --json
+```
+
+The first command reports current settings without writing. The second saves defaults without connecting agents. The third explicitly connects two agents. The installer skips setup in CI, in a plain terminal, with `NO_COLOR=1` or when given `--no-run-demo`.
+
+Lyot saves defaults in `~/.config/lyot/config.toml` or under `$XDG_CONFIG_HOME/lyot`. It keeps explicit settings in existing hook commands. Check `LYOT_HOOK_MIN_TOKENS`, `LYOT_CACHE_HOURS` and `LYOT_WORKSPACE` if the effective values differ from your saved defaults. `CLAUDE_CONFIG_DIR` selects Claude Code’s settings folder.
 
 ## Filter your own JSON
 
@@ -109,12 +123,40 @@ For a simple stdin filter use `lyot [SOURCE] [OPTIONS]`. Place Lyot options befo
 | Try a different view | View options on stdin, `run`, `demo`, `benchmark`, `replay` without `--original` or `diff` with one run ID |
 | Save the view options | `--save NAME` on a stdin filter, or `profile update SOURCE` with the same flags. Use `--expected 0` for a new source. |
 | See token counts on stderr | `--stats` on stdin, `run`, `demo` or `replay` |
+| Sort, cut or count records | `--sort FIELD` (`-FIELD` or `FIELD:desc` for the largest first), `--limit N`, `--count`, or `--keys` for field names |
+| Read data back from a kept run | `lyot replay ID` with `--keep`, `--path /0/id`, `--raw`, `--info` or `--original` |
+| See what you saved | `lyot stats`, with `--by source` or `--daily`. `--share` makes a picture without names. Reading data back counts against it. |
+| Estimate what you could have saved | `lyot discover --days 7`, with `--all` for every project. It only reads local transcripts. |
 
 The view options are `--format`, `--tokenizer`, `--max-tokens`, `--rules`, `--rows`, `--keep` (alias `--include`), `--where`, `--exclude` and `--retain`. A profile update starts from the current profile unless you provide `--rules`. `--clear-where` removes saved conditions. Inspect existing rules before editing.
 
-## Claude Code hook
+## Hooks for coding agents
+
+`lyot init` finds the coding agents on your computer and connects Lyot to them. [Use Lyot with your coding agent](agent.md#connect-your-agents) lists them all and says what each can do.
+
+| Task | Command |
+| --- | --- |
+| Choose from what is here | `lyot init` |
+| Set up everything that is here | `lyot init --all` |
+| Set up some agents, or one project | `lyot init --agent codex,cursor`, `lyot init --project --agent claude` |
+| See what is set up | `lyot init --status`, with `--json` for scripts |
+| See what would change | `--dry-run` with `init`, `hook install` or `hook uninstall`. With `--json`, `state` is what is there now and `planned` what would be there after. |
+| Test the hooks on a sample | `lyot doctor --hook`. It exits 1 if one does not work. |
+| Take Lyot out | `lyot init --remove`, or with `--agent` |
+
+`lyot hook install`, `status` and `uninstall` do the same for hooks without the skill. They mean Claude Code unless you add `--agent`. `lyot hook run AGENT pre|post` is what the agents call. It always exits 0.
+
+If you saved a filter called `init`, `wrap` or `discover` with an older version, piped data still reaches it, with a note on stderr. Write `lyot profile apply init` to use it without the note.
+
+### Claude Code
 
 Run `lyot hook install` once to add a native `PostToolUse` hook to `~/.claude/settings.json` (add `--project` for `.claude/settings.local.json`). When a tool returns structured output of `2,500` tokens or more, Lyot caches the raw output locally for one hour and hands Claude a field-cost summary so it can pull only what it needs via `lyot replay ID --keep ...`, `lyot show ID /ptr`, or `lyot raw ID`. Use `lyot hook status` to inspect it and `lyot hook uninstall` to remove it.
+
+### lyot wrap
+
+`lyot wrap -- PROGRAM ARGS` runs a command as if Lyot was not there. Hooks put it in front of commands for agents that can't change a result afterward. If the command succeeds and prints 2,500 tokens or more of structured data, you get the card and Lyot keeps the original for an hour. In every other case you get the same bytes. The exit code and stderr are always those of the command. A command that doesn't exist gives 127, as in a shell.
+
+Use `lyot run` when you want a filter and an error if it doesn't fit. Use `lyot wrap` when nothing may break. Change the limits with `--min-tokens` and `--cache-hours`.
 
 ## Scope and settings
 
@@ -189,7 +231,7 @@ lyot undo ci
 lyot reset ci
 ```
 
-`--include` aliases `--keep`. `--exclude` supplies fields to remove. `--retain` keeps named top-level siblings such as has_more alongside selected rows. When using a selection, all unselected siblings are omitted, including warnings unless explicitly retained. Each selected object or array includes its entire subtree. Rules use original names, before a rename. Transforms are upper, lower or length. Length counts Unicode scalar values, elements or object keys. `add` extends an existing inclusion list, restores an excluded key, or enables chat metadata after an automatic inbox run. To narrow a new source, use `profile update --keep`. Use `format SOURCE VIEW` to change a stored format. Switching away from explicit chat drops the chat-specific keep list.
+`--include` aliases `--keep`. `--exclude` supplies fields to remove. `--retain` keeps named top-level siblings such as has_more alongside selected rows. When using a selection, all unselected siblings are omitted, including warnings unless explicitly retained. Each selected object or array includes its entire subtree. Rules use original names, before a rename. Transforms are upper, lower or length. Length counts Unicode scalar values, elements or object keys. In XML, one child element counts as 1, like each of several. Attributes and `#text` count characters. `add` extends an existing inclusion list, restores an excluded key, or enables chat metadata after an automatic inbox run. To narrow a new source, use `profile update --keep`. Use `format SOURCE VIEW` to change a stored format. Switching away from explicit chat drops the chat-specific keep list.
 
 Each edit prints one line with the new version and its rules. `profile versions` prints one line per version. Add `--json` for the complete records. `profile list`, `profile show SOURCE` and `profile versions SOURCE` inspect history. `profile export SOURCE` emits a profile file. `profile import SOURCE FILE` replaces a profile. For a concurrent edit pass `--expected N` to update or import. Zero means create only. Reload after a conflict. A source's latest 32 revisions are kept. Workspace totals and limits are in the [storage guide](storage.md).
 
@@ -233,7 +275,7 @@ lyot update --check
 lyot update
 ```
 
-`lyot update` works on copies that came from `install.sh` or `install.ps1`. It leaves any other copy alone and tells you how to update it. For its own copies it asks get.lyot.dev for the signed release list, verifies the signature with the keys built into your copy, and replaces `lyot` safely. It never installs an older version. If a download or a check fails, your copy stays as it was. Filters, usage stats, and history are not touched. Run `lyot skill install` again afterwards if you keep the skill in your agent's folder.
+`lyot update` works on copies that came from `install.sh` or `install.ps1`. It leaves any other copy alone and tells you how to update it. For its own copies it asks get.lyot.dev for the signed release list, verifies the signature with the keys built into your copy, and replaces `lyot` safely. It verifies both signed manifests, the SHA-256 digest and the executable version. Only an explicit pin such as `lyot update --version 0.1.7` can install an older version. If a download or a check fails, your copy stays as it was. Filters, usage stats, and history are not touched. Run `lyot skill install` again afterwards if you keep the skill in your agent's folder.
 
 These are the only `lyot` commands that contact get.lyot.dev, and nothing runs them for you. The request names the version being fetched and carries no data about you or your workspace. With `--json` you get `installed`, `latest`, `available` and `updated`. A failure exits 1 with `E_UPDATE`.
 

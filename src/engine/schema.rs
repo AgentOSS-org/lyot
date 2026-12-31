@@ -1,7 +1,7 @@
 //! A bounded inventory of source paths. Collapse ordinary array indexes into
 //! one wildcard. Keep indexes above a specific rows selection distinguishable.
 use super::{
-    Profile,
+    Profile, Records,
     document::{Fields, Node},
     escape_controls,
     select::{Selection, split},
@@ -25,6 +25,9 @@ const SIGNALS: usize = 5;
 enum Scope<'a> {
     Whole,
     Hidden,
+    /// Inside a record that a condition rejected. Holds the length of the
+    /// record's path and the fields it was rejected on.
+    Filtered(usize, &'a [&'a str]),
     Chat,
     Descend(&'a str),
     Record,
@@ -33,7 +36,13 @@ enum Scope<'a> {
 }
 
 impl Schema {
-    pub fn inspect(doc: &Node<'_>, p: &Profile, chat: bool) -> Self {
+    pub fn inspect(
+        doc: &Node<'_>,
+        p: &Profile,
+        chat: bool,
+        xml: bool,
+        projected: Option<&Records<'_>>,
+    ) -> Self {
         let mut summary = Self {
             fields: BTreeSet::new(),
             omitted: BTreeSet::new(),
@@ -56,7 +65,9 @@ impl Schema {
         };
         let rules = Rules {
             p,
-            selection: Selection::new(p, records),
+            selection: Selection::new(p, records, xml),
+            projected,
+            xml,
         };
         summary.visit(doc, &rules, scope, &mut String::new());
         summary
@@ -73,6 +84,11 @@ impl Schema {
             return;
         }
         let scope = match scope {
+            Scope::Descend("")
+                if !matches!(node, Node::Array(_)) && (rules.p.count || rules.p.keys) =>
+            {
+                Scope::Hidden
+            }
             Scope::Descend("") => Scope::Record,
             s => s,
         };
@@ -87,7 +103,20 @@ impl Schema {
                         descend(remainder, &key)
                     } else {
                         path.push('*');
-                        scope
+                        match rules.projected {
+                            Some(r)
+                                if matches!(scope, Scope::Record)
+                                    && r.shown.get(i) == Some(&false) =>
+                            {
+                                match r.rejected.get(i) {
+                                    Some(tested) if !tested.is_empty() => {
+                                        Scope::Filtered(path.len(), tested)
+                                    }
+                                    _ => Scope::Hidden,
+                                }
+                            }
+                            _ => scope,
+                        }
                     };
                     self.visit(item, rules, next, path);
                     path.truncate(parent_len);
@@ -107,7 +136,11 @@ impl Schema {
                     let escaped = name.replace('~', "~0").replace('/', "~1");
                     let mut rest = Vec::new();
                     let next = match scope {
-                        _ if path.is_empty() && p.retains(name) => Scope::Whole,
+                        _ if path.is_empty()
+                            && rules.projected.is_some_and(|r| r.retains(name)) =>
+                        {
+                            Scope::Whole
+                        }
                         Scope::Nested(_) | Scope::Record if kept.is_some() => {
                             let mut whole = false;
                             for (_, inner) in kept.iter().flatten().filter(|(k, _)| k == name) {
@@ -117,7 +150,13 @@ impl Schema {
                                 }
                             }
                             match rest.as_slice() {
-                                _ if whole => Scope::Whole,
+                                _ if whole
+                                    || rules.xml
+                                        && rest.contains(&"#text")
+                                        && matches!(value, Node::Text(_)) =>
+                                {
+                                    Scope::Whole
+                                }
                                 [] => Scope::Hidden,
                                 paths => Scope::Nested(paths),
                             }
@@ -143,10 +182,13 @@ impl Schema {
                     };
                     path.push('/');
                     path.push_str(&escaped.replace('*', "~2"));
-                    if matches!(next, Scope::Hidden)
-                        && live_signal(name, value)
-                        && self.hidden.len() < SIGNALS
-                    {
+                    let unseen = match next {
+                        Scope::Hidden => true,
+                        Scope::Filtered(row, tested) => !judged(&path[row..], tested),
+                        Scope::Nested(paths) => !covered(value, paths),
+                        _ => false,
+                    };
+                    if unseen && live_signal(name, value) && self.hidden.len() < SIGNALS {
                         self.hidden.insert(path.clone());
                     }
                     self.visit(value, rules, next, path);
@@ -165,7 +207,7 @@ impl Schema {
                 let unread = matches!(scope, Scope::Nested(_))
                     && !node.is_null()
                     && matches!(node, Node::Text(_) | Node::Literal(_));
-                if unread || matches!(scope, Scope::Hidden) {
+                if unread || matches!(scope, Scope::Hidden | Scope::Filtered(..)) {
                     self.omitted.insert(display);
                 }
             }
@@ -177,6 +219,8 @@ impl Schema {
 struct Rules<'a> {
     p: &'a Profile,
     selection: Selection<'a>,
+    projected: Option<&'a Records<'a>>,
+    xml: bool,
 }
 
 /// A field that is kept, and which part of it if not all.
@@ -232,6 +276,39 @@ fn live_signal(name: &str, value: &Node<'_>) -> bool {
         }
         "next_cursor" | "nextcursor" | "next_page" | "nextpage" | "nextpagetoken"
         | "next_page_token" => true,
+        _ => false,
+    }
+}
+
+/// Whether a condition rejected a record on this very field. The caller then
+/// chose to leave it out. A signal lost to any other condition stays hidden.
+fn judged(path: &str, tested: &[&str]) -> bool {
+    let name = path
+        .trim_start_matches('/')
+        .replace("/*", "")
+        .replace('/', ".");
+    tested.iter().any(|field| {
+        field
+            .strip_prefix(&name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })
+}
+
+/// A nested selector only covers a signal when it actually reaches a
+/// non-null value in each active occurrence, including every list entry.
+fn covered(value: &Node<'_>, paths: &[&str]) -> bool {
+    match value {
+        Node::Array(items) => items
+            .iter()
+            .all(|item| item.is_null() || covered(item, paths)),
+        Node::Object(fields) => paths.iter().any(|path| {
+            let Some((field, rest)) = split(fields, path) else {
+                return false;
+            };
+            fields
+                .get(field)
+                .is_some_and(|child| !child.is_null() && rest.is_none_or(|r| covered(child, &[r])))
+        }),
         _ => false,
     }
 }

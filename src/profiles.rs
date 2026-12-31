@@ -85,6 +85,16 @@ pub fn apply(opts: &Cli, mut p: Profile) -> Result<Profile, String> {
     if let Some(path) = &opts.rules {
         p = read_profile(path)?;
     }
+    if let Some(input) = opts.input {
+        p.input_format = input;
+    }
+    if let Some(sort) = &opts.sort {
+        p.sort = Some(sort.clone());
+    }
+    p.limit = opts.row_limit.or(p.limit);
+    p.count |= opts.count;
+    p.keys |= opts.keys;
+    p.mixed |= opts.mixed;
     if let Some(f) = &opts.format {
         set_format(&mut p, f);
     }
@@ -109,9 +119,6 @@ pub fn apply(opts: &Cli, mut p: Profile) -> Result<Profile, String> {
         p.rows.clone_from(rows);
     }
     if let Some(wheres) = &opts.wheres {
-        if wheres.iter().any(|w| engine::compares(w)) {
-            return Err(engine::NO_CONDITION.into());
-        }
         p.wheres.extend_from_slice(wheres);
     }
     engine::validate(&p)?;
@@ -386,7 +393,16 @@ fn flags(p: &Profile) -> Vec<String> {
             out.push(format!("{name} {}", engine::shell(&value)));
         }
     };
+    if p.input_format != engine::InputFormat::Auto {
+        add("--input", p.input_format.cli_name().into());
+    }
     add("--rows", p.rows.clone());
+    if let Some(sort) = &p.sort {
+        add("--sort", sort.clone());
+    }
+    if let Some(n) = p.limit {
+        add("--limit", n.to_string());
+    }
     add("--keep", p.keep.join(","));
     add("--exclude", p.remove.join(","));
     add("--retain", p.retain.join(","));
@@ -403,6 +419,13 @@ fn flags(p: &Profile) -> Vec<String> {
         "--max-tokens",
         p.max_tokens.map(|n| n.to_string()).unwrap_or_default(),
     );
+    for (flag, on) in [
+        ("--count", p.count),
+        ("--keys", p.keys),
+        ("--mixed", p.mixed),
+    ] {
+        out.extend(on.then(|| flag.to_owned()));
+    }
     out
 }
 
@@ -444,9 +467,6 @@ pub fn command(opts: &Cli, name: Option<&str>) -> String {
         out.extend(on.then(|| flag.to_owned()));
     }
     out.extend(opts.cache_hours.map(|h| format!("--cache-hours {h}")));
-    if let Some(fmt) = opts.input.filter(|f| *f != engine::InputFormat::Auto) {
-        out.push(format!("--input {}", fmt.cli_name()));
-    }
     let view = apply(opts, Profile::default()).map(|p| flags(&p).join(" "));
     match view {
         Ok(text) if text.len() <= 1000 => out.extend((!text.is_empty()).then_some(text)),

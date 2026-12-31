@@ -1,5 +1,6 @@
 //! `lyot skill install`, `uninstall` and `status`. Copies the built-in guide to the folders where
 //! agents look for skills. Nothing is downloaded.
+use crate::harnesses::env::home;
 use clap::{Args, Subcommand, ValueEnum};
 use lyot::engine;
 use rand::{RngCore, rngs::OsRng};
@@ -92,6 +93,18 @@ enum State {
     Blocked,
 }
 
+impl State {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Installed => "installed",
+            Self::Outdated => "outdated",
+            Self::Customized => "customized",
+            Self::Absent => "absent",
+            Self::Blocked => "blocked",
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct Target {
     #[serde(serialize_with = "readable")]
@@ -112,23 +125,14 @@ const SHARED: (&str, &str) = (
 );
 const ANTIGRAVITY: (&str, &str) = (".gemini/config/skills", "Antigravity");
 
-fn home() -> Result<PathBuf, String> {
-    let names: &[&str] = if cfg!(windows) {
-        &["USERPROFILE", "HOME"]
-    } else {
-        &["HOME"]
-    };
-    names
-        .iter()
-        .find_map(|n| env::var_os(n).filter(|v| !v.is_empty()))
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute() && p.is_dir())
-        .ok_or_else(|| {
-            format!(
-                "Set {} to the full path of your home folder.",
-                names.join(" or ")
-            )
-        })
+/// Where a folder for skills begins. Claude Code can keep all of its own somewhere else.
+fn root(base: &Path, folder: &'static str, project: bool) -> (PathBuf, &'static str) {
+    match env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| !dir.is_empty() && !project && folder == CLAUDE.0)
+    {
+        Some(dir) => (base.join(dir), "skills"),
+        None => (base.to_owned(), folder),
+    }
 }
 
 /// The folders for the chosen agents, each one once.
@@ -230,21 +234,96 @@ fn inspect(base: &Path, folder: &str, guide: &str, project: bool) -> Result<Stat
         }
     }
     path.push("SKILL.md");
-    match fs::symlink_metadata(&path) {
+    judge(&path, guide)
+}
+
+/// What the file itself is.
+fn judge(path: &Path, guide: &str) -> Result<State, String> {
+    match fs::symlink_metadata(path) {
         Ok(m) if m.is_file() => {}
         Ok(_) => return Ok(State::Blocked),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(State::Absent),
-        Err(_) => return Err(unreadable(&path)),
+        Err(_) => return Err(unreadable(path)),
     }
     let mut data = Vec::new();
-    fs::File::open(&path)
+    fs::File::open(path)
         .and_then(|f| f.take(LIMIT).read_to_end(&mut data))
-        .map_err(|_| unreadable(&path))?;
+        .map_err(|_| unreadable(path))?;
     Ok(match std::str::from_utf8(&data) {
         Ok(text) if plain(text) == guide => State::Installed,
         Ok(text) if published(text) => State::Outdated,
         _ => State::Customized,
     })
+}
+
+/// The same for one file that `lyot init` chose. Below `project` no link counts, as above.
+fn state_at(path: &Path, project: Option<&Path>) -> Result<State, String> {
+    let mut own = path.parent().filter(|dir| dir.ends_with("lyot"));
+    if let Some(base) = project {
+        own = path.parent();
+        while let Some(dir) = own.filter(|dir| *dir != base) {
+            if fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir()) {
+                return Ok(State::Blocked);
+            }
+            own = dir.parent();
+        }
+    } else if own.is_some_and(|dir| fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir())) {
+        return Ok(State::Blocked);
+    }
+    judge(path, &plain(crate::GUIDE))
+}
+
+/// What is at this place now.
+pub fn look(path: &Path, project: Option<&Path>) -> &'static str {
+    state_at(path, project).map_or("blocked", State::name)
+}
+
+fn changed(path: &Path) -> String {
+    format!(
+        "Unable to change a skill file. Check that you can write to {}",
+        shown(path)
+    )
+}
+
+/// Put the guide there, unless somebody edited it.
+pub fn put(path: &Path, project: Option<&Path>, dry: bool) -> Result<&'static str, String> {
+    let action = match state_at(path, project)? {
+        State::Installed => return Ok(if dry { "would_keep" } else { "kept" }),
+        State::Customized => return Ok("customized"),
+        State::Blocked => return Err(blocked(path)),
+        State::Absent if dry => "would_install",
+        State::Absent => "installed",
+        State::Outdated if dry => "would_update",
+        State::Outdated => "updated",
+    };
+    if !dry {
+        write(path, &plain(crate::GUIDE)).map_err(|_| changed(path))?;
+    }
+    Ok(action)
+}
+
+/// Take the guide away, unless somebody edited it.
+pub fn take(path: &Path, project: Option<&Path>, dry: bool) -> Result<&'static str, String> {
+    match state_at(path, project)? {
+        State::Absent => Ok(if dry { "would_skip" } else { "absent" }),
+        State::Customized => Ok("customized"),
+        State::Blocked => Err(blocked(path)),
+        State::Installed | State::Outdated if dry => Ok("would_remove"),
+        State::Installed | State::Outdated => {
+            fs::remove_file(path).map_err(|_| changed(path))?;
+            if let Some(dir) = path.parent().filter(|dir| dir.ends_with("lyot")) {
+                let _ = fs::remove_dir(dir);
+            }
+            Ok("removed")
+        }
+    }
+}
+
+fn blocked(path: &Path) -> String {
+    format!(
+        "{} is a link or not a plain file. Move it away first.",
+        shown(path)
+    )
 }
 
 /// Write beside the old file, then swap. A reader sees the old guide or the new one, never half.
@@ -324,6 +403,7 @@ pub fn summary(guide: &str) -> Result<Summary, String> {
     };
     let mut states = Vec::new();
     for (folder, _) in folders(&place, &base) {
+        let (base, folder) = root(&base, folder, false);
         states.push(inspect(&base, folder, &guide, false)?);
     }
     if states.contains(&State::Blocked) {
@@ -342,45 +422,6 @@ pub fn summary(guide: &str) -> Result<Summary, String> {
     }
 }
 
-/// Pure read-only detection of installed coding agent config folders in HOME.
-pub fn detected_agents() -> Vec<&'static str> {
-    let Ok(base) = home() else {
-        return Vec::new();
-    };
-    let mut found = Vec::new();
-    for (rel, label) in [
-        (".claude", "Claude Code"),
-        (".codex", "Codex"),
-        (".config/opencode", "OpenCode"),
-        (".cursor", "Cursor"),
-        (".gemini", "Gemini/Antigravity"),
-    ] {
-        if base.join(rel).is_dir() {
-            found.push(label);
-        }
-    }
-    found
-}
-
-/// Install or uninstall user-level agent skills safely (never overwrites user edits).
-pub fn set_enabled(enable: bool, guide: &str) -> Result<Summary, String> {
-    let change = Change {
-        place: Place {
-            agent: Vec::new(),
-            project: false,
-        },
-        dry_run: false,
-        force: false,
-    };
-    let cmd = if enable {
-        Command::Install(change)
-    } else {
-        Command::Uninstall(change)
-    };
-    execute(&cmd, guide, true)?;
-    summary(guide)
-}
-
 pub fn execute(command: &Command, guide: &str, machine: bool) -> Result<String, String> {
     let guide = plain(guide);
     let (name, place, change) = match command {
@@ -395,6 +436,7 @@ pub fn execute(command: &Command, guide: &str, machine: bool) -> Result<String, 
     };
     let mut targets = Vec::new();
     for (folder, agents) in folders(place, &base) {
+        let (base, folder) = root(&base, folder, place.project);
         let mut path = base.clone();
         path.extend(folder.split('/').chain(["lyot", "SKILL.md"]));
         targets.push(Target {
@@ -488,13 +530,7 @@ fn apply(target: &mut Target, install: bool, guide: &str, dry: bool) -> Result<(
 fn describe(targets: &[Target], name: &str, dry: bool) -> String {
     let mut lines = Vec::new();
     for t in targets {
-        let word = t.action.unwrap_or(match t.state {
-            State::Installed => "installed",
-            State::Outdated => "outdated",
-            State::Customized => "customized",
-            State::Absent => "absent",
-            State::Blocked => "blocked",
-        });
+        let word = t.action.unwrap_or(t.state.name());
         let word = word.replace('_', " ");
         let width = if dry { 13 } else { 10 };
         lines.push(format!(

@@ -40,8 +40,10 @@ class FirstRun(unittest.TestCase):
         finally:
             os.close(master)
             os.close(slave)
-        self.assertIn(b"lyot demo", output)
-        self.assertIn(b"lyot [OPTIONS] <COMMAND>", output)
+        self.assertIn(b"  demo ", output)
+        self.assertIn(b"lyot help --all", output)
+        self.assertLessEqual(len(output.splitlines()), 18)
+        self.assertIn(b"lyot [OPTIONS] [SOURCE|FILE]", output)
         self.assertNotIn(b"[SOURCE] [COMMAND]", output)
         self.assertFalse(self.home.exists())
         # An installed user has neither the examples folder nor a second download.

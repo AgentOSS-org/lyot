@@ -375,7 +375,7 @@ case "$blocks" in "$(((most + 511) / 512))" | "$(((most + 511) / 1024))" | "$(((
     assert "export PATH='" + str(dest) + "':\"$PATH\"" in text and "demo" not in text, text
     env["PATH"] = str(dest) + os.pathsep + path
     text = run("already on PATH")
-    assert "export PATH" not in text and "| lyot try\n" in text and "  lyot demo\n" in text and "  lyot stats\n" in text, text
+    assert "export PATH" not in text and "  lyot stats\n" in text and "setup" not in text, text
     env["PATH"] = path
     # mkdir -p under umask 002 makes this mode. Only a private group may keep it.
     dest.chmod(0o775)

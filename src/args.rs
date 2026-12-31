@@ -1,5 +1,5 @@
 use clap::{
-    Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand,
+    Arg, Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand,
     builder::{PossibleValue, PossibleValuesParser, TypedValueParser},
     error::{ContextKind, ErrorKind},
 };
@@ -32,6 +32,7 @@ fn input_formats() -> impl TypedValueParser<Value = lyot::engine::InputFormat> {
         PossibleValue::new("json"),
         PossibleValue::new("jsonl").alias("ndjson"),
         PossibleValue::new("yaml").alias("yml"),
+        PossibleValue::new("yaml-stream"),
         PossibleValue::new("xml"),
         PossibleValue::new("toml"),
         PossibleValue::new("csv"),
@@ -41,64 +42,23 @@ fn input_formats() -> impl TypedValueParser<Value = lyot::engine::InputFormat> {
 }
 
 const ROOT_HELP: &str = "\
-Filter JSON, JSONL, YAML, XML, TOML, and CSV locally before an AI agent reads it.
+Lyot filters large tool results locally before your coding agent reads them.
+Usage: lyot [OPTIONS] [SOURCE|FILE]   or   lyot COMMAND [ARGS]
 
-Usage: lyot [OPTIONS] [SOURCE|FILE]
-       lyot [OPTIONS] <COMMAND> [ARGS]...
+Get Started:
+  setup          Review your settings and choose which agents to connect
+  discover       Find costly tool results in past sessions
+  try FILE       See what each field costs in tokens
+  demo           Try a sample build report
+  Filter a pipe  your-command | lyot --keep id,status --stats
 
-Start & Setup:
-  hello    Interactive welcome tour, agent setup, and quickstart guide
-  setup    Connect Lyot to Claude Code and coding agent skills
-  demo     Preview a sample build report shrinking from 8,826 to 30 tokens
+Manage:
+  init           Connect agents or check hooks with lyot init --status
+  stats          See how many tokens you saved
+  replay ID      Read a saved result again
+  update         Check for and install a signed release
 
-Filter & Inspect:
-  try      Measure token cost per field and suggest a filter (never prints values)
-  run      Run a program by argv and filter its structured stdout safely
-  profile  Save, view, update, or restore reusable filters
-  schema   Guard a saved filter against renamed or missing fields
-
-Track Savings:
-  stats    Show tokens saved by period and format (add --save for a PNG card)
-  usage    Show token savings by source and daily UTC trends
-
-Agents & Maintenance:
-  hook     Manage automatic Claude Code response interception
-  skill    Print or install the short agent skill guide
-  update   Update Lyot to the latest signed release [alias: upgrade]
-
-Filter Options:
-      --keep <FIELDS>      Keep fields (commas, e.g. id,user.login,note?) [alias: --include]
-      --rows <POINTER>     Select list by JSON Pointer (e.g. /items, /testcase)
-      --where <EXPR>       Filter rows (field=val or field!=val; repeat for AND)
-      --exclude <FIELDS>   Drop fields (commas)
-      --retain <KEYS>      Keep top-level keys alongside selected rows
-      --format <FORMAT>    Output format: auto, compact (json), table, lines
-      --input <FORMAT>     Force parser: auto, json, jsonl, yaml, xml, toml, csv, tsv
-      --save <NAME>        Save this working filter as NAME (reuse as: lyot NAME)
-
-Output & Storage Options:
-      --stats              Print token counts and run ID to stderr
-      --json               Machine-readable JSON output (errors on stderr)
-      --stateless          Skip the local SQLite database completely
-      --source <SOURCE>    Label input source or filter history/search
-      --cache-hours <N>    Cache raw input locally for 1..720 hours (0 = off)
-      --max-tokens <N>     Refuse results above N tokens without truncating
-      --rules <FILE>       Apply a JSON profile file instead of stored rules
-      --workspace <NAME>   Separate profiles and history (default: default)
-      --tokenizer <NAME>   Token counter: o200k_base (default) or cl100k_base
-  -h, --help               Print help
-  -V, --version            Print version
-
-Examples:
-  lyot demo                                            # instant offline preview
-  lyot setup                                           # connect Claude Code & skills
-  gh api repos/OWNER/REPO/actions/runs | lyot try      # inspect field token costs
-  lyot --rows /testcase --keep @name,@time junit.xml   # filter XML, YAML, CSV, TOML
-  lyot run -- gh pr list --json number,title           # wrap a command safely
-
-More commands: history, search, show, replay, raw, inspect, diff, benchmark, add,
-  remove, rename, transform, format, undo, reset, settings, reset-usage, doctor.
-  Run lyot <command> --help for details.";
+Use lyot help --all for all commands or lyot COMMAND --help for options.";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -133,7 +93,7 @@ pub struct Cli {
         value_name = "SOURCE"
     )]
     pub source: Option<String>,
-    /// Separate data and profiles. Defaults to LYOT_WORKSPACE or default.
+    /// Separate data and profiles. Defaults to LYOT_WORKSPACE, your setup choice, or default.
     #[arg(long, global = true)]
     pub workspace: Option<String>,
     /// Do not read or write any database.
@@ -170,10 +130,29 @@ pub struct Cli {
     /// Select records by JSON Pointer, e.g. /checks.
     #[arg(long, global = true, allow_hyphen_values = false)]
     pub rows: Option<String>,
-    /// Keep records where a field has this value, as in state=open or state!=open. Repeat to add
-    /// conditions. They join those of a saved filter.
+    /// Compare using = != > >= < <= or ~ (contains). Repeat for AND.
     #[arg(long = "where", global = true, value_name = "FIELD=VALUE")]
     pub wheres: Option<Vec<String>>,
+    /// Stable sort by a field, optionally descending with :desc or -FIELD.
+    #[arg(
+        long = "sort",
+        id = "row_sort",
+        allow_hyphen_values = true,
+        value_name = "FIELD"
+    )]
+    pub sort: Option<String>,
+    /// Return at most N matching records after sorting.
+    #[arg(long = "limit", value_name = "N")]
+    pub row_limit: Option<usize>,
+    /// Return the number of matching records before applying --limit.
+    #[arg(long, global = true)]
+    pub count: bool,
+    /// Return available field paths without values.
+    #[arg(long, global = true)]
+    pub keys: bool,
+    /// Allow short status lines around one document and print them on stderr.
+    #[arg(long, global = true)]
+    pub mixed: bool,
     /// Leave out these fields, separated by commas. Use note? for one that some records lack.
     #[arg(long, global = true, value_delimiter = ',')]
     pub exclude: Option<Vec<String>>,
@@ -182,7 +161,76 @@ pub struct Cli {
     pub retain: Option<Vec<String>>,
 }
 
+pub fn reference() -> String {
+    use std::fmt::Write;
+    let root = Cli::command();
+    let mut out = String::from("Lyot command reference\nUse lyot COMMAND --help for options.\n");
+    let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for cmd in root.get_subcommands() {
+        let group = match cmd.get_name() {
+            "init" | "discover" | "try" | "demo" | "hello" | "setup" => "Start here",
+            "stats" | "usage" | "reset-usage" => "Measure savings",
+            "replay" | "history" | "search" | "show" | "raw" | "inspect" | "diff" | "delete"
+            | "clear" | "more" | "sources" => "Find and recover",
+            "run" | "profile" | "schema" | "add" | "remove" | "rename" | "transform" | "format"
+            | "undo" | "reset" => "Filter and edit rules",
+            _ => "Agents and maintenance",
+        };
+        groups.entry(group).or_default().push(cmd);
+    }
+    for group in [
+        "Start here",
+        "Filter and edit rules",
+        "Measure savings",
+        "Find and recover",
+        "Agents and maintenance",
+    ] {
+        let _ = writeln!(out, "\n{group}");
+        for cmd in &groups[group] {
+            let _ = write!(
+                out,
+                "  {:14} {}",
+                cmd.get_name(),
+                cmd.get_about().map(ToString::to_string).unwrap_or_default()
+            );
+            for alias in cmd.get_all_aliases() {
+                let _ = write!(out, " (alias {alias})");
+            }
+            out.push('\n');
+            for sub in cmd.get_subcommands() {
+                let _ = writeln!(
+                    out,
+                    "    {} {:12} {}",
+                    cmd.get_name(),
+                    sub.get_name(),
+                    sub.get_about().map(ToString::to_string).unwrap_or_default()
+                );
+            }
+        }
+    }
+    out.push_str("\nFilter options\n");
+    for arg in root.get_arguments() {
+        if let Some(long) = arg.get_long() {
+            let _ = writeln!(
+                out,
+                "  --{long:15} {}",
+                arg.get_help().map(ToString::to_string).unwrap_or_default()
+            );
+        }
+    }
+    out.push_str(
+        "  -h, --help        Print help
+  -V, --version     Print version
+",
+    );
+    out
+}
+
 impl Cli {
+    pub fn queries(&self) -> bool {
+        self.sort.is_some() || self.row_limit.is_some() || self.count || self.keys
+    }
+
     /// Whether an option chooses which data to show, and not only how.
     pub fn selects(&self) -> bool {
         self.rows.is_some()
@@ -190,6 +238,7 @@ impl Cli {
             || self.exclude.is_some()
             || self.retain.is_some()
             || self.wheres.is_some()
+            || self.queries()
     }
 }
 
@@ -222,7 +271,8 @@ fn scoped_help(cmd: Command) -> Command {
                     name,
                     "demo"
                         | "hello"
-                        | "setup"
+                        | "init"
+                        | "coverage"
                         | "try"
                         | "hook"
                         | "hook-install"
@@ -234,16 +284,44 @@ fn scoped_help(cmd: Command) -> Command {
                         | "self-update"
                 ),
                 "rows" if name == "try" => true,
+                "mixed" => matches!(name, "try" | "run"),
                 "input" => matches!(
                     name,
-                    "try" | "run" | "benchmark" | "replay" | "diff" | "present" | "show" | "learn"
+                    "apply"
+                        | "try"
+                        | "run"
+                        | "benchmark"
+                        | "replay"
+                        | "diff"
+                        | "present"
+                        | "show"
+                        | "learn"
+                        | "repair"
+                        | "update"
                 ),
                 "stateless" => matches!(name, "run" | "resolve" | "benchmark"),
-                "cache_hours" => matches!(name, "run" | "present" | "hook-install" | "claude"),
-                "stats" => matches!(name, "run" | "demo" | "replay"),
+                "cache_hours" => matches!(
+                    name,
+                    "apply"
+                        | "run"
+                        | "present"
+                        | "hook-install"
+                        | "claude"
+                        | "init"
+                        | "setup"
+                        | "wrap"
+                ),
+                "stats" => matches!(name, "run" | "demo" | "replay" | "apply"),
                 _ => matches!(
                     name,
-                    "run" | "resolve" | "demo" | "benchmark" | "replay" | "diff" | "update"
+                    "apply"
+                        | "run"
+                        | "resolve"
+                        | "demo"
+                        | "benchmark"
+                        | "replay"
+                        | "diff"
+                        | "update"
                 ),
             };
             arg.hide(!visible)
@@ -251,17 +329,101 @@ fn scoped_help(cmd: Command) -> Command {
         .mut_subcommands(|sub| sub.defer(scoped_help))
 }
 
+// Clap propagates a global list by replacing earlier occurrences at
+// subcommand boundaries. Parse these as local copies instead and append
+// them in argv order. A query limit has its own scope too, separate from
+// history, search, usage and profile list pagination.
+const LISTS: [&str; 4] = ["keep", "exclude", "retain", "wheres"];
+
+fn command() -> Command {
+    let root = Cli::command().mut_args(|arg| {
+        if LISTS.contains(&arg.get_id().as_str()) {
+            arg.global(false)
+        } else {
+            arg
+        }
+    });
+    let options: Vec<_> = root
+        .get_arguments()
+        .filter(|a| {
+            LISTS.contains(&a.get_id().as_str())
+                || matches!(a.get_id().as_str(), "row_limit" | "row_sort")
+        })
+        .cloned()
+        .collect();
+    root.mut_subcommands(|sub| {
+        let sub = match sub.get_name() {
+            "run" | "resolve" | "demo" | "benchmark" | "replay" | "diff" => sub.args(&options),
+            "try" => sub.args(options.iter().cloned().map(|a| a.hide(true))),
+            "profile" => sub
+                .args(
+                    options
+                        .iter()
+                        .filter(|a| LISTS.contains(&a.get_id().as_str()))
+                        .cloned()
+                        .map(|a| a.hide(true)),
+                )
+                .mut_subcommands(|edit| {
+                    if edit.get_name() == "update" {
+                        edit.args(&options)
+                    } else {
+                        edit
+                    }
+                }),
+            _ => sub,
+        };
+        parses_lists(sub, &options).defer(scoped_help)
+    })
+}
+
+/// Every command still parses the lists, as it would a global option, so that
+/// a misplaced one is called not valid for the command and not unknown.
+fn parses_lists(cmd: Command, options: &[Arg]) -> Command {
+    let missing: Vec<_> = options
+        .iter()
+        .filter(|a| LISTS.contains(&a.get_id().as_str()))
+        .filter(|a| !cmd.get_arguments().any(|own| own.get_id() == a.get_id()))
+        .cloned()
+        .map(|a| a.hide(true))
+        .collect();
+    cmd.args(missing)
+        .mut_subcommands(|sub| parses_lists(sub, options))
+}
+
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, clap::Error> {
-    let mut matches = Cli::command()
-        .mut_subcommands(|sub| sub.defer(scoped_help))
-        .try_get_matches_from(args)?;
+    let mut matches = command().try_get_matches_from(args)?;
     let trailing = matches.index_of("name").is_some_and(|name| {
         ["rows", "keep", "exclude", "retain", "wheres"]
             .into_iter()
             .filter_map(|id| matches.index_of(id))
             .any(|option| option < name)
     });
+    let mut merged = LISTS.map(|id| {
+        matches
+            .remove_many::<String>(id)
+            .map(Iterator::collect::<Vec<_>>)
+    });
+    let mut limit = matches.remove_one::<usize>("row_limit");
+    let mut sort = matches.remove_one::<String>("row_sort");
+    let mut scope = &matches;
+    while let Some((_, next)) = scope.subcommand() {
+        for (list, id) in merged.iter_mut().zip(LISTS) {
+            if let Ok(Some(more)) = next.try_get_many::<String>(id) {
+                list.get_or_insert_default().extend(more.cloned());
+            }
+        }
+        if let Ok(Some(value)) = next.try_get_one::<usize>("row_limit") {
+            limit = Some(*value);
+        }
+        if let Ok(Some(value)) = next.try_get_one::<String>("row_sort") {
+            sort = Some(value.clone());
+        }
+        scope = next;
+    }
     let mut cli = Cli::from_arg_matches_mut(&mut matches)?;
+    [cli.keep, cli.exclude, cli.retain, cli.wheres] = merged;
+    cli.row_limit = limit;
+    cli.sort = sort;
     cli.trailing = trailing;
     Ok(cli)
 }
@@ -322,7 +484,7 @@ pub fn spelled_out(argv: &mut Vec<OsString>) -> Result<(), String> {
 /// The command being typed and the options that its help lists. View options
 /// parse everywhere, so the parser would suggest them for any command.
 fn typed(unknown: &str, argv: &[OsString]) -> (String, Vec<String>) {
-    let mut root = Cli::command().mut_subcommands(|sub| sub.defer(scoped_help));
+    let mut root = command();
     root.build();
     let mut cmd = &root;
     let mut name = "lyot".to_owned();
@@ -343,7 +505,7 @@ fn typed(unknown: &str, argv: &[OsString]) -> (String, Vec<String>) {
 
 /// What people and agents type from habit, the options that do the same here,
 /// and how. A guess only helps in a command that takes one of those options.
-const GUESSES: [(&[&str], &[&str], &str); 8] = [
+const GUESSES: [(&[&str], &[&str], &str); 7] = [
     (
         &["--select", "--fields", "--columns"],
         &["--keep"],
@@ -360,11 +522,6 @@ const GUESSES: [(&[&str], &[&str], &str); 8] = [
         &["-o", "--output", "-f"],
         &["--format"],
         "Use --format compact|table|lines|json.",
-    ),
-    (
-        &["--limit"],
-        &["--where"],
-        "Lyot does not limit rows; use --where, or pipe --format lines into head.",
     ),
     (
         &["--file"],
@@ -531,11 +688,39 @@ Add --rows /orders to measure another list, or --input FORMAT to force a parser.
         after_help = "One command to protect Claude Code from giant JSON, YAML, XML, TOML, or CSV outputs:
   lyot hook install
   lyot hook status
-  lyot hook uninstall"
+  lyot hook uninstall
+For other agents use lyot init, or add --agent NAME."
     )]
     Hook {
         #[command(subcommand)]
         action: crate::hook::Command,
+    },
+    /// Find the coding agents on this computer and connect Lyot to them.
+    #[command(
+        after_help = "Lists every agent it finds, what Lyot can do there, and asks what to set up.
+Hooks of others stay, and settings get a copy next to them before they change.
+  lyot init --all                      # every agent found here, no question
+  lyot init --agent codex,cursor
+  lyot init --project --agent claude   # this project only
+  lyot init --status
+  lyot init --remove
+A saved filter called init still works: your-command | lyot profile apply init"
+    )]
+    Init(crate::harnesses::init::Init),
+    /// Run a command unchanged and shorten only large structured output.
+    #[command(
+        hide = true,
+        after_help = "Agents call this through a hook. The exit code and stderr stay as they are,
+and so does any output that is small, not structured or cannot be kept.
+  lyot wrap -- gh api repos/OWNER/REPO/actions/runs
+To filter output yourself, use lyot run."
+    )]
+    Wrap {
+        /// Shorten structured output from this many tokens on (default: 2500).
+        #[arg(long, value_parser = clap::value_parser!(u32).range(100..=1_000_000))]
+        min_tokens: Option<u32>,
+        #[arg(last = true)]
+        argv: Vec<OsString>,
     },
     /// Print the agent skill as Markdown, or install it for your agents.
     #[command(after_help = "Set up your agents with lyot skill install")]
@@ -573,23 +758,14 @@ If it fails, Lyot exits 1 and --json gives its own exit code as child_exit."
         #[command(subcommand)]
         action: Edit,
     },
-    /// Show the tokens you saved, or save a shareable proof card (--save).
+    /// Estimate first-view savings from local tool results without writing history.
+    Discover(crate::discover::Options),
+    /// Show gross cuts, recovery reads and estimated net savings.
     #[command(
-        after_help = "Shows lifetime, 7-day, and today's token savings plus a per-format breakdown.
-Prints totals only, with no source names or data. Safe to share.
-Save a PNG proof card with: lyot stats --save [lyot-stats.png]
-Use lyot usage to see savings broken down by source and by day."
+        after_help = "Totals and PNGs omit private names. --by source lists local names.
+Use lyot usage --trend SOURCE for a single source's history."
     )]
-    Stats {
-        /// Write a shareable PNG proof card (defaults to lyot-stats.png).
-        #[arg(
-            long,
-            value_name = "FILE",
-            num_args = 0..=1,
-            default_missing_value = "lyot-stats.png"
-        )]
-        save: Option<PathBuf>,
-    },
+    Stats(crate::usage::StatsOptions),
     /// Breakdown of saved tokens by source and daily UTC trends.
     #[command(
         after_help = "Counts every stateful filter and hook interception since the last reset.
@@ -603,26 +779,23 @@ Use --stateless on a filter to skip counting."
 you get both: the build report under report and the sample under output."
     )]
     Demo,
-    /// Interactive welcome tour, agent setup, and quickstart guide.
-    #[command(
-        after_help = "Keys: 1-4 toggle fields, s saves a PNG card, c copies summary text,
-Enter steps into interactive agent setup and quickstart, q exits.
-In a pipe or a small window it prints the text summary instead."
-    )]
+    /// Show the sample savings as text or save a picture.
     Hello {
         #[arg(long, value_name = "UNIX_MILLISECONDS", hide = true)]
         installed_at: Option<u64>,
         /// Write the card as a PNG and leave without a show.
-        #[arg(long, value_name = "FILE")]
-        save: Option<PathBuf>,
+        #[arg(long, value_name = "FILE", num_args=0..=1)]
+        save: Option<Option<PathBuf>>,
+        /// Replace a regular file at the explicit --save path.
+        #[arg(long, requires = "save")]
+        force: bool,
     },
-    /// Interactive setup to connect Lyot to Claude Code and coding agent skills.
+    /// Review local settings and choose which agents to connect.
     #[command(
-        after_help = "Opens an interactive checklist to toggle the Claude Code PostToolUse hook
-and install the short agent skill for Claude Code, Codex, Cursor, OpenCode,
-Gemini CLI, and Antigravity. In a pipe or with --json, prints current status."
+        after_help = "In a pipe, setup only reports settings unless you pass --non-interactive.
+Example: lyot setup --non-interactive --min-tokens 3000 --cache-hours 1 --workspace work --agent codex --json"
     )]
-    Setup,
+    Setup(crate::setup::Options),
     /// Learn, compare or repair a local input schema for a named profile.
     Schema {
         #[command(subcommand)]
@@ -639,6 +812,12 @@ To see what is new without installing it, use lyot update --check"
         /// Only report whether a newer version exists.
         #[arg(long)]
         check: bool,
+        /// Install this signed release, including a previous version.
+        #[arg(long, value_name = "TAG")]
+        version: Option<String>,
+        /// Reinstall even if this version is already in place.
+        #[arg(long, conflicts_with = "check")]
+        force: bool,
     },
 
     /// Host hook for authorized JSON. Return original bytes if the view costs as much.
@@ -722,8 +901,18 @@ A broad source with a saved rule requires an explicit --source before running."
     )]
     Replay {
         id: String,
-        #[arg(long)]
+        /// Return the saved filtered view.
+        #[arg(long, group = "mode")]
         original: bool,
+        /// Return the untouched input.
+        #[arg(long, group = "mode")]
+        raw: bool,
+        /// Inspect field names without values.
+        #[arg(long, group = "mode")]
+        info: bool,
+        /// Extract one field by JSON Pointer.
+        #[arg(long, group = "mode", value_name = "POINTER")]
+        path: Option<String>,
     },
     /// Compare retained and freshly rendered text on the same input.
     #[command(
@@ -818,9 +1007,13 @@ A broad source with a saved rule requires an explicit --source before running."
         #[arg(long)]
         yes: bool,
     },
-    /// Check the offline engine with a known sample.
+    /// Check the offline engine with a known sample, or the hooks that are set up.
     #[command(hide = true)]
-    Doctor,
+    Doctor {
+        /// Start every hook that is set up here with a sample event.
+        #[arg(long)]
+        hook: bool,
+    },
 }
 #[derive(Debug, Args)]
 pub struct Attribution {
@@ -846,6 +1039,9 @@ pub struct Update {
 }
 #[derive(Debug, Subcommand)]
 pub enum Edit {
+    /// Filter stdin with a saved profile, including names shared with commands.
+    #[command(after_help = "your-command | lyot profile apply NAME")]
+    Apply { source: String },
     /// Page through saved profiles by source name.
     List {
         #[arg(long, default_value = "")]
@@ -944,5 +1140,16 @@ mod tests {
         // What belongs to the wrapped program stays as typed.
         let run = Cli::try_parse_from(["lyot", "run", "--", "gh", "--format", "json"]);
         assert!(run.expect("run").format.is_none());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn short_help_links_to_a_complete_reference() {
+    assert!(ROOT_HELP.lines().count() <= 18);
+    let full = reference();
+    for cmd in Cli::command().get_subcommands() {
+        let description = cmd.get_about().map(ToString::to_string).unwrap_or_default();
+        assert!(full.contains(&format!("  {:14} {}", cmd.get_name(), description)));
     }
 }

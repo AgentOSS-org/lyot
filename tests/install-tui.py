@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Installs Lyot over a slow link and checks that it takes less than 15 seconds.
 
-    python3 -IB tests/install-moment.py                     stand-in programs, as big as the budget
-    python3 -IB tests/install-moment.py --bins DIR          the real programs, and the card they show
-    python3 -IB tests/install-moment.py --bins DIR --mbit 5
+    python3 -IB tests/install-tui.py                     stand-in programs, as big as the budget
+    python3 -IB tests/install-tui.py --bins DIR          the real programs, and the setup screen they open
+    python3 -IB tests/install-tui.py --bins DIR --mbit 5
 
 A web server on this computer sends the release at --mbit with --rtt milliseconds of delay. It signs
 with a key made for this run, and a copy of install.sh trusts only that key. Everything happens in a
@@ -31,13 +31,16 @@ import tempfile
 import termios
 import threading
 import time
-import zlib
+import signal
 
 REPO = Path(__file__).resolve().parents[1]
 INSTALLER = REPO / "install/install.sh"
 LIMIT = 15.0
 # why: a release whose download is bigger than this can miss the limit on a link of 10 Mbit/s
 BUDGET = 12_000_000
+REVIEW_READY_MARKER = "Continue with these settings"
+REVIEW_EXPECTED = ("installed, signature verified", "Set up · 1 of 2", "↵ select",
+                   "Min tokens", "Cache hours", "Workspace", "Agents")
 MACHINES = {
     "Linux:x86_64": "x86_64-unknown-linux-gnu",
     "Linux:aarch64": "aarch64-unknown-linux-gnu",
@@ -196,13 +199,10 @@ def new_home(work, path=None):
 
 
 class Terminal:
-    """Runs a command in a terminal of its own and keeps when each piece of output came."""
-
-    def __init__(self, command, env, size=(24, 80)):
+    def __init__(self, command, env, size=(19, 160)):
         self.began, self.got, self.pieces = time.monotonic(), b"", []
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
-            # why: the program must not look at the size before it is set
             os.read(0, 1)
             os.execvpe(command[0], command, env)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
@@ -221,7 +221,6 @@ class Terminal:
         return bool(piece)
 
     def until(self, what, limit=30.0):
-        """Seconds until the terminal shows `what`, whatever cursor moves are in between."""
         while time.monotonic() - self.began < limit:
             is_open = self.read()
             if what in seen(self.got):
@@ -230,15 +229,28 @@ class Terminal:
                 break
         check(False, "the terminal never showed %r" % what, seen(self.got))
 
+    def settle(self, quiet=0.4):
+        while True:
+            count = len(self.got)
+            self.read(quiet)
+            if len(self.got) == count:
+                return
+
     def press(self, keys):
         os.write(self.fd, keys)
 
     def end(self, limit=30.0):
         while time.monotonic() - self.began < limit and self.read():
             pass
-        is_echoing = termios.tcgetattr(self.fd)[3] == self.before[3]
+        try:
+            is_whole = termios.tcgetattr(self.fd) == self.before
+        except termios.error:
+            is_whole = False
+        if time.monotonic() - self.began >= limit:
+            os.kill(self.pid, signal.SIGKILL)
         code = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
-        return code, is_echoing
+        os.close(self.fd)
+        return code, is_whole
 
 
 def seen(raw):
@@ -246,19 +258,13 @@ def seen(raw):
     return text.decode("utf-8", "replace")
 
 
-def check_png(path):
-    data = path.read_bytes()
-    check(data[:8] == b"\x89PNG\r\n\x1a\n", "the card is a PNG")
-    at, body = 8, b""
-    while at < len(data):
-        size, kind = struct.unpack(">I4s", data[at:at + 8])
-        part = data[at + 8:at + 8 + size]
-        check(struct.unpack(">I", data[at + 8 + size:at + 12 + size])[0] == zlib.crc32(kind + part), "PNG checksum")
-        if kind == b"IHDR":
-            check(struct.unpack(">II", part[:8]) == (1200, 630), "the card is 1200 by 630")
-        body += part if kind == b"IDAT" else b""
-        at += 12 + size
-    check(len(zlib.decompress(body)) == 630 * 3601, "the card has every row")
+def frame(raw, rows):
+    last = raw.rsplit(b"\x1b[?2026h", 1)[-1].split(b"\x1b[?2026l")[0]
+    shown = [""] * rows
+    for row, text in re.findall(rb"\x1b\[(\d+);1H((?:[^\x1b]|\x1b\[[0-9;]*m)*)", last):
+        check(int(row) <= rows, "a row outside of the window")
+        shown[int(row) - 1] = seen(text)
+    return shown
 
 
 def main():
@@ -266,6 +272,10 @@ def main():
     parser.add_argument("--bins", help="folder with the real programs")
     parser.add_argument("--mbit", type=float, default=10)
     parser.add_argument("--rtt", type=float, default=80)
+    if hasattr(os, "register_at_fork"):
+        # PTY children immediately exec, before running any Python application code.
+        import warnings
+        warnings.filterwarnings("ignore", message="This process .* is multi-threaded", category=DeprecationWarning)
     args = parser.parse_args()
     slug, text = product()
     with tempfile.TemporaryDirectory() as tmp:
@@ -286,20 +296,28 @@ def main():
             sign(work, server.folder / "releases.json")
             return server
 
-        def plain(folder, name):
-            """A pipe or a CI job: same installer, no terminal, nothing asked."""
+        def plain(folder, name, arguments=(), extra=None, in_terminal=False):
             server = link(folder)
             home, env = new_home(work)
+            env.update(extra or {})
+            command = ["sh", str(installer_for(work, server, text, slug)), *arguments]
             began = time.monotonic()
-            run = subprocess.run(["sh", installer_for(work, server, text, slug), "--no-run-demo"], env=env,
-                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            if in_terminal:
+                screen = Terminal(command, env)
+                code, _ = screen.end()
+                said = screen.got.decode()
+            else:
+                run = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                     timeout=60)
+                code, said = run.returncode, run.stdout + run.stderr
             took = time.monotonic() - began
-            check(run.returncode == 0, "%s: exit %d" % (name, run.returncode), run.stdout + run.stderr)
+            check(code == 0, "%s: exit %d" % (name, code), said)
             check((home / ".local/bin" / slug).is_file(), name + ": nothing was installed")
-            check("\x1b" not in run.stdout, name + ": plain text has control codes", run.stdout)
-            check(took < LIMIT, "%s: %.1f s" % (name, took))
+            check("\x1b" not in said, name + ": plain text has control codes", repr(said))
+            check("lyot setup" in said, name + ": it does not say what comes next", said)
+            check(took < LIMIT, "%s: %.3f s" % (name, took))
             check(server.connections <= 2, "%s: %d connections" % (name, server.connections))
-            return "%-34s %5.1f s, %d connections" % (name, took, server.connections)
+            return "%-34s %5.3f s, %d connections, plain text" % (name, took, server.connections)
 
         def forged():
             folder = work / "forged"
@@ -315,70 +333,78 @@ def main():
             check(not (home / ".local/bin" / slug).exists(), "a changed archive was installed")
             return "%-34s refused" % "changed archive"
 
-        def card():
-            """A person at a terminal of the usual size sees the card and saves it as a picture."""
+        def person(size, keys, name):
             home, env = new_home(work)
-            (home / "Pictures").mkdir()
-            screen = Terminal(["sh", str(installer_for(work, link(release), text, slug))], env)
-            ready = screen.until("installed in ")
-            shown = screen.until("save image")
-            check(shown < LIMIT, "the card came after %.1f s" % shown)
-            screen.press(b"s")
-            screen.until("Saved ")
-            begin = len(screen.got)
-            screen.press(b"c")
-            screen.until("Copied")
-            screen.press(b"q")
-            code, is_echoing = screen.end()
+            server = link(release)
+            screen = Terminal(["sh", str(installer_for(work, server, text, slug))], env, size)
+            ready = screen.until("installed ")
+            shown = screen.until(REVIEW_READY_MARKER)
+            check(server.connections <= 2, "extra connections")
+            check(shown < LIMIT, "the setup came after %.3f s" % shown)
+            for sign_text in ("signed install from", "✓ downloaded", "✓ signature", "✓ checksum", "✓ installed"):
+                check(sign_text in seen(screen.got), "no '%s'" % sign_text, seen(screen.got))
+            screen.settle()
+            first = frame(screen.got, size[0])
+            whole = "\n".join(first)
+            for part in (slug + " " + version[1:], *REVIEW_EXPECTED):
+                check(part in whole, "the review screen has no '%s'" % part, whole)
+            check(all(len(row) <= size[1] for row in first), "a row is too wide", whole)
+            for _ in range(20):
+                screen.press(b"\x1b[B")
+            screen.settle()
+            check([bool(row) for row in frame(screen.got, size[0])[:9]] == [bool(row) for row in first[:9]],
+                  "twenty arrow keys changed the layout", "\n".join(frame(screen.got, size[0])))
+            check(first == frame(screen.got, size[0]), "twenty arrow keys left stale text")
+            check(b"\n" not in screen.got.split(b"\x1b[?1049h")[1], "scrolling in setup")
+            screen.press(keys)
+            code, is_whole = screen.end()
             check(code == 0, "the installer ended with %d" % code, seen(screen.got))
-            check(is_echoing, "the terminal was left without echo")
-            check("See the card again: " in seen(screen.got), "the installer names the next command")
-            check(b"\x1b[?25h" in screen.got.rsplit(b"\x1b[?25l", 1)[1], "the cursor stayed hidden")
-            check("Powered by AgentOSS" in seen(screen.got[begin:]), "the copied text names AgentOSS")
-            check_png(home / "Pictures" / (slug + "-card.png"))
-            return "%-34s installed %.1f s, card %.1f s" % ("a person at a terminal", ready, shown)
+            check(is_whole, "the terminal was left in another mode")
+            inside, after = screen.got.rsplit(b"\x1b[?1049l", 1)
+            check(inside.count(b"\x1b[?1049h") == 1, "the alternate screen was entered more than once")
+            check(inside.endswith(b"\x1b[0m\x1b[?7h\x1b[?25h"), "colours, wrapping or the cursor stayed changed")
+            check("%s setup" % slug in seen(after) and "export PATH=" in seen(after), "no way back", seen(after))
+            check(not (home / ".config" / slug).exists() and not (home / ".local/share" / slug).exists(),
+                  "something was saved on cancel")
+            check(len(seen(after).splitlines()) <= 6, "long summary")
+            return "%-34s installed %.3f s, setup %.3f s" % (name, ready, shown)
 
-        def interrupted():
+        def again():
             home, env = new_home(work)
+            (home / ".local/bin").mkdir(parents=True)
+            previous = home / ".local/bin" / slug
+            previous.write_text("#!/bin/sh\n")
+            (previous.parent / ".lyot-install.json").write_text(json.dumps({
+                "version": "v0.1.7", "hashes": {slug: hashlib.sha256(previous.read_bytes()).hexdigest()}
+            }))
             screen = Terminal(["sh", str(installer_for(work, link(release), text, slug))], env)
-            screen.until("installed in ")
-            screen.press(b"\x03")
-            code, is_echoing = screen.end()
-            check(code == 0 and is_echoing, "Ctrl+C on the card: exit %d" % code, seen(screen.got))
-            return "%-34s terminal is whole" % "Ctrl+C on the card"
+            code, is_whole = screen.end()
+            said = seen(screen.got)
+            check(code == 0 and is_whole, "an update: exit %d" % code, said)
+            check("✓ updated" in said and "setup" not in said, "an update", said)
+            check(b"\x1b[?1049h" not in screen.got, "an update started the setup")
+            return "%-34s updated, no setup" % "a person with an older version"
 
-        def no_card():
-            """At a terminal, but the person said no, the terminal cannot show it, or it is an update."""
-            script = installer_for(work, link(release, 1000, 1), text, slug)
-            for what, options, more in (("--no-run-demo", ["--no-run-demo"], {}), ("CI", [], {"CI": "true"}),
-                                        ("NO_COLOR", [], {"NO_COLOR": "1"}), ("TERM=dumb", [], {"TERM": "dumb"}),
-                                        ("no UTF-8", [], {"LANG": "C"}), ("LC_ALL=C", [], {"LC_ALL": "C"})):
-                home, env = new_home(work)
-                screen = Terminal(["sh", str(script), *options], dict(env, **more))
-                code, _ = screen.end()
-                check(code == 0 and b"\x1b" not in screen.got and "tokens" not in seen(screen.got),
-                      "a card or control codes with " + what, seen(screen.got))
+        def interrupted(sig):
             home, env = new_home(work)
-            for turn in ("first", "update"):
-                screen = Terminal(["sh", str(script)], env)
-                if turn == "first":
-                    screen.until("save image")
-                    # A second run does not wait for the person to leave the card.
-                    subprocess.run(["sh", script], env=env, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=30)
-                    check(not list((home / ".local/bin").glob(".lyot-stage*")), "the card runs beside a stage")
-                    screen.press(b"q")
-                code, _ = screen.end()
-                check(code == 0 and (b"\x1b" in screen.got) == (turn == "first"), "the card on " + turn, seen(screen.got))
-            # A window with too little room gets the text of the card.
-            home, env = new_home(work)
-            screen = Terminal(["sh", str(script)], env, (15, 60))
-            code, _ = screen.end()
-            check(code == 0 and b"\x1b" not in screen.got and "8,826 → 30 tokens" in seen(screen.got), "a small window", seen(screen.got))
-            return "%-34s plain lines" % "options, CI, updates, small window"
+            screen = Terminal([str(Path(args.bins).resolve() / slug), "setup"], env)
+            screen.until(REVIEW_READY_MARKER)
+            os.kill(screen.pid, sig)
+            code, whole = screen.end()
+            check(code == 0 and whole and b"\x1b[?1049l" in screen.got and not list(home.iterdir()),
+                  "signal left a changed terminal or files", seen(screen.got))
+            return "%-34s restored, no files" % sig.name
 
-        cases = [lambda: plain(release, "download of %d KB" % (size / 1000)), forged]
+        print("  tar.gz %d bytes" % size)
+        cases = [lambda: plain(release, "pipe"), forged, again,
+                 lambda: plain(release, "CI=1 in a terminal", extra={"CI": "1"}, in_terminal=True),
+                 lambda: plain(release, "NO_COLOR=1 in a terminal", extra={"NO_COLOR": "1"}, in_terminal=True),
+                 lambda: plain(release, "TERM=dumb in a terminal", extra={"TERM": "dumb"}, in_terminal=True),
+                 lambda: plain(release, "--no-run-demo in a terminal", ["--no-run-demo"], in_terminal=True)]
         if args.bins:
-            cases += [card, interrupted, no_card]
+            cases += [lambda: interrupted(signal.SIGTERM), lambda: interrupted(signal.SIGHUP),
+                      lambda: person((19, 160), b"\x03", "setup at 160x19, Ctrl+C"),
+                      lambda: person((28, 90), b"\x1b", "setup at 90x28, Esc")]
         print("%s over %g Mbit/s with %g ms delay" % (slug, args.mbit, args.rtt))
         with concurrent.futures.ThreadPoolExecutor() as pool:
             for line in [pool.submit(case) for case in cases]:

@@ -1,6 +1,56 @@
 # Use Lyot with your coding agent
 
-There are two ways to connect an agent. **Start with the hook or the skill.** `lyot hook install` intercepts oversized structured outputs (JSON, JSONL, YAML, XML, TOML, CSV) in [Claude Code](#connect-claude-code) automatically. `lyot skill install` teaches any host that supports [agent skills](https://agentskills.io) when and how to filter structured data with `lyot`.
+**Start with `lyot init`.** It finds the coding agents on your computer, shows what Lyot can do for each and connects the ones you choose. After that, large structured results (JSON, JSONL, YAML, XML, TOML, CSV) reach the agent as a short card, and the agent reads only the fields it needs. For an agent without hooks, `lyot skill install` teaches it when to use `lyot`.
+
+## Connect your agents
+
+```sh
+lyot init                        # shows what is here and asks
+lyot init --all                  # every agent found here, no question
+lyot init --agent codex,cursor   # only these
+lyot init --project --agent claude
+lyot init --dry-run              # shows what would change
+lyot init --status
+lyot doctor --hook               # starts every hook on a sample
+lyot init --remove
+```
+
+| Agent | How it works | `--agent` |
+| --- | --- | --- |
+| Claude Code | Replace-After | `claude` |
+| OpenCode | Rewrite-Before + Replace-After | `opencode` |
+| GitHub Copilot | Replace-After | `copilot` |
+| Codex | Rewrite-Before + Replace-After | `codex` |
+| Cursor | Rewrite-Before + Replace-After | `cursor` |
+| Antigravity | Replace-After | `antigravity` |
+| Grok Build | Rewrite-Before + Replace-After | `grok` |
+| Gemini CLI | Rewrite-Before + Replace-After | `gemini` |
+| Devin | Rewrite-Before | `devin` |
+| Amp | Replace-After | `amp` |
+| Cline CLI | Replace-After | `cline` |
+| Goose | guidance only (non-automatic) | `goose` |
+| Aider | guidance only (non-automatic) | `aider` |
+| Cline in VS Code and JetBrains | guidance only (non-automatic) | `cline-ide` |
+| Windsurf Cascade (legacy) | guidance only (non-automatic) | `windsurf` |
+
+- **Replace-After** changes the result of a tool before the agent reads it.
+- **Rewrite-Before** is for agents that don't let a hook change what a shell command printed. Lyot puts [`lyot wrap`](commands.md#lyot-wrap) in front of the command instead. Where both are listed, shell commands are rewritten and the results of MCP tools are replaced.
+- **Guidance only** means that nothing is automatic. The agent gets a skill or a rules file, and it may or may not follow it.
+
+`lyot hook coverage --json` prints the same table with the files, the limits and what each entry is based on. Claude Code 2.1, Codex 0.180 and OpenCode 2.6 were run with a stub model, for shell commands and MCP tools. The others follow the documentation or the source of each agent, and were tested with sample events.
+
+### What Lyot leaves alone
+
+- **Your other hooks.** They stay, also in the same group. Lyot copies a settings file to `FILE.lyot.bak` before it changes it for the first time. `lyot init --remove` gives back the same bytes if nobody changed the file since.
+- **Your permission rules.** If a rule of the agent could be about a command, or Lyot can't read the rules, the command stays as it is. A deny rule for `gh` still stops `gh`.
+- **Commands that do more than read.** Lyot rewrites only a list of commands that read structured data, such as `gh api`, `kubectl get -o json` and `aws ... describe-*`. On Windows it rewrites none, because it can't read PowerShell commands yet.
+- **Everything else.** Small results, plain text, failed commands and the output of `lyot` itself pass through unchanged. So does every result if Lyot fails, takes too long or can't keep the original. A hook always exits 0.
+
+Codex runs a new hook only after you trust it. Open Codex, run `/hooks` and trust Lyot's two hooks. Trust Grok's project hooks with `/hooks-trust`. For the others, start a new session.
+
+`lyot doctor --hook` shows that a hook works. It does not show that an agent called it. To see that, ask your agent for something large and look at `lyot history`. To see why a hook left a result alone, set `LYOT_HOOK_DEBUG=1`. To turn all hooks off for a while, set `LYOT_DISABLED=1`.
+
+The sandbox of Codex keeps `lyot wrap` out of Lyot's data directory. There it puts the original in a file for you alone, in `lyot-UID` in the folder for temporary files, and the card says how to read it with `lyot --stateless`. The next use after an hour deletes it. These cards don't count in `lyot stats`. In the read-only sandbox you get the original output.
 
 ## Add the skill
 
@@ -120,18 +170,18 @@ Lyot measures the entire string after adding the hint. It sends the hint only wh
 
 ### Zero-config automatic hook (recommended)
 
-Install Lyot's native `PostToolUse` hook with one command (no Node.js, no route config, and no pre-saved profiles required):
+`lyot init --agent claude` installs Lyot's native `PostToolUse` hook and the skill. For the hook alone:
 
 ```sh
 lyot hook install
 ```
 
-This adds a `PostToolUse` entry to `~/.claude/settings.json` (or `.claude/settings.local.json` with `--project`) while preserving all existing settings and other hooks. Start a new Claude Code session to activate it.
+This adds a `PostToolUse` entry to `~/.claude/settings.json` (or `.claude/settings.local.json` with `--project`) while preserving all existing settings and other hooks. Start a new Claude Code session to activate it. If you use several profiles, `CLAUDE_CONFIG_DIR` chooses the one to change, and `lyot init --agent claude --all-profiles` changes all that are in your home folder.
 
 - Small or non-structured outputs (plain logs, `git diff`, HTML), failed/interrupted commands, and `lyot` commands themselves are skipped untouched.
 - Any valid JSON, JSONL, YAML, XML, TOML, CSV, or TSV output from `Bash`, `PowerShell`, or `mcp__*` at or above `2,500` tokens (change with `--min-tokens N` or `LYOT_HOOK_MIN_TOKENS`) is cached locally for 1 hour (change with `--cache-hours H` or `LYOT_CACHE_HOURS`) and replaced in Claude's context with a compact field-cost card.
 - Claude then reads only the fields it needs for the current task via `lyot replay <id> --rows ... --keep ...`, `lyot show <id> /pointer`, or `lyot raw <id>`, without re-running the upstream command.
-- Outputs over ~30 KB that Claude Code truncates to a file (`persistedOutputPath`) are read cleanly from disk, including payloads larger than the 2 MiB SQLite cache limit.
+- If Claude Code put a large output in a file, Lyot reads that file. This covers Bash output over about 30 KB and MCP results over the token limit. Savings then count from the short preview that Claude would have seen, not from the whole file.
 - Check status with `lyot hook status`, see total saved tokens with `lyot stats`, and remove it cleanly with `lyot hook uninstall`.
 
 If `LYOT_ROUTES` is set in the environment, `lyot hook claude` also honors explicit command-to-profile routes first before falling back to auto-guard mode.

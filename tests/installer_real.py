@@ -40,7 +40,7 @@ LEGACY_SERVER = "lyot-server.exe" if WINDOWS else "lyot-server"
 RECEIPT = ".lyot-install.json"
 # Windows does not delete the file of a program that runs. It can only be moved aside.
 KEEPS_RUNNING = WINDOWS
-OLD, NEW = "v0.2.0", "v0.2.1"
+OLD, NEW = "v0.3.0", "v0.3.1"
 CHECKS = (ROOT / "examples/checks.json").read_bytes()
 # A new window reads the PATH again, and so does each command here.
 WINDOW = ("$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + "
@@ -274,8 +274,7 @@ def journey(pc, shell, path, live):
         say(all(stat.S_IMODE(b.stat().st_mode) == 0o755 for b in pc.bins()), "modes")
         ready = re.search(r"(?m)^  (export PATH=.*)$", text)[1] + "; "
         call = f"{pc.bin}/lyot"
-    say(f"| {call} try\n" in text and f" {call} hook install\n" in text and f" {call} skill install\n" in text and f" {call} stats\n" in text,
-        "it names the next commands", text)
+    say(f" {call} setup\n" in text and "\x1b" not in text, "plain text names setup", text)
     version = pc.run(ready + "lyot --version", shell).split()[-1]
     say(bool(version), f"a new window finds lyot, {version}")
     say(len(pc.run(ready + "lyot demo", shell)) > 200, "the demo runs")
@@ -529,7 +528,7 @@ def purge(pc, shell, uninstall, refused):
 
 
 def compat_v017(pc, shell):
-    """Verify the 0.2.0 archive works with 0.1.4-0.1.7 `lyot update` and `--version 0.1.7` rollback."""
+    """Verify the candidate archive works with 0.1.4-0.1.7 `lyot update` and `--version 0.1.7` rollback."""
     print(f"--- {shell} (0.1.7 update + rollback compatibility)", flush=True)
     uninstall, ver_flag = ("-Uninstall", "-Version") if WINDOWS else ("--uninstall", "--version")
 
@@ -557,7 +556,7 @@ def compat_v017(pc, shell):
         check(ran.returncode == 1 and "0.2.0" in out and "0.1.7" in out,
               "lyot-server stub prints 0.2.0 removal notice and exits 1", f"code={ran.returncode}\n{out}")
 
-    # 2. Simulate 0.1.7 installed, then updated to 0.2.0 by 0.1.7's embedded strict two-binary installer.
+    # 2. Simulate 0.1.7 installed, then updated to the candidate by 0.1.7's embedded strict two-binary installer.
     pc.publish("v0.1.7")
     text = pc.install(shell, ver_flag, "0.1.7")
     server = pc.bin / LEGACY_SERVER
@@ -570,7 +569,7 @@ def compat_v017(pc, shell):
     pc.publish(OLD)
     text = pc.install(shell, ver_flag, OLD[1:], script="v017-" + SCRIPT)
     check(f"Installed verified Lyot {OLD} in {pc.bin}\n" in text and pc.bins()[0].is_file() and server.is_file(),
-          "0.1.7 embedded installer succeeds updating to 0.2.0 archive", text)
+          f"0.1.7 embedded installer succeeds updating to {OLD} archive", text)
     ran = subprocess.run([server], env=pc.env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     check(ran.returncode == 1 and "removed in Lyot 0.2.0" in (ran.stdout + ran.stderr),
           "updated lyot-server stub reports removal cleanly", ran.stdout + ran.stderr)
@@ -582,7 +581,7 @@ def compat_v017(pc, shell):
           "0.2.0+ installer removes lyot-server stub on next update", text)
     receipt = json.loads((pc.bin / RECEIPT).read_bytes())
     check(receipt["version"] == NEW and set(receipt["hashes"]) == {BINS[0]},
-          "0.2.1 receipt records lyot only", receipt)
+          f"{NEW} receipt records lyot only", receipt)
 
     text = pc.install(shell, uninstall)
     check("Lyot uninstalled." in text and not pc.bins()[0].exists(), "cleaned up compat test", text)

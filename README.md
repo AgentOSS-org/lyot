@@ -1,6 +1,6 @@
 # <picture><source media="(prefers-color-scheme: dark)" srcset="https://lyot.dev/brand/mark.svg"><img src="https://lyot.dev/brand/mark.svg" alt="" width="38" height="38" align="absmiddle"></picture> Lyot
 
-Lyot filters large JSON, JSONL, YAML, XML, TOML, and CSV on your computer before your coding agent reads it. Install the one-command Claude Code hook to intercept oversized tool outputs automatically, or pipe any command into `lyot try` to see what each field costs in tokens. Works with [Claude Code, Codex, OpenCode, Cursor, Gemini CLI and Antigravity](docs/agent.md#add-the-skill).
+Lyot filters large JSON, JSONL, YAML, XML, TOML, CSV and TSV results on your computer before your coding agent reads them. Connect [your agents](docs/agent.md#connect-your-agents) or pipe a command into `lyot try` to see which fields cost the most tokens.
 
 ## Install
 
@@ -27,7 +27,7 @@ irm https://get.lyot.dev/install.ps1 | iex
 | npm | `npm install -g @agentoss/lyot` |
 | uv / pipx | `uv tool install lyot` or `pipx install lyot` |
 
-Update Lyot the same way you installed it. `lyot update` is for the install scripts above.
+Run `lyot update` to verify and install a signed update. For package manager installs it shows the upgrade command to use.
 
 </details>
 
@@ -40,11 +40,20 @@ To uninstall: `curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --uninstall
 
 </details>
 
-When you install from a terminal, Lyot opens a short interactive TUI (`lyot hello`): it shows a real build report shrink from `8,826` to `30` tokens, lets you toggle the Claude Code hook and agent skills in one keypress, and walks through the 4 core commands. Re-run `lyot setup` anytime to manage your agent integrations.
+The first terminal install opens `lyot setup`. Press Enter to accept the settings or use the arrow keys to edit them. On the next screen, press Space to choose agents and Enter to finish. All new connections are optional. Run `lyot setup` again to change settings.
+
+```sh
+lyot discover        # Estimate savings from past sessions
+lyot try report.json # Find expensive fields in your own data
+lyot init            # Connect more agents
+lyot stats           # Check actual savings
+```
+
+Use `lyot --help` for the essentials and `lyot help --all` for the full list. See [unattended setup](docs/commands.md#set-up-lyot) for scripts and CI.
 
 ## Try it on real data
 
-Run `lyot demo` (or `lyot hello` for an interactive card) on the included sample build report (`8,826` tokens down to `30`), or pipe in any structured output you already have:
+Run `lyot demo` on the included build report (`8,826` tokens down to `30`), or pipe in any structured output you already have.
 
 ```text
 $ gh api 'repos/cli/cli/actions/runs?per_page=10' | lyot try
@@ -89,46 +98,29 @@ lyot --keep id,name,status --where status=failed report.csv
 
 Add `--save ci.runs` to keep a working filter and reuse it as `lyot ci.runs`.
 
-## Protect Claude Code automatically
-
-Run `lyot setup` for the interactive checklist, or install the built-in `PostToolUse` hook directly:
+## Protect your coding agents automatically
 
 ```sh
-lyot hook install
+lyot init
 ```
 
-When a Bash, PowerShell, or MCP tool returns JSON, JSONL, YAML, XML, TOML, or CSV over `2,500` tokens, Lyot caches the full response locally for an hour and hands Claude a compact field-cost card instead. Claude reads only the exact fields it needs for that task with `lyot replay <id> --keep ...`, `lyot show`, or `lyot raw`, without re-running the upstream command. Plain logs, `git diff`, and HTML pages pass through untouched.
+This finds the coding agents on your computer, shows what Lyot can do for each and connects the ones you choose. It works with Claude Code, OpenCode, GitHub Copilot, Codex, Cursor, Antigravity, Grok Build, Gemini CLI, Devin, Amp and Cline CLI. Goose, Aider, Cline in an editor and Windsurf get guidance only. Your other hooks stay as they are. [How each one works](docs/agent.md#connect-your-agents).
 
-Run `lyot hook status` to inspect it, `lyot hook uninstall` to remove it, or `lyot skill install` to also add the skill for Codex, OpenCode, Cursor, Gemini CLI and Antigravity.
+By default, when a supported tool returns at least `2,500` tokens of structured data, Lyot caches the full response locally for an hour and hands the agent a compact field-cost card instead. The agent reads only the exact fields it needs for that task with `lyot replay <id> --keep ...`, `lyot show`, or `lyot raw`, without re-running the upstream command. Plain logs, `git diff`, and HTML pages pass through untouched.
+
+Run `lyot init --status` to see what is set up, `lyot doctor --hook` to test it and `lyot init --remove` to take it out. For Claude Code alone, `lyot hook install` still works.
 
 ## Track your real token savings
 
-Every recorded filter and Claude Code hook interception updates persistent local counters in SQLite, surviving history pruning and `lyot clear --yes`, broken down by **today**, **last 7 days**, **all time**, and **format** (`JSON`, `JSONL`, `YAML`, `XML`, `TOML`, `CSV`, `TSV`):
+Run `lyot stats` to see how many tokens you saved after counting any data you read back. Lyot keeps totals locally even after you clear history with `lyot clear --yes`.
 
-```text
-$ lyot stats
-27,052 tokens kept out of context · 94.7% less · 6 calls
-
-  original  ████████████████████████████████████████  28,557 tokens
-  filtered  ██▏                                        1,505 tokens
-
-             CALLS  ORIGINAL  FILTERED   SAVED   LESS
-today (UTC)      6    28,557     1,505  27,052  94.7%
-last 7 days      6    28,557     1,505  27,052  94.7%
-all time         6    28,557     1,505  27,052  94.7%
-
-FORMAT  CALLS  ORIGINAL  FILTERED   SAVED   LESS
-JSON        2    17,652        60  17,592  99.7%
-TOML        1    10,725     1,377   9,348  87.2%
-XML         1        79        23      56  70.9%
-YAML        1        67        26      41  61.2%
-CSV         1        34        19      15  44.1%
-
-Counted on this machine by Lyot · lyot.dev
-Save a shareable proof card: lyot stats --save
+```sh
+lyot stats --daily --days 30  # Compare daily totals
+lyot stats --by source        # See which sources saved the most
+lyot stats --share            # Export a PNG without names, paths or values
 ```
 
-Run `lyot stats --save` to export a clean `1200×630` PNG proof card (`lyot-stats.png`) containing only aggregate totals and format shares (never source names, file paths, or values). Use `lyot usage` for per-source totals or `lyot usage --trend SOURCE --days 30` for daily trends, and `lyot reset-usage --yes` to reset counters.
+Use `lyot usage --trend SOURCE --days 30` for one source or `lyot stats --reset --yes` to clear counters.
 
 ## When an API or file renames a field
 

@@ -6,7 +6,7 @@
 # -BinDir DIR       where to put lyot.exe (default: %LOCALAPPDATA%\lyot\bin)
 # -Version VERSION  latest or a listed vX.Y.Z tag (default: latest)
 # -PrintLatest      print the newest signed version without installing it
-# -NoRunDemo        omit demo hint
+# -NoRunDemo        plain text only, skip interactive setup
 # -Uninstall        remove only unchanged managed programs
 # -Purge            with -Uninstall: also remove saved filters, history and
 #                   the agent guides that you did not edit
@@ -37,7 +37,13 @@ $Archive = "lyot-x86_64-pc-windows-msvc.zip"
 $Bins = @("lyot.exe", "lyot-server.exe")
 $ReceiptName = ".lyot-install.json"
 $Utf8 = New-Object System.Text.UTF8Encoding $false
-$StartedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+$checkVersion = $false
+$interactive = -not $NoRunDemo -and -not $env:CI -and -not $env:NO_COLOR -and
+  $env:TERM -ne "dumb" -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected
+
+function Show-Step([string]$Label, [string]$Detail) {
+  if ($interactive) { Write-Host ("  " + [char]0x2713 + " " + $Label.PadRight(12) + $Detail) }
+}
 
 function Stop-Install([string]$Message) { throw "error: $Message" }
 
@@ -136,15 +142,18 @@ function Save-Archive($Index, [string]$Tag) {
   if ($artifact.Count -ne 1) { Stop-Install "Lyot $Tag has no $Archive. Nothing changed." }
   if ($artifact[0].path -cne "$Tag/$Archive") { Stop-Install "wrong archive path" }
   $sums = Get-Verified "$Tag/SHA256SUMS"
+  $path = Save-File "$Tag/$Archive"
+  Show-Step "downloaded" "lyot $($Tag.Substring(1))"
+  Show-Step "signature" "signed by release@agentoss.org"
   $listed = @([regex]::Matches($sums, "(?m)^([a-f0-9]{64}) [ *]" + [regex]::Escape($Archive) + "\r?$"))
   if ($listed.Count -ne 1 -or $listed[0].Groups[1].Value -cne $artifact[0].sha256) {
     Stop-Install "signed digests disagree"
   }
-  $path = Save-File "$Tag/$Archive"
   if ((Get-Digest $path) -cne $artifact[0].sha256 -or
       (New-Object System.IO.FileInfo $path).Length -ne $artifact[0].bytes) {
     Stop-Install "archive SHA-256 or size mismatch"
   }
+  Show-Step "checksum" "matches the signed list"
   return $path
 }
 
@@ -344,6 +353,9 @@ function Update-Lyot([string]$Tag, [string]$ArchivePath) {
         if (-not $started -or $started.ExitCode -ne 0) {
           Stop-Install "Lyot $Tag does not start on this computer. Nothing changed."
         }
+        if ($checkVersion -and ([IO.File]::ReadAllText($options.RedirectStandardOutput)).Trim() -cne "lyot $($Tag.Substring(1))") {
+          Stop-Install "Lyot $Tag reported the wrong version. Nothing changed."
+        }
         $hashes = @{}
         foreach ($name in $Bins) {
           $staged = Join-Path $stage $name
@@ -513,17 +525,12 @@ function Write-NextSteps {
     Write-Host "Another lyot comes first on your PATH: $($found.Source)"
     $call = "& " + (Get-Quoted (Join-Path $dir "lyot.exe"))
   }
-  Write-Host ""
-  Write-Host "Next:"
-  Write-Host "  Guided agent setup:     $call setup"
-  Write-Host "  See field token costs:  your-command | $call try"
-  Write-Host "  Protect Claude Code:    $call hook install"
-  Write-Host "  Add agent skills:       $call skill install"
-  Write-Host "  Track your savings:     $call stats"
-  if ($state.Carded) {
-    Write-Host "  See the card again:     $call hello"
-  } elseif (-not $NoRunDemo) {
-    Write-Host "  See an example:         $call demo"
+  if (Test-Older $tag "v0.2.0") {
+    Write-Host "  $call --help"
+  } elseif ($state.First) {
+    Write-Host "  $call setup"
+  } else {
+    Write-Host "  $call stats"
   }
 }
 
@@ -550,7 +557,7 @@ try {
   $dir = Join-Path $lyotHome "bin"
   if ($BinDir) { $dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BinDir) }
   $dir = $dir.TrimEnd("\")
-  $state = @{ Stage = $null; Running = @(); First = $false; Carded = $false }
+  $state = @{ Stage = $null; Running = @(); First = $false }
 
   if ($Uninstall) {
     $folders = @(if ($Purge) { Find-Data })
@@ -571,6 +578,7 @@ try {
     return
   }
 
+  # BEGIN INSTALLER DOWNLOAD
   # Windows PowerShell on an old Windows starts with older protocols that the download host refuses.
   $protocols = [System.Net.ServicePointManager]::SecurityProtocol
   if ([int]$protocols -ne 0 -and -not ($protocols -band [System.Net.SecurityProtocolType]::Tls12)) {
@@ -592,18 +600,30 @@ try {
     Assert-Tag $tag
     $path = Save-Archive $index $tag
     Update-Lyot $tag $path
-    Write-Host "Installed verified Lyot $tag in $dir"
-    if (-not $NoRunDemo -and $state.First -and -not $env:CI -and -not $env:NO_COLOR -and
-        -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
-      try {
-        & (Join-Path $dir $Bins[0]) hello --installed-at $StartedAt
-        $state.Carded = $true
-      } catch { }
+    if ($interactive) {
+      $number = $tag.Substring(1)
+      if (-not $state.First) {
+        Show-Step "updated" "lyot $number in $dir"
+        return
+      }
+      Show-Step "installed" "lyot $number in $dir"
+      if (-not (Test-Older $tag "v0.3.0")) {
+        $arguments = @("setup", "--installed-version", $number)
+        if (-not (Test-OnPath $env:Path)) {
+          $env:Path = "$dir;$env:Path"
+          $arguments += @("--path-hint", $dir)
+        }
+        & (Join-Path $dir $Bins[0]) @arguments
+        return
+      }
+    } else {
+      Write-Host "Installed verified Lyot $tag in $dir"
     }
     Write-NextSteps
   } finally {
     Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
   }
+  # END INSTALLER DOWNLOAD
 } catch {
   $message = "$($_.Exception.Message)" -replace "^(error: )?", "error: "
   # `exit` gives a script or a command its exit code, but would close a window that a person is typing in.

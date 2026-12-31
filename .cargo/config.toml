@@ -1,3 +1,13 @@
 # Build the Microsoft C runtime into the programs. A new Windows computer may not have it.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Tests install hooks and skills. Without this, a shell that belongs to an agent hands them the
+# agent's own settings folder, and a test would edit that instead of its temporary home.
+[env]
+CLAUDE_CONFIG_DIR = { value = "", force = true }
+CODEX_HOME = { value = "", force = true }
+COPILOT_HOME = { value = "", force = true }
+GEMINI_CLI_HOME = { value = "", force = true }
+GROK_HOME = { value = "", force = true }
+XDG_CONFIG_HOME = { value = "", force = true }
