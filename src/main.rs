@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod agent;
 mod args;
+mod discover;
 mod hello;
 mod hook;
 mod moment;
@@ -946,11 +947,24 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                     true,
                 );
             }
+            if !machine {
+                let _ = writeln!(io::stderr().lock(), "SAMPLE · inbox");
+            }
             return view(opts, "demo", inbox, None, None);
         }
-        Some(Action::Hello { installed_at, save }) => {
+        Some(Action::Discover(scan)) => return scan.run(machine),
+        Some(Action::Hello {
+            installed_at,
+            save,
+            force,
+        }) => {
             // Empty when a person gets the card itself, which main then plays.
-            return hello::text(*installed_at, save.as_deref(), machine);
+            return hello::text(
+                *installed_at,
+                save.as_ref().map(|p| p.as_deref()),
+                *force,
+                machine,
+            );
         }
         Some(Action::Setup) => {
             return hello::setup_text(machine);
@@ -1089,7 +1103,9 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             }
             let saved = db.get(id, false)?;
             let value = engine::extract_as(&saved.input, field, input_hint(opts, None))?;
+            let tokens = engine::tokens(&value, &saved.profile.tokenizer)?;
             db.lookup(id, field)?;
+            db.record_recovery(&saved.entry.source, tokens)?;
             Ok(value)
         }
         Action::Suggest => {
@@ -1125,35 +1141,8 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             encoded(&json!({"cleared":true}), machine)
         }
         Action::Usage(o) => o.local(db,&workspace,machine),
-        Action::ResetUsage {yes} => {
-            if !yes {return Err("This removes local lifetime token counters. Pass --yes to confirm. History and profiles remain.".into());}
-            db.reset_usage()?;
-            encoded(&json!({"local_usage_cleared":true}),machine)
-        }
-        Action::Stats { save: Some(path) } => stats_card::save(&db.recap()?, path, machine),
-        Action::Stats { save: None } if terminal::attached() && !machine => {
-            Ok(terminal::stats(&db.recap()?, db.stats()?, terminal::styled()))
-        }
-        Action::Stats { save: None } => {
-            let recap = db.recap()?;
-            let retained = db.stats()?;
-            encoded(
-                &json!({
-                    "runs": recap.all.calls,
-                    "input_tokens": recap.all.input,
-                    "output_tokens": recap.all.output,
-                    "cached": retained.cached,
-                    "retained_runs": retained.runs,
-                    "saved_tokens": recap.all.saved(),
-                    "reduction": usage::reduction(recap.all.input, recap.all.output),
-                    "all_time": recap.all,
-                    "today": recap.today,
-                    "last_7_days": recap.week,
-                    "by_format": recap.formats,
-                }),
-                machine,
-            )
-        }
+        Action::ResetUsage { yes } => usage::reset(db, *yes, machine),
+        Action::Stats(options) => options.local(db, machine),
         Action::Sources => {
             let mut map = BTreeMap::<String, (usize, usize, usize, usize)>::new();
             for e in db.list(None, None, 500)? {
@@ -1192,6 +1181,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         }
         Action::Raw { id } => {
             let s = db.get(id, true)?;
+            db.record_recovery(&s.entry.source, s.entry.input_tokens)?;
             if machine {
                 encoded(&json!({"entry":s.entry,"input":s.input}), true)
             } else {
@@ -1205,9 +1195,10 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 machine,
             )
         }
-        Action::Replay { id, original } => {
+        Action::Replay { id, original, .. } => {
             let s = db.get(id, false)?;
             if *original {
+                db.record_recovery(&s.entry.source, s.output.output_tokens)?;
                 return view(opts, &s.entry.source, s.output, None, None);
             }
             let hint = input_hint(opts, None);
@@ -1215,6 +1206,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             let p=profiles::apply(opts,snap.profile.map(|n|n.profile).unwrap_or_default())?;
             let out=engine::guarded_as(&s.input,&p,snap.guard.as_ref().map(|g|&g.shape),hint)
                 .map_err(|e|explain_drift_as(&s.input,&p,e,&s.entry.source,hint))?;
+            db.record_recovery(&s.entry.source, out.output_tokens)?;
             view(opts, &s.entry.source,out, None, None)
         }
         Action::Diff { id, other } => {
@@ -1362,16 +1354,71 @@ fn fail(
     }
     ExitCode::from(exit)
 }
+/// Route shortcuts before validation, so the underlying output contracts,
+/// incompatible options and exact raw byte handling stay identical.
+fn shortcuts(opts: &mut Cli) -> Result<(), String> {
+    opts.command = match opts.command.take() {
+        Some(Action::Replay { id, raw: true, .. }) => Some(Action::Raw { id }),
+        Some(Action::Replay { id, info: true, .. }) => Some(Action::Inspect { id }),
+        Some(Action::Replay {
+            id,
+            path: Some(pointer),
+            ..
+        }) => Some(Action::Show {
+            id,
+            pointer: Some(pointer),
+            field: None,
+        }),
+        Some(Action::Profile {
+            action: Edit::Apply { source },
+        }) => {
+            if opts.name.is_some()
+                || opts.stateless
+                || opts.rules.is_some()
+                || opts.source.is_some()
+            {
+                return Err("Use lyot profile apply NAME with stdin and a stored profile.".into());
+            }
+            let workspace = lyot::compat::workspace(opts.workspace.clone())?;
+            if Store::open(&workspace)?.profile(&source)?.is_none() {
+                return Err("Profile not found. Check lyot profile list.".into());
+            }
+            opts.name = Some(source);
+            None
+        }
+        Some(Action::Discover(_))
+            if !io::stdin().is_terminal()
+                && Store::has_profile_readonly(
+                    &lyot::compat::workspace(opts.workspace.clone())?,
+                    "discover",
+                )? =>
+        {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "Note: Using the saved filter. Use lyot profile apply discover to select it explicitly."
+            );
+            opts.name = Some("discover".to_owned());
+            None
+        }
+        other => other,
+    };
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let mut argv = env::args_os().collect::<Vec<_>>();
     if (argv.len() == 1 && io::stdin().is_terminal()) || (argv.len() == 2 && argv[1] == "hook") {
         argv.push("--help".into());
     }
+    if argv.len() == 3 && argv[1] == "help" && argv[2] == "--all" {
+        let _ = io::stdout().lock().write_all(args::reference().as_bytes());
+        return ExitCode::SUCCESS;
+    }
     match args::spelled_out(&mut argv) {
         Ok(()) => (),
         Err(hint) => return report("Unknown command.", false, Some(&hint)),
     }
-    let opts = match args::parse(argv.clone()) {
+    let mut opts = match args::parse(argv.clone()) {
         Ok(o) => o,
         Err(e) if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
             let _ = e.print();
@@ -1386,6 +1433,9 @@ fn main() -> ExitCode {
             return report(&message, machine, hint.as_deref());
         }
     };
+    if let Err(e) = shortcuts(&mut opts) {
+        return report(&e, opts.json, None);
+    }
     let mut child = None;
     let mut text = match execute(&opts, &mut child) {
         Ok(s) => s,

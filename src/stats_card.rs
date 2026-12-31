@@ -17,30 +17,24 @@ const CREAM: Rgb = [255, 251, 234];
 const QUIET: Rgb = [144, 177, 164];
 const MINT: Rgb = [131, 247, 179];
 
-pub(crate) fn save(recap: &Recap, path: &Path, machine: bool) -> Result<String, String> {
+pub(crate) fn save(
+    recap: &Recap,
+    path: Option<&Path>,
+    force: bool,
+    machine: bool,
+) -> Result<String, String> {
     let mut card = StatsCard {
         recap: recap.clone(),
     };
-    KIT.save_as(&mut card, path)
-        .map_err(|_| "Unable to save the stats card. Check the folder and its permissions.")?;
+    let path = KIT.save_as(&mut card, path, "lyot-stats", force)?;
     if machine {
-        Ok(serde_json::json!({
-            "image": path.to_string_lossy(),
-            "saved_tokens": recap.all.saved(),
-            "input_tokens": recap.all.input,
-            "output_tokens": recap.all.output,
-            "calls": recap.all.calls,
-            "reduction": usage::reduction(recap.all.input, recap.all.output),
-            "today": recap.today,
-            "last_7_days": recap.week,
-            "all_time": recap.all,
-            "by_format": recap.formats,
-        })
-        .to_string())
+        let mut result = usage::summary(recap);
+        result["image"] = serde_json::json!(path.to_string_lossy());
+        crate::encoded(&result, true)
     } else {
         Ok(format!(
             "Saved {} ({})",
-            in_home(path),
+            in_home(&path),
             terminal::headline(recap.all, false)
         ))
     }
@@ -67,13 +61,7 @@ fn compact_num(n: i64) -> String {
 }
 
 fn hero_number(n: i64) -> String {
-    let plain = terminal::commas(n.max(0));
-    // Each big digit takes ~6 cols; keep the hero number inside 68 cols.
-    if plain.len() <= 10 {
-        plain
-    } else {
-        format!("{}.{}", n / 1_000_000, (n / 100_000) % 10)
-    }
+    terminal::commas(n.saturating_abs())
 }
 
 struct StatsCard {
@@ -101,8 +89,8 @@ impl StatsCard {
     fn draw_window(sheet: &mut Sheet, row: i32, label: &str, t: Tally) {
         sheet.text(2, row, label, QUIET);
         let calls = terminal::commas(t.calls);
-        let saved = terminal::commas(t.saved());
-        let less = usage::reduction(t.input, t.output);
+        let saved = terminal::commas(t.net());
+        let less = usage::reduction(t.input, t.delivered());
         sheet.right(26, row, &calls, CREAM);
         sheet.right(48, row, &saved, MINT);
         sheet.right(60, row, &less, CREAM);
@@ -134,32 +122,23 @@ impl Scene for StatsCard {
         let mut sheet = Sheet::new(PAPER);
         sheet.bold(2, 1, "lyot", MINT);
         sheet.text(7, 1, env!("CARGO_PKG_VERSION"), QUIET);
-        sheet.right(74, 1, "local token savings", QUIET);
+        sheet.right(74, 1, "all time · observed reads only", QUIET);
 
         let all = self.recap.all;
-        let saved = all.saved();
+        let saved = all.net();
         let hero = hero_number(saved);
-        let end = sheet.big(2, 6, &hero, MINT);
-        if all.input > 0 && saved >= 0 {
-            let ratio = all.input / all.output.max(1);
-            if ratio >= 2 && end < 58 {
-                let badge = format!("{}× less", terminal::commas(ratio));
-                sheet.bold(end + 2, 5, &badge, CREAM);
-            }
+        if hero.len() <= 10 {
+            sheet.big(2, 6, &hero, MINT);
+        } else {
+            sheet.bold(2, 5, &hero, MINT);
         }
-        let subtitle = if all.calls == 0 {
+        let subtitle = if all.calls == 0 && all.recovery_reads == 0 {
             "no filtered calls recorded yet".to_owned()
         } else {
-            format!(
-                "tokens kept out of context · {} less · {} {}",
-                usage::reduction(all.input, all.output),
-                terminal::commas(all.calls),
-                if all.calls == 1 { "call" } else { "calls" }
-            )
+            terminal::headline(all, false)
         };
         sheet.bold(2, 7, &subtitle, CREAM);
-
-        let largest = all.input.max(all.output);
+        let largest = all.input.max(all.output).max(all.recovered_tokens);
         Self::draw_bar(
             &mut sheet,
             9,
@@ -170,17 +149,35 @@ impl Scene for StatsCard {
         );
         Self::draw_bar(&mut sheet, 10, "filtered", all.output, largest, MINT);
 
+        Self::draw_bar(
+            &mut sheet,
+            11,
+            "recovered",
+            all.recovered_tokens,
+            largest,
+            CREAM,
+        );
         sheet.text(2, 12, "PERIOD", QUIET);
         sheet.right(26, 12, "CALLS", QUIET);
-        sheet.right(48, 12, "SAVED", QUIET);
-        sheet.right(60, 12, "LESS", QUIET);
+        sheet.right(48, 12, "NET SAVED", QUIET);
+        sheet.right(60, 12, "NET %", QUIET);
         Self::draw_window(&mut sheet, 13, "today (UTC)", self.recap.today);
         Self::draw_window(&mut sheet, 14, "last 7 days", self.recap.week);
         Self::draw_window(&mut sheet, 15, "all time", self.recap.all);
 
+        sheet.text(
+            2,
+            16,
+            &format!(
+                "Gross cuts {} · {} recovery reads",
+                terminal::commas(all.saved()),
+                terminal::commas(all.recovery_reads)
+            ),
+            QUIET,
+        );
         let strip = Self::format_strip(&self.recap.formats);
         if !strip.is_empty() {
-            sheet.text(2, 17, &strip, QUIET);
+            sheet.text(2, 17, &format!("Gross · {strip}"), QUIET);
         }
 
         sheet.bold(2, 19, "lyot.dev", MINT);
@@ -214,6 +211,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn growth_is_visible_in_the_png() {
+        let all = Tally {
+            calls: 1,
+            input: 6,
+            output: 12,
+            ..Tally::default()
+        };
+        let labels = StatsCard {
+            recap: Recap {
+                all,
+                ..Recap::default()
+            },
+        }
+        .picture()
+        .labels();
+        assert_eq!(hero_number(-6), "6");
+        assert!(labels.contains("+6 more tokens") && labels.contains("-100.0%"));
+        assert!(!labels.contains("less"));
+    }
+
+    #[test]
     fn saves_a_valid_png_proof_card() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("savings.png");
@@ -222,16 +240,19 @@ mod tests {
                 calls: 12,
                 input: 120_000,
                 output: 3_600,
+                ..Tally::default()
             },
             week: Tally {
                 calls: 48,
                 input: 480_000,
                 output: 14_400,
+                ..Tally::default()
             },
             all: Tally {
                 calls: 85,
                 input: 920_000,
                 output: 24_800,
+                ..Tally::default()
             },
             formats: vec![
                 FormatTally {
@@ -254,8 +275,8 @@ mod tests {
                 },
             ],
         };
-        let msg = save(&recap, &out, false).unwrap();
-        assert!(msg.contains("895,200 tokens kept out of context"), "{msg}");
+        let msg = save(&recap, Some(&out), false, false).unwrap();
+        assert!(msg.contains("895,200 tokens saved net"), "{msg}");
         let bytes = std::fs::read(&out).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         assert!(bytes.len() > 2_000);

@@ -93,7 +93,14 @@ impl SetupState {
     }
 
     fn enable_all(&mut self) {
-        let hook_res = hook::set_enabled(true);
+        // Recheck at keypress in case settings changed while the card was open.
+        let hook_res = hook::is_installed().and_then(|installed| {
+            if installed {
+                Ok(true)
+            } else {
+                hook::set_enabled(true)
+            }
+        });
         let skill_res = skill_install::set_enabled(true, GUIDE);
         let mut ok_hook = false;
         let mut ok_skill = false;
@@ -119,7 +126,7 @@ impl SetupState {
         self.feedback = match problem {
             Some(err) => short_line(&err, 60),
             None if ok_hook && ok_skill => {
-                "Hook + agent skills enabled! Start a new session to use.".into()
+                "Hook configured. Skills installed. Start a new session.".into()
             }
             None => "Setup updated.".into(),
         };
@@ -140,7 +147,8 @@ fn short_line(text: &str, max: usize) -> String {
 // why: main prints what this returns, and an empty text means that the card itself can play here
 pub(crate) fn text(
     installed_at: Option<u64>,
-    save: Option<&Path>,
+    save: Option<Option<&Path>>,
+    force: bool,
     json: bool,
 ) -> Result<String, String> {
     if save.is_none() && !json && can_play() {
@@ -148,16 +156,16 @@ pub(crate) fn text(
     }
     let mut scene = Hello::new(installed_at);
     scene.finish();
-    if let Some(path) = save {
-        KIT.save_as(&mut scene, path)
-            .map_err(|_| "Unable to save the card. Check the folder and its permissions.")?;
-    }
+    let image = save
+        .map(|path| KIT.save_as(&mut scene, path, "lyot-card", force))
+        .transpose()?;
+    let save = image.as_deref();
     Ok(match save {
         _ if json => {
             let image = save.map(Path::to_string_lossy);
             serde_json::json!({"text": scene.words(), "image": image}).to_string()
         }
-        Some(path) => format!("Saved {}", in_home(path)),
+        Some(path) => format!("Saved {} (SAMPLE)", in_home(path)),
         None => scene.words(),
     })
 }
@@ -180,6 +188,9 @@ pub(crate) fn setup_text(json: bool) -> Result<String, String> {
     if json {
         return serde_json::to_string(&serde_json::json!({
             "detected_agents": state.detected,
+            "detection_basis": "configuration folders",
+            "hook_configured": state.hook.as_ref().ok(),
+            "skills_mode": "skill-only",
             "claude_hook": hook_status,
             "agent_skills": skill_status,
         }))
@@ -190,8 +201,26 @@ pub(crate) fn setup_text(json: bool) -> Result<String, String> {
     } else {
         state.detected.join(", ")
     };
+    let hook = if state.hook_on() {
+        "configured"
+    } else {
+        hook_status
+    };
+    let next = if state.hook_on() {
+        "Restart Claude Code, then run lyot stats."
+    } else if state.hook.is_err() {
+        "Check lyot hook status."
+    } else {
+        "Run lyot hook install for automatic filtering."
+    };
     Ok(format!(
-        "Lyot agent setup\n  Detected agents:  {found}\n  Claude Code hook: {hook_status}\n  Agent skills:     {skill_status}\n\nNext:\n  lyot hook install    # auto-filter large Claude Code outputs\n  lyot skill install   # install short SKILL.md for your agents\n  lyot try FILE        # inspect field token costs\n  lyot stats --save    # export a shareable PNG savings card"
+        "Lyot agent setup
+  Detected config folders  {found}
+  Claude Code hook         {hook} (live activity unverified)
+  Agent skills             {skill_status} (skill-only guidance)
+
+{next}
+Use lyot try FILE to inspect field costs."
     ))
 }
 
@@ -422,6 +451,7 @@ impl Hello {
         Self::draw_sun(sheet, (self.disc_at(time), SUN.1), grown, glow);
         sheet.bold(2, 1, "lyot", MINT);
         sheet.text(7, 1, env!("CARGO_PKG_VERSION"), QUIET);
+        sheet.bold(17, 1, "SAMPLE", CREAM);
         sheet.right(74, 1, &self.installed, QUIET);
         sheet.agentoss(CREAM, QUIET, PAPER);
         let Some(view) = self.view().cloned().filter(|_| time >= COVERED_AT - 0.3) else {
@@ -492,13 +522,13 @@ impl Hello {
                 QUIET,
             );
         } else {
-            let line = format!("Found here: {}", state.detected.join(", "));
+            let line = format!("Detected folders: {}", state.detected.join(", "));
             sheet.text(2, 4, &short_line(&line, 70), MINT);
         }
 
         // Option 1: Claude Code hook
         let (h_box, h_ink, h_label) = match &state.hook {
-            Ok(true) => ("[✓]", MINT, "installed"),
+            Ok(true) => ("[✓]", MINT, "configured"),
             Ok(false) => ("[ ]", QUIET, "off"),
             Err(_) => ("[!]", CREAM, "check settings.json"),
         };
@@ -509,13 +539,17 @@ impl Hello {
         sheet.text(
             10,
             7,
-            "Auto-filter JSON/YAML/XML/TOML/CSV >= 2,500 tokens",
+            if state.hook_on() {
+                "Policy kept. Check threshold and cache with lyot hook status."
+            } else {
+                "Default: 2,500+ tokens, raw input cached locally for 1h."
+            },
             QUIET,
         );
         sheet.text(
             10,
             8,
-            "Updates ~/.claude/settings.json; preserves other hooks",
+            "Updates ~/.claude/settings.json. Restart Claude Code.",
             QUIET,
         );
 
@@ -534,7 +568,7 @@ impl Hello {
         sheet.text(
             10,
             11,
-            "Short SKILL.md for Claude, Codex, Cursor, OpenCode, Gemini",
+            "Skill-only guidance for Claude, Codex, Cursor and others",
             QUIET,
         );
         sheet.text(
@@ -545,7 +579,7 @@ impl Hello {
         );
 
         sheet.bold(2, 14, "a", MINT);
-        sheet.text(5, 14, "Enable both at once", CREAM);
+        sheet.text(5, 14, "Enable both and keep configured hook policy", CREAM);
 
         let status_line = if !note.is_empty() {
             short_line(&note, 62)
@@ -631,8 +665,8 @@ impl Hello {
         sheet.text(15, 15, "Lifetime totals + shareable PNG proof card", QUIET);
 
         let summary = match (state.hook_on(), state.skills_on()) {
-            (true, true) => "✓ Claude Code hook active  ·  ✓ Agent skills installed",
-            (true, false) => "✓ Claude Code hook active  ·  lyot skill install for more",
+            (true, true) => "✓ Claude Code hook configured  ·  ✓ Agent skills installed",
+            (true, false) => "✓ Claude Code hook configured  ·  lyot skill install for more",
             (false, true) => "✓ Agent skills installed  ·  lyot hook install for Claude",
             (false, false) => "Run lyot setup anytime to connect Claude Code & skills",
         };
@@ -752,7 +786,7 @@ impl Scene for Hello {
             },
         };
         format!(
-            "🌕🌖🌗🌘🌑 {} → {} tokens\nLyot kept the 3 failures in its sample build report and dropped the rest. {}× less for an AI model to read.\n{end}",
+            "SAMPLE · 🌕🌖🌗🌘🌑 {} → {} tokens\nLyot kept the 3 failures in its sample build report and dropped the rest. {}× less for an AI model to read.\n{end}",
             number(view.before),
             number(view.after),
             Self::times(view)
@@ -763,6 +797,46 @@ impl Scene for Hello {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enable_both_preserves_custom_policy() {
+        // Run the real key handler in a separate process with its own HOME.
+        if std::env::var_os("LYOT_TEST_SETUP_KEY").is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "hello::tests::enable_both_preserves_custom_policy",
+                ])
+                .env("LYOT_TEST_SETUP_KEY", "1")
+                .env("HOME", root.path())
+                .env("USERPROFILE", root.path())
+                .current_dir(root.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        std::fs::create_dir(".claude").unwrap();
+        let settings = ".claude/settings.json";
+        let original = r#"{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"lyot hook claude --min-tokens 8000 --cache-hours 0"}]}]}}"#;
+        std::fs::write(settings, original).unwrap();
+        assert!(hook::is_installed().unwrap());
+        for mut screen in [Hello::new_setup(), Hello::new(None)] {
+            screen.finish();
+            if screen.step == Step::Card {
+                screen.press(Key::Enter);
+            }
+            screen.press(Key::Char('a'));
+            assert!(screen.ensure_setup().skills_on());
+            assert_eq!(std::fs::read_to_string(settings).unwrap(), original);
+        }
+        let text = setup_text(false).unwrap();
+        assert!(
+            text.contains("configured") && text.contains("skill-only") && text.contains("Detected")
+        );
+        assert!(!text.contains("lyot hook install"));
+    }
 
     #[test]
     fn the_card_shows_what_the_engine_counts() -> Result<(), String> {
@@ -776,6 +850,8 @@ mod tests {
         hello.finish();
         assert!(hello.words().contains("8,826 → 30 tokens"));
         assert!(hello.words().contains("294× less"));
+        assert!(hello.words().contains("SAMPLE"));
+        assert!(hello.picture().labels().contains("SAMPLE"));
         hello.press(Key::Char('3'));
         assert!(hello.words().contains("→ 41 tokens"));
         for key in ['3', '2', '1'] {
@@ -798,7 +874,7 @@ mod tests {
             detected: vec!["Claude Code", "Codex", "Gemini/Antigravity"],
             hook: Ok(true),
             skills: Ok(skill_install::Summary::Installed),
-            feedback: "Hook + agent skills enabled! Start a new session to use.".into(),
+            feedback: "Hook configured. Skills installed. Start a new session.".into(),
         });
         let dir = std::env::var_os("LYOT_TUI_SNAPSHOT_DIR").map(std::path::PathBuf::from);
         for (name, step) in [

@@ -208,3 +208,54 @@ impl Store {
         Ok(result)
     }
 }
+
+/// Read an existing SQLite snapshot without locks, journals or sidecar creation.
+/// SQLite URI punctuation is data in the supplied path, never additional options.
+pub fn readonly_snapshot(path: &Path) -> Result<Connection> {
+    use rusqlite::OpenFlags as F;
+    let path = path.to_str().ok_or("Invalid snapshot path.")?;
+    let escaped = path
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23");
+    #[cfg(windows)]
+    let escaped = format!("/{}", escaped.replace('\\', "/"));
+    let db = Connection::open_with_flags(
+        format!("file:{escaped}?immutable=1"),
+        F::SQLITE_OPEN_READ_ONLY | F::SQLITE_OPEN_URI | F::SQLITE_OPEN_NOFOLLOW,
+    )
+    .checked()?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA query_only=ON;")
+        .checked()?;
+    Ok(db)
+}
+
+impl Store {
+    /// Check for a legacy command-name collision without opening a writable
+    /// workspace, migrating a schema, expiring records or creating sidecars.
+    pub fn has_profile_readonly(workspace: &str, name: &str) -> Result<bool> {
+        label(workspace)?;
+        let home = files::home()?;
+        if !files::probe(&home, workspace)? {
+            return Ok(false);
+        }
+        // Immutable snapshots cannot see revisions still in the WAL. Fail
+        // closed instead of letting an ambiguous pipe start a scan.
+        if home
+            .join(format!("{workspace}.sqlite3-wal"))
+            .symlink_metadata()
+            .is_ok_and(|m| m.len() > 0)
+        {
+            return Err(
+                "Workspace busy. Retry or use lyot profile apply NAME for a saved filter.".into(),
+            );
+        }
+        let db = readonly_snapshot(&home.join(format!("{workspace}.sqlite3")))?;
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM revisions WHERE source=?1)",
+            [name],
+            |r| r.get(0),
+        )
+        .checked()
+    }
+}

@@ -20,7 +20,7 @@ pub const DEFAULT_MIN_TOKENS: u32 = 2500;
 /// Default local cache lifetime (hours) for intercepted responses.
 pub const DEFAULT_CACHE_HOURS: u32 = 1;
 /// Maximum payload size stored in SQLite history (matches store::history::KEPT_INPUT).
-const MAX_CACHED_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_CACHED_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum number of top fields shown in the compact auto-guard card.
 const CARD_FIELDS: usize = 6;
 /// Maximum number of extra field names listed in "Other fields".
@@ -738,7 +738,7 @@ fn format_commas(n: usize) -> String {
     out.chars().rev().collect()
 }
 
-fn render_card(
+pub(crate) fn render_card(
     costs: &engine::Costs,
     run_id: Option<&str>,
     persisted: Option<&Path>,
