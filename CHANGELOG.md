@@ -1,6 +1,6 @@
 # Changes
 
-## [Unreleased]
+## [0.2.0] - 2026-12-31
 
 **Multi-format structured data support (JSON, JSONL, YAML, XML, TOML, CSV, TSV).**
 
