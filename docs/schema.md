@@ -81,10 +81,8 @@ A rollback creates new revisions. Ordinary `undo` only changes profile rules. A 
 - A known array may later be empty. New keys, including ignored metadata, stop guarded filtering. A value-only change can also trigger a refusal when a rule would hide a recognized active error, warning or continuation signal. A null cursor, a false continuation flag or an empty warning array is inactive.
 - The check is structural. It cannot establish units, intent, correctness, cross-field dependencies or whether a string changed meaning. Mixed arrays pool allowed types and optional fields. Use a dedicated validator for business invariants. A strict baseline works poorly for arbitrary map keys.
 - A schema has at most 2,048 distinct paths including containers, 4,096 bytes per path and 128 KiB of serialized schema. There is an 8 MiB path traversal budget. Incomplete inventories are rejected. Standard [input limits](commands.md#input-views-and-limits) still apply.
-- Stateless mode skips all saved protections. Explicit diagnostic operations such as a benchmark, a team preview, a saved-output diff and `replay --original` can inspect data outside the current guard. Keep the original separately when it matters.
+- Stateless mode skips all saved protections. Explicit diagnostic operations such as a benchmark, a saved-output diff and `replay --original` can inspect data outside the current guard. Keep the original separately when it matters.
 
-## Retention and sharing
+## Retention
 
 Field names can themselves contain secrets. Learn only with permission. Up to eight schema revisions per source remain in the local plaintext database independently of the run cache. The last 32 profile revisions are retained separately. Paired rollback needs both revisions. Inspect `schema history SOURCE` for local guard IDs. Use `schema forget SOURCE --guard CURRENT_ID --yes` to erase the source’s retained guard rows. Profile names, mappings, fingerprints in repair provenance and cached inputs have separate retention.
-
-A team proposal can share the repaired selectors, measured counts, label and reason. Private baselines and sample contents stay local. Other agents can preview and adopt the reviewed profile through [team sync](team.md). If they protect their own inputs, they must review any local mismatch independently.

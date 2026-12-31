@@ -1,6 +1,6 @@
 # Lyot client
 
-The [installer](https://lyot.dev/docs#build) sets up the CLI and the server. Try `lyot demo` to see a sample build report filtered offline, then `your-command | lyot try` to see what your own JSON costs. Run `lyot skill` for the instructions you can give an agent.
+The [installer](https://lyot.dev/docs#build) sets up the single `lyot` binary. Try `lyot demo` to see a sample build report filtered offline, then `your-command | lyot try` to see what your own structured data costs. Run `lyot hook install` for automatic Claude Code protection or `lyot skill install` to add the agent skill.
 
 | | macOS | Linux | Windows |
 | --- | --- | --- | --- |
@@ -13,7 +13,7 @@ Every release is tested on macOS 15 and Windows Server 2025 machines, as well as
 
 ## Install with a package manager
 
-These hold the same programs as the installer. Homebrew, Scoop and crates.io start with 0.1.7.
+All of these install the same standalone `lyot` binary.
 
 | | Install | Update |
 | --- | --- | --- |
@@ -24,8 +24,6 @@ These hold the same programs as the installer. Homebrew, Scoop and crates.io sta
 | npm | `npm install -g @agentoss/lyot` | `npm install -g @agentoss/lyot@latest` |
 | uv | `uv tool install lyot` | `uv tool upgrade lyot` |
 | pipx | `pipx install lyot` | `pipx upgrade lyot` |
-
-npm sets up `lyot` only. The others also set up `lyot-server`, which you need only for the dashboard or to host a team. To host a team in a container, see [Self-host with Docker](deploy.md#self-host-with-docker).
 
 `cargo binstall` downloads the release archive for your system. `cargo install` compiles Lyot and needs a current stable Rust and a C compiler. Only the installer checks the release signature on your computer. [`lyot update`](commands.md#update-lyot) leaves these copies alone and names the command that updates them.
 
@@ -91,11 +89,11 @@ The installer refuses to replace a newer version it installed with an older one,
 
 Replacement is a single rename. After Ctrl+C, a closed terminal or a power loss the installed file is the complete old version or the complete new one. Run the same command again to finish. Leftovers from an interrupted run are removed then. Two installers in one directory take turns. The installer keeps a small receipt for each installed file under `~/.local/state/lyot/install` (or `$XDG_STATE_HOME`). It changes nothing else: no PATH entry, service or workspace data. To uninstall, delete the installed file and that receipt directory.
 
-For a team, follow docs/connection.md to join an operator-managed service. Only your own private token file is required on this machine. Use the combined archive for the local team demo. For solo use, run `lyot usage` and `lyot profile list --query ci`. Removing either executable preserves workspace data.
+Run `lyot stats` for lifetime token savings (`lyot stats --save` exports a PNG proof card), `lyot usage` for per-source totals, and `lyot profile list --query ci` to search saved filters. Removing the executable preserves workspace data.
 
 If you installed with the one-line command, `install.sh --uninstall` keeps your data and skills too. `install.sh --uninstall --purge` (`-Uninstall -Purge` on Windows) also removes them and cannot be undone:
 
-- the databases of every workspace and local team service in the [data directory](storage.md#files-and-permissions). Other files there stay, and it names the folder. It refuses a data directory that is a link, your home folder or a folder above it. An older `fieldkeep` directory is left alone.
+- the workspace databases in the [data directory](storage.md#files-and-permissions). Other files there stay, and it names the folder. It refuses a data directory that is a link, your home folder or a folder above it. An older `fieldkeep` directory is left alone.
 - the skills that `lyot skill install` put in your home folder. If you edited one of them, all of them stay, and it prints how to remove them.
 - the small files of the Claude Code hook in `~/.cache/lyot/claude-code`, or `%LOCALAPPDATA%\lyot\claude-code`.
 

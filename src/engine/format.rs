@@ -179,6 +179,13 @@ fn normalize_auto(input: &str) -> Result<Normalized<'_>, String> {
     }
 
     // 1. JSON / JSONL fast-path: zero overhead on normal JSON.
+    //    Check TOML sections first when starting with `[` (e.g. `[package]` / `[[package]]` on stdin).
+    if trimmed.starts_with('[')
+        && looks_like_toml(input)
+        && let Ok(val) = parse_toml(input)
+    {
+        return encode_value(&val, Detected::Toml);
+    }
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
         if let Some(joined) = document::jsonl_array(input) {
             return Ok(Normalized {

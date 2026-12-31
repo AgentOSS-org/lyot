@@ -1,4 +1,4 @@
-//! Lyot's client CLI.
+//! Lyot's CLI.
 #![forbid(unsafe_code)]
 mod agent;
 mod args;
@@ -10,7 +10,7 @@ mod profiles;
 mod runner;
 mod schema;
 mod skill_install;
-mod team;
+mod stats_card;
 mod terminal;
 mod update;
 mod usage;
@@ -225,24 +225,19 @@ impl Resolution {
         self.matched.ambiguous() && (self.version.is_some() || self.guard.is_some())
     }
     fn explain(&self, opts: &Cli, db: Option<&Store>, workspace: &str) -> Result<String, String> {
-        let mut origin = if opts.rules.is_some() {
+        let origin = if opts.rules.is_some() {
             "rules-file"
         } else if self.version.is_some() {
             "local"
         } else {
             "defaults"
         };
-        let mut team = None;
         if let Some(db) = db
             && let Some(version) = self.version
         {
             let note = db.latest_changes(&self.matched.key)?;
             if note["version"] != version {
                 return Err("Profile conflict. Resolve again.".into());
-            }
-            if let Some(project) = note["project"].as_str() {
-                origin = "team";
-                team = Some(json!({"project":project,"version":note["team_version"]}));
             }
         }
         let reason = if self.blocked() {
@@ -252,7 +247,7 @@ impl Resolution {
         };
         encoded(
             &json!({"workspace":workspace,"source":self.matched.key,"match":self.matched.kind,"origin":origin,
-            "version":self.version,"guard":self.guard.as_ref().map(|g| g.id),"team":team,"format":self.profile.format,"blocked":self.blocked(),"hint":reason}),
+            "version":self.version,"guard":self.guard.as_ref().map(|g| g.id),"format":self.profile.format,"blocked":self.blocked(),"hint":reason}),
             opts.json,
         )
     }
@@ -278,10 +273,6 @@ fn risky_omission(out: &Output) -> bool {
 }
 /// Add the field names that do exist, so a script or an agent can correct the
 /// selection too. They come from input the caller already has, without values.
-fn explain(input: &str, profile: &Profile, error: String) -> String {
-    explain_as(input, profile, error, engine::InputFormat::Auto)
-}
-
 fn explain_as(input: &str, profile: &Profile, error: String, hint: engine::InputFormat) -> String {
     let selection = ["Missing field at", "Missing top-level", "The rows pointer"];
     if !selection.iter().any(|start| error.starts_with(start)) {
@@ -296,10 +287,6 @@ fn explain_as(input: &str, profile: &Profile, error: String, hint: engine::Input
 const DRIFTED: &str = "Do not rerun a consuming command. Inspect a saved response. Verify field meaning before repair.";
 /// The same for a view of a named source. A new shape can also take away what
 /// the filter reads, and then the filter needs a change as well.
-fn explain_drift(input: &str, profile: &Profile, error: String, source: &str) -> String {
-    explain_drift_as(input, profile, error, source, engine::InputFormat::Auto)
-}
-
 fn explain_drift_as(
     input: &str,
     profile: &Profile,
@@ -775,13 +762,6 @@ fn quoted(said: &str) -> String {
 }
 fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, String> {
     let machine = opts.json;
-    if opts.command.is_none()
-        && let Some(name @ ("ui" | "site")) = opts.name.as_deref()
-    {
-        return Err(format!(
-            "Run lyot-server {name}. To filter stdin with that name use lyot --source {name}."
-        ));
-    }
     if opts.source.is_some()
         && !matches!(
             &opts.command,
@@ -930,7 +910,6 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         Some(Action::Hook { action }) => {
             return hook::execute(action, opts.cache_hours, &workspace, machine);
         }
-        Some(Action::Team { action }) => return team::execute(action, &workspace, machine),
         Some(Action::Skill {
             action: Some(action),
             full,
@@ -1144,14 +1123,34 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         }
         Action::Usage(o) => o.local(db,&workspace,machine),
         Action::ResetUsage {yes} => {
-            if !yes {return Err("This removes local totals and unsent reports. Pass --yes to confirm. Shared totals remain.".into());}
+            if !yes {return Err("This removes local lifetime token counters. Pass --yes to confirm. History and profiles remain.".into());}
             db.reset_usage()?;
             encoded(&json!({"local_usage_cleared":true}),machine)
         }
-        Action::Stats if terminal::attached() && !machine => {
+        Action::Stats { save: Some(path) } => stats_card::save(&db.recap()?, path, machine),
+        Action::Stats { save: None } if terminal::attached() && !machine => {
             Ok(terminal::stats(&db.recap()?, db.stats()?, terminal::styled()))
         }
-        Action::Stats => encoded(&db.stats()?, machine),
+        Action::Stats { save: None } => {
+            let recap = db.recap()?;
+            let retained = db.stats()?;
+            encoded(
+                &json!({
+                    "runs": recap.all.calls,
+                    "input_tokens": recap.all.input,
+                    "output_tokens": recap.all.output,
+                    "cached": retained.cached,
+                    "retained_runs": retained.runs,
+                    "saved_tokens": recap.all.saved(),
+                    "reduction": usage::reduction(recap.all.input, recap.all.output),
+                    "all_time": recap.all,
+                    "today": recap.today,
+                    "last_7_days": recap.week,
+                    "by_format": recap.formats,
+                }),
+                machine,
+            )
+        }
         Action::Sources => {
             let mut map = BTreeMap::<String, (usize, usize, usize, usize)>::new();
             for e in db.list(None, None, 500)? {
@@ -1362,9 +1361,7 @@ fn fail(
 }
 fn main() -> ExitCode {
     let mut argv = env::args_os().collect::<Vec<_>>();
-    if (argv.len() == 1 && io::stdin().is_terminal())
-        || (argv.len() == 2 && (argv[1] == "team" || argv[1] == "hook"))
-    {
+    if (argv.len() == 1 && io::stdin().is_terminal()) || (argv.len() == 2 && argv[1] == "hook") {
         argv.push("--help".into());
     }
     match args::spelled_out(&mut argv) {
@@ -1383,19 +1380,6 @@ fn main() -> ExitCode {
                 .skip(1)
                 .take_while(|v| v != "--")
                 .any(|v| v == "--json");
-            let mut words = env::args_os().skip(1).filter(|s| s != "--json");
-            if words.next().as_deref() == Some(std::ffi::OsStr::new("team"))
-                && matches!(
-                    words.next().as_deref().and_then(|s| s.to_str()),
-                    Some("grant" | "revoke" | "serve")
-                )
-            {
-                return report(
-                    "Team administration moved to lyot-server.",
-                    machine,
-                    Some("Run lyot-server team --help on the server host."),
-                );
-            }
             return report(&message, machine, hint.as_deref());
         }
     };
@@ -1406,7 +1390,6 @@ fn main() -> ExitCode {
             let child = child.as_ref();
             let hint = match &opts.command {
                 _ if e.starts_with("Schema drift detected") => Some(DRIFTED),
-                Some(Action::Team { action }) => team::recovery(action, &e),
                 Some(Action::Try { .. }) if e.starts_with("Invalid JSON") => Some(
                     "Some tools print JSON only with a flag, such as --json or -o json. Check for extra text around it.",
                 ),

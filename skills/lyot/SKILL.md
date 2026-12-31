@@ -27,4 +27,4 @@ lyot NAME < FILE
 
 Missing fields exit 2 and list real names. Don't repeat mutating calls. If intercepted, run `lyot replay ID`, `lyot show ID /ptr` or `lyot raw ID`.
 
-For team sharing (`lyot team propose`) or schema guards, see `lyot skill --full`.
+Check savings with `lyot stats`. For schema guards, see `lyot skill --full`.

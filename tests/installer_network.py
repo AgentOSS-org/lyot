@@ -139,12 +139,11 @@ def main(root):
         folder = site / version
         folder.mkdir(parents=True)
         with tarfile.open(folder / ARCHIVE, "w:gz") as tar:
-            for name in ("lyot", "lyot-server"):
-                # Padding that does not compress, so that the archive takes a while to trickle.
-                body = f"#!/bin/sh\necho {name} {version[1:]}\n# ".encode() + os.urandom(3000).hex().encode() + b"\n"
-                member = tarfile.TarInfo("./" + name)
-                member.mode, member.size = 0o755, len(body)
-                tar.addfile(member, io.BytesIO(body))
+            # Padding that does not compress, so that the archive takes a while to trickle.
+            body = f"#!/bin/sh\necho lyot {version[1:]}\n# ".encode() + os.urandom(3000).hex().encode() + b"\n"
+            member = tarfile.TarInfo("./lyot")
+            member.mode, member.size = 0o755, len(body)
+            tar.addfile(member, io.BytesIO(body))
         (folder / "SHA256SUMS").write_text(f"{digest(folder / ARCHIVE)}  {ARCHIVE}\n")
         artifact = dict(name=ARCHIVE, path=f"{version}/{ARCHIVE}", sha256=digest(folder / ARCHIVE),
                         bytes=(folder / ARCHIVE).stat().st_size)

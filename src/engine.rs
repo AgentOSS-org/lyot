@@ -50,11 +50,18 @@ const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const OVERSIZE: &str =
     "Rendered view exceeds 4 MiB. Choose fewer fields with --keep, or a smaller input page.";
 
+fn default_input_format() -> &'static str {
+    "JSON"
+}
+
 /// Exact token counts refer to input and text as UTF-8, with no tool envelope.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Output {
     pub text: String,
     pub format: String,
+    /// Detected or explicit source data format (JSON, JSONL, YAML, XML, TOML, CSV, TSV).
+    #[serde(skip, default = "default_input_format")]
+    pub input_format: &'static str,
     pub input_tokens: usize,
     pub output_tokens: usize,
     pub fields: Vec<String>,
@@ -146,7 +153,7 @@ pub fn guarded_as(
     hint: InputFormat,
 ) -> Result<Output, String> {
     let norm = format::normalize(input, hint)?;
-    let request = Request::parse_parts(input, &norm.json, profile)?;
+    let request = Request::parse_parts(input, &norm.json, norm.format.label(), profile)?;
     verify_shape(&request, baseline, true)?;
     request.render_for(profile, baseline.is_some())
 }
@@ -170,7 +177,7 @@ pub fn guarded_unmeasured_as(
     hint: InputFormat,
 ) -> Result<Output, String> {
     let norm = format::normalize(input, hint)?;
-    let request = Request::new(input, &norm.json, profile, false)?;
+    let request = Request::new(input, &norm.json, norm.format.label(), profile, false)?;
     verify_shape(&request, baseline, true)?;
     request.render_for(profile, baseline.is_some())
 }
@@ -281,7 +288,7 @@ pub fn present_as(
 ) -> Result<(Output, bool), String> {
     const NOTICE: &str = "\n[Lyot may hide fields. Use `lyot more` to inspect or tune.]";
     let norm = format::normalize(input, hint)?;
-    let request = Request::parse_parts(input, &norm.json, profile)?;
+    let request = Request::parse_parts(input, &norm.json, norm.format.label(), profile)?;
     verify_shape(&request, baseline, false)?;
     // The host shows errors to people who may not see the names of fields.
     let mut view = request.render_for(profile, true).map_err(|e| {
@@ -349,7 +356,7 @@ pub fn preview_guarded(input: &str, p: &Profile) -> Result<Output, String> {
 
 pub fn preview_guarded_as(input: &str, p: &Profile, hint: InputFormat) -> Result<Output, String> {
     let norm = format::normalize(input, hint)?;
-    Request::parse_parts(input, &norm.json, p)?.render_for(p, true)
+    Request::parse_parts(input, &norm.json, norm.format.label(), p)?.render_for(p, true)
 }
 
 /// Measure valid representations of the same selection. Strict field rules and
@@ -364,7 +371,7 @@ pub fn benchmark_as(
     hint: InputFormat,
 ) -> Result<Vec<Output>, String> {
     let norm = format::normalize(input, hint)?;
-    let request = Request::parse_parts(input, &norm.json, profile)?;
+    let request = Request::parse_parts(input, &norm.json, norm.format.label(), profile)?;
     let mut views = vec![request.render_for(profile, false)?];
     if profile.format == "chat" && !profile.keep.is_empty() {
         return Ok(views);
@@ -386,6 +393,7 @@ pub fn benchmark_as(
 
 struct Request<'a> {
     input: &'a str,
+    input_format: &'static str,
     doc: Node<'a>,
     tokenizer: Tokenizer,
     /// Nothing if no caller will read it.
@@ -393,11 +401,22 @@ struct Request<'a> {
 }
 
 impl<'a> Request<'a> {
-    fn parse_parts(raw: &'a str, json: &'a str, p: &Profile) -> Result<Self, String> {
-        Self::new(raw, json, p, true)
+    fn parse_parts(
+        raw: &'a str,
+        json: &'a str,
+        input_format: &'static str,
+        p: &Profile,
+    ) -> Result<Self, String> {
+        Self::new(raw, json, input_format, p, true)
     }
 
-    fn new(raw: &'a str, json: &'a str, p: &Profile, measured: bool) -> Result<Self, String> {
+    fn new(
+        raw: &'a str,
+        json: &'a str,
+        input_format: &'static str,
+        p: &Profile,
+        measured: bool,
+    ) -> Result<Self, String> {
         validate(p)?;
         check_size(raw)?;
         check_size(json)?;
@@ -412,6 +431,7 @@ impl<'a> Request<'a> {
             doc,
             tokenizer,
             input: raw,
+            input_format,
             input_tokens,
         })
     }
@@ -531,6 +551,7 @@ impl<'a> Request<'a> {
         Ok(Output {
             text,
             format: format.into(),
+            input_format: self.input_format,
             input_tokens: self.input_tokens.unwrap_or(0),
             output_tokens,
             fields: schema.fields.into_iter().collect(),

@@ -35,7 +35,7 @@ usage: install.sh [--bin-dir DIR] [--version VERSION] [--print-latest]
 
 Install signed Lyot programs on Linux (glibc, x86_64 or ARM64) or macOS.
 
-  --bin-dir DIR      where to put lyot and lyot-server (default: ~/.local/bin)
+  --bin-dir DIR      where to put lyot (default: ~/.local/bin)
   --version VERSION  latest or a listed vX.Y.Z tag (default: latest)
   --print-latest     print the newest signed version without installing it
   --no-run-demo      show no card and no demo hint
@@ -285,7 +285,7 @@ unpack() {
         chmod 755 "$stage/$name"
         seen="$seen$name "
     done < "$work/names" 3< "$work/details"
-    [ -e "$stage/lyot" ] && [ -e "$stage/lyot-server" ] || die "archive must contain lyot and lyot-server"
+    [ -e "$stage/lyot" ] || die "archive must contain lyot"
 }
 
 # Sets mode, owner and group of a file or folder, never of what a link points to.
@@ -365,8 +365,12 @@ swap() {
 }
 
 receipt() {
-    printf '{"version": "%s", "hashes": {"lyot": "%s", "lyot-server": "%s"}%s}' \
-        "$version" "$(digest "$stage/lyot")" "$(digest "$stage/lyot-server")" "$2" > "$stage/$1" ||
+    if [ -e "$stage/lyot-server" ]; then
+        hashes=$(printf '"lyot": "%s", "lyot-server": "%s"' "$(digest "$stage/lyot")" "$(digest "$stage/lyot-server")")
+    else
+        hashes=$(printf '"lyot": "%s"' "$(digest "$stage/lyot")")
+    fi
+    printf '{"version": "%s", "hashes": {%s}%s}' "$version" "$hashes" "$2" > "$stage/$1" ||
         die "cannot write to $bin_dir. Nothing changed."
 }
 
@@ -462,9 +466,9 @@ show_card() {
 next_steps() {
     found=$(command -v lyot) || found=""
     if [ -n "$found" ] && same "$found" "$bin_dir/lyot"; then
-        call=lyot serve=lyot-server
+        call=lyot
     else
-        call=$(quoted "$bin_dir/lyot") serve=$(quoted "$bin_dir/lyot-server")
+        call=$(quoted "$bin_dir/lyot")
         if [ -n "$found" ]; then
             printf 'Another lyot comes first on your PATH: %s\n' "$found"
         else
@@ -472,21 +476,16 @@ next_steps() {
         fi
         printf '  export PATH=%s:"$PATH"\n' "$(quoted "$bin_dir")"
     fi
-    printf '\nOn your own:\n'
-    printf '  Try your own JSON:     your-command | %s try\n' "$call"
-    printf '  Teach your agents:     %s skill install\n' "$call"
+    printf '\nNext:\n'
+    printf '  See field token costs:  your-command | %s try\n' "$call"
+    printf '  Protect Claude Code:    %s hook install\n' "$call"
+    printf '  Add agent skills:       %s skill install\n' "$call"
+    printf '  Track your savings:     %s stats\n' "$call"
     if [ "$carded" = 1 ]; then
-        printf '  See the card again:    %s hello\n' "$call"
+        printf '  See the card again:     %s hello\n' "$call"
     elif [ "$demo" = 1 ]; then
-        printf '  See an example:        %s demo\n' "$call"
+        printf '  See an example:         %s demo\n' "$call"
     fi
-    # An older release that somebody asked for has no server in the background.
-    "$bin_dir/lyot-server" team --help 2>/dev/null </dev/null | grep -q '^  start ' || return 0
-    printf '\nTo share filters with a team, on this computer or a remote server:\n'
-    printf '  Add an administrator:  %s team user add <handle> --role admin\n' "$serve"
-    printf '  Run in the background: %s team start    # also: status, logs, stop\n' "$serve"
-    printf '  From your laptop:      ssh -N -L 17731:127.0.0.1:17731 user@server\n'
-    printf '                         then open http://127.0.0.1:17731/\n'
 }
 
 # Process numbers of Lyot programs that still run from this folder.
@@ -696,7 +695,7 @@ main() {
     fi
     download "$requested"
     update install
-    printf 'Installed verified Lyot %s in %s (lyot and lyot-server)\n' "$version" "$bin_dir"
+    printf 'Installed verified Lyot %s in %s\n' "$version" "$bin_dir"
     show_card
     next_steps
 }

@@ -127,8 +127,8 @@ fn a_guessed_option_is_named_with_the_one_to_use() {
 #[test]
 fn a_hint_never_names_an_option_that_the_command_lacks() {
     let lab = Lab::new();
-    let error = lab.refused(&["team", "approve", "4", "--filter", "x"], "", 2);
-    let said = "Unknown option \"--filter\". Run lyot team approve --help to see options.";
+    let error = lab.refused(&["profile", "show", "ci", "--filter", "x"], "", 2);
+    let said = "Unknown option \"--filter\". Run lyot profile show --help to see options.";
     assert!(error.contains(said), "{error}");
     assert!(!error.contains("--where"), "{error}");
     let error = lab.refused(&["run", "--save", "x", "--", "cat"], "", 2);
@@ -406,7 +406,7 @@ fn no_filter_takes_the_name_of_a_command() {
         "undo",
         "reset",
         "schema",
-        "team",
+        "hook",
         "skill",
         "settings",
         "present",
@@ -414,7 +414,6 @@ fn no_filter_takes_the_name_of_a_command() {
         "upgrade",
         "version",
         "help",
-        "ui",
     ] {
         let said = format!(
             "E_INVALID  \"{name}\" is a Lyot command. Choose another name, such as {name}-json.\n"

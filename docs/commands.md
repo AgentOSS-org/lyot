@@ -4,7 +4,7 @@ On macOS and Linux the installer puts `lyot` in `~/.local/bin`. If your shell ca
 
 For [automatic agent views](agent.md), `lyot present SOURCE` handles one authorized JSON result on stdin. It emits no cache banner. Use `--json` for a private host receipt and `--introduce` for a savings-funded hint. Use `lyot more [ID]` on demand. The short skill is available with `lyot skill` and its reference with `lyot skill --full`. `lyot skill install` puts the short one where your agents look for it, `lyot skill status` shows whether each copy is current and `lyot skill uninstall` removes it. They take `--agent`, `--project` and `--json`, and the two that change files also take `--dry-run` and `--force`. Existing stdin sources called present or more can use `--source present` or `--source more`.
 
-The `lyot` client handles local edits, filtering, replay and team membership. The separate `lyot-server` command handles `ui`, `site` and `team grant|serve|revoke`. This applies even on a single laptop. See [server setup](server.md).
+Lyot is a single local binary (`lyot`) covering multi-format filtering (JSON, JSONL, YAML, XML, TOML, CSV, TSV), local profiles, schema guards, Claude Code hooks, and persistent token-savings stats.
 
 ## Filter your own JSON
 
@@ -112,9 +112,9 @@ For a simple stdin filter use `lyot [SOURCE] [OPTIONS]`. Place Lyot options befo
 
 The view options are `--format`, `--tokenizer`, `--max-tokens`, `--rules`, `--rows`, `--keep` (alias `--include`), `--where`, `--exclude` and `--retain`. A profile update starts from the current profile unless you provide `--rules`. `--clear-where` removes saved conditions. Inspect existing rules before editing.
 
-## Team commands
+## Claude Code hook
 
-Use [join and status](connection.md) to enroll a workspace. Use `lyot team` for command help. Try `python3 examples/team_demo.py --check ./lyot` in the bundle root. Team commands take source names positionally. Use `team state` to check your identity, pending proposal IDs and published versions. `team preview SOURCE --proposal ID < sample.json` renders local JSON without installing the profile. Team commands can open the local workspace even for state, status or preview. Opening it can create tables or clear expired entries. Configure the service project separately with `LYOT_PROJECT`. Follow [the team walkthrough](team.md) for a private demo, role setup, sample checks, preview, approval, synchronization, local overrides and rollback.
+Run `lyot hook install` once to add a native `PostToolUse` hook to `~/.claude/settings.json` (add `--project` for `.claude/settings.local.json`). When a tool returns structured output of `2,500` tokens or more, Lyot caches the raw output locally for one hour and hands Claude a field-cost summary so it can pull only what it needs via `lyot replay ID --keep ...`, `lyot show ID /ptr`, or `lyot raw ID`. Use `lyot hook status` to inspect it and `lyot hook uninstall` to remove it.
 
 ## Scope and settings
 
@@ -122,7 +122,7 @@ A source such as `ci.checks` identifies a profile. Use 1–96 ASCII letters, dig
 
 `run` derives a source from the executable basename and a conservative set of recognized subcommands. These include common gh pr, issue, repo, run and workflow operations, onewire pull and peek, Docker or Podman ps, selected kubectl get operations, npm and cargo subcommands. Otherwise the basename is used, falling back to `command` for invalid names. Long flags before the subcommand can prevent recognition. Use `--source` for multiple schemas from the same executable. Inspect the chosen source using `--stats` or `--json`. Lyot never persists the complete command line. Shell history and other local processes may see it.
 
-Use `lyot --json resolve -- gh pr list --json title,state` before launching a producer. This reads the workspace and explains selection without reading stdin or starting the program. Check `blocked` even on exit 0. Origins are defaults, local, team and rules-file. An explicit `--rules` file takes precedence over a saved profile. One-shot flags apply last. `--stateless` skips stored rules. For the exact saved rule and provenance inspect `lyot profile show NAME` and `lyot profile changes NAME`.
+Use `lyot --json resolve -- gh pr list --json title,state` before launching a producer. This reads the workspace and explains selection without reading stdin or starting the program. Check `blocked` even on exit 0. Origins are defaults, local, and rules-file. An explicit `--rules` file takes precedence over a saved profile. One-shot flags apply last. `--stateless` skips stored rules. For the exact saved rule and provenance inspect `lyot profile show NAME` and `lyot profile changes NAME`.
 
 | Input | Source and behavior |
 | --- | --- |
@@ -173,7 +173,7 @@ lyot undo build --reason "Return to the summary"
 unset LYOT_AGENT
 ```
 
-`profile changes SOURCE` returns just the latest rule diff and available provenance. `profile versions SOURCE` includes attribution for each recorded agent edit and team install. The label is self-reported. `profile export` includes only rules. Local reasons stay private unless you explicitly enter them in a proposal. `diff RUN_ID` compares output text from cached data instead.
+`profile changes SOURCE` returns just the latest rule diff and available provenance. `profile versions SOURCE` includes attribution for each recorded agent edit. The label is self-reported. `profile export` includes only rules. Local reasons stay private. `diff RUN_ID` compares output text from cached data instead.
 
 ## Edit and preview
 
@@ -224,7 +224,7 @@ Search uses cached input or source labels. The time filter supports positive int
 
 For filtering and replay, `--json` emits an object containing source, entry (possibly null) and output. Output includes text, format, input_tokens, output_tokens, fields, omitted and notes. Use output.text as the model input if the metadata is unnecessary. Lists and profile commands return their requested records directly. Raw in JSON mode is a string in input. Show returns the selected JSON value. The local server commands print their URL for a human.
 
-A failure in JSON mode emits an error object on stderr with code, message and hint, and child_exit for `run`. Exit 0 means success, 1 a runtime failure, 2 invalid input, options or budget, 4 unavailable record or field, and 5 a conflict or busy store. For example, `lyot --json team rollback ci.checks 1` exits 2 and names the missing `--expected` option. Inspect `team state` to find the current published revision. A usage error occurs before any wrapped command or write starts. For an interrupted request or a missing reply, check the resulting state first. Never automatically repeat a mutating producer after a failure.
+A failure in JSON mode emits an error object on stderr with code, message and hint, and child_exit for `run`. Exit 0 means success, 1 a runtime failure, 2 invalid input, options or budget, 4 unavailable record or field, and 5 a conflict or busy store. A usage error occurs before any wrapped command or write starts. For an interrupted request or a missing reply, check the resulting state first. Never automatically repeat a mutating producer after a failure.
 
 ## Update Lyot
 
@@ -233,42 +233,39 @@ lyot update --check
 lyot update
 ```
 
-`lyot update` works on copies that came from `install.sh` or `install.ps1`. It leaves any other copy alone and tells you how to update it. For its own copies it asks get.lyot.dev for the signed release list, verifies the signature with the keys built into your copy, and replaces `lyot` and `lyot-server` together. It never installs an older version. If a download or a check fails, your copy stays as it was. Filters and history are not touched. Restart `lyot-server` afterwards if it is running, and copy the [agent skill](agent.md) again if you keep one in your agent's folder.
+`lyot update` works on copies that came from `install.sh` or `install.ps1`. It leaves any other copy alone and tells you how to update it. For its own copies it asks get.lyot.dev for the signed release list, verifies the signature with the keys built into your copy, and replaces `lyot` safely. It never installs an older version. If a download or a check fails, your copy stays as it was. Filters, usage stats, and history are not touched. Run `lyot skill install` again afterwards if you keep the skill in your agent's folder.
 
 These are the only `lyot` commands that contact get.lyot.dev, and nothing runs them for you. The request names the version being fetched and carries no data about you or your workspace. With `--json` you get `installed`, `latest`, `available` and `updated`. A failure exits 1 with `E_UPDATE`.
 
 To go back to an earlier release, name it. Data written by a newer version may not open in an older one, so [back up your workspace](storage.md#recover-a-workspace) first.
 
 ```sh
-curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --version v0.1.2
+curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --version v0.1.7
 ```
 
 macOS and Windows builds start with 0.1.3.
 
-## Find expensive commands
+## Track savings and find expensive commands
 
 ```sh
+lyot stats
+lyot stats --save
 lyot usage
 lyot --json usage --query ci --sort saved --limit 5
 lyot profile list --query ci --offset 0 --limit 5
-lyot team usage --group developer
-lyot team usage --developer bob --sort input
-lyot team state --query ci --limit 5
-lyot team status --offset 25 --limit 25
 ```
 
-Usage accepts `--sort calls|input|output|saved|name`. Counts include successful recorded filters. Saved tokens equal original minus filtered and may be negative. Search filters rows only. A developer selection changes totals. Results use zero-based offsets and default to 25 entries. Usage and local profile lists accept 1–100 entries per page. Read team data only when connected. A large join, status, sync or watch result includes summary counts and a bounded list. Full sync processes all published sources. Prefer `lyot team sync ci.checks` when only one command matters.
+`lyot stats` shows cumulative runs, input tokens, output tokens, and saved tokens across today, the last 7 days, all time, and each structured format (`JSON`, `JSONL`, `YAML`, `XML`, `TOML`, `CSV`, `TSV`). Add `--save [FILE]` to write a shareable `1200×630` PNG proof card (default `lyot-stats.png`) containing only aggregate totals and format shares, never source names or values.
 
-With permission, submit changes for one exact source with `lyot team report ci.checks`. Use `lyot team report` for all changed sources. A reporting watcher (`lyot team watch --report`) covers all changed sources even when following one profile. After a server restore, [check consent and recover counts](connection.md#recover-reported-counts) with `lyot team report ci.checks --reconcile`. Use `--reconcile-all` only to share every retained enrolled source, including previously unsent usage. Use `lyot reset-usage --yes` to remove local counts and all queued reports in this workspace. Previously submitted totals, history and rules remain.
+`lyot usage` breaks down totals by source and accepts `--sort calls|input|output|saved|name`. Counts include successful recorded filters and Claude Code hook interceptions, and survive history pruning and `lyot clear --yes`. Saved tokens equal original minus filtered and may be negative. Search filters rows only. Results use zero-based offsets and default to 25 entries (1–100 per page). Use `lyot reset-usage --yes` to clear local lifetime, daily, and format counters in this workspace while keeping history and profiles intact.
 
 ## Trace a change over time
 
 ```sh
 lyot usage --trend ci.checks --days 7
-lyot team usage --trend ci.checks --days 30 --developer bob
-lyot --json team usage --trend ci.checks --days 90
+lyot --json usage --trend ci.checks --days 90
 ```
 
-Use the exact source name. The window includes today in UTC and defaults to 30 days. Choose 7, 30 or 90. The terminal shows active days and retained changes. JSON includes all days as UTC midnight Unix timestamps, plus the time, version and available provenance of each change. The developer filter narrows the measured calls. Published rules are project-wide.
+Use the exact source name. The window includes today in UTC and defaults to 30 days. Choose 7, 30 or 90. The terminal shows active days and retained changes. JSON includes all days as UTC midnight Unix timestamps, plus the time, version and available provenance of each change.
 
-Reduction equals (original minus filtered) divided by original. A negative value means the output grew. Days without input have no reduction percentage. No report, no calls and missing older measurements can all produce a day with zero recorded calls. Compare local sync times and workload changes before drawing conclusions from a publication marker.
+Reduction equals (original minus filtered) divided by original. A negative value means the output grew. Days without input have no reduction percentage.

@@ -97,7 +97,36 @@ lyot hook install
 
 When a Bash, PowerShell, or MCP tool returns JSON, JSONL, YAML, XML, TOML, or CSV over `2,500` tokens, Lyot caches the full response locally for an hour and hands Claude a compact field-cost card instead. Claude reads only the exact fields it needs for that task with `lyot replay <id> --keep ...`, `lyot show`, or `lyot raw`, without re-running the upstream command. Plain logs, `git diff`, and HTML pages pass through untouched.
 
-Run `lyot hook status` to inspect it, `lyot hook uninstall` to remove it, or `lyot skill install` to also add the skill for Codex, OpenCode, Cursor, Gemini CLI and Antigravity. Check how much context it saved with `lyot stats`.
+Run `lyot hook status` to inspect it, `lyot hook uninstall` to remove it, or `lyot skill install` to also add the skill for Codex, OpenCode, Cursor, Gemini CLI and Antigravity.
+
+## Track your real token savings
+
+Every recorded filter and Claude Code hook interception updates persistent local counters in SQLite, surviving history pruning and `lyot clear --yes`, broken down by **today**, **last 7 days**, **all time**, and **format** (`JSON`, `JSONL`, `YAML`, `XML`, `TOML`, `CSV`, `TSV`):
+
+```text
+$ lyot stats
+27,052 tokens kept out of context · 94.7% less · 6 calls
+
+  original  ████████████████████████████████████████  28,557 tokens
+  filtered  ██▏                                        1,505 tokens
+
+             CALLS  ORIGINAL  FILTERED   SAVED   LESS
+today (UTC)      6    28,557     1,505  27,052  94.7%
+last 7 days      6    28,557     1,505  27,052  94.7%
+all time         6    28,557     1,505  27,052  94.7%
+
+FORMAT  CALLS  ORIGINAL  FILTERED   SAVED   LESS
+JSON        2    17,652        60  17,592  99.7%
+TOML        1    10,725     1,377   9,348  87.2%
+XML         1        79        23      56  70.9%
+YAML        1        67        26      41  61.2%
+CSV         1        34        19      15  44.1%
+
+Counted on this machine by Lyot · lyot.dev
+Save a shareable proof card: lyot stats --save
+```
+
+Run `lyot stats --save` to export a clean `1200×630` PNG proof card (`lyot-stats.png`) containing only aggregate totals and format shares (never source names, file paths, or values). Use `lyot usage` for per-source totals or `lyot usage --trend SOURCE --days 30` for daily trends, and `lyot reset-usage --yes` to reset counters.
 
 ## When an API or file renames a field
 

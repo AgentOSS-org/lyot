@@ -472,8 +472,9 @@ pub fn stats(recap: &Recap, retained: Stats, style: bool) -> String {
     if all.calls == 0 {
         return "Nothing counted yet.
 
-Name a source to start counting. Runs with --stateless are never counted.
-  your-command | lyot --source my.source --keep id,status"
+Filter a file or pipe (without --stateless), or install the Claude Code hook:
+  your-command | lyot --keep id,status
+  lyot hook install"
             .into();
     }
     let mut text = format!(
@@ -481,19 +482,19 @@ Name a source to start counting. Runs with --stateless are never counted.
         headline(all, style),
         bars(all.input, all.output)
     );
+    let row = |name: &str, t: Tally| {
+        vec![
+            name.to_owned(),
+            commas(t.calls),
+            commas(t.input),
+            commas(t.output),
+            commas(t.input.saturating_sub(t.output)),
+            crate::usage::reduction(t.input, t.output),
+        ]
+    };
     if recap.today == all {
         text.push_str("\nAll of it today (UTC).\n");
     } else {
-        let row = |name: &str, t: Tally| {
-            vec![
-                name.to_owned(),
-                commas(t.calls),
-                commas(t.input),
-                commas(t.output),
-                commas(t.input.saturating_sub(t.output)),
-                crate::usage::reduction(t.input, t.output),
-            ]
-        };
         let _ = writeln!(
             text,
             "\n{}",
@@ -504,6 +505,21 @@ Name a source to start counting. Runs with --stateless are never counted.
                     row("last 7 days", recap.week),
                     row("all time", all),
                 ],
+            )
+        );
+    }
+    if !recap.formats.is_empty() {
+        let format_rows: Vec<_> = recap
+            .formats
+            .iter()
+            .map(|f| row(&f.format, f.tally()))
+            .collect();
+        let _ = writeln!(
+            text,
+            "\n{}",
+            table(
+                ["FORMAT", "CALLS", "ORIGINAL", "FILTERED", "SAVED", "LESS"],
+                &format_rows,
             )
         );
     }
@@ -518,6 +534,7 @@ Name a source to start counting. Runs with --stateless are never counted.
             retained.cached
         );
     }
+    text.push_str("\nSave a shareable proof card: lyot stats --save");
     text
 }
 
@@ -709,6 +726,7 @@ mod tests {
                 today: one,
                 week: one,
                 all: one,
+                formats: Vec::new(),
             },
             RETAINED,
             false,
@@ -722,6 +740,7 @@ mod tests {
                 today: tally(0, 0, 0),
                 week: one,
                 all: big,
+                formats: Vec::new(),
             },
             RETAINED,
             false,

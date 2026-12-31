@@ -12,13 +12,7 @@ target="${CARGO_TARGET_DIR:-$PWD/target}"
 [[ "$target" = /* ]] || target="$PWD/$target"
 bin="$target/release/lyot"
 build() {
-    cargo build --locked --release --bins -p lyot -p lyot-site
-}
-
-web_checks() {
-    npm --prefix web ci --ignore-scripts --no-audit --no-fund
-    npm --prefix web run lint
-    npm --prefix web run build
+    cargo build --locked --release --bins -p lyot
 }
 
 rust_checks() {
@@ -33,11 +27,11 @@ concurrency_checks() {
 }
 
 integration_checks() {
-    python3 -IB tests/origin.py "$bin-site"
-    for suite in split migration matching connection catalog usage usage_recovery acceptance fidelity schema; do
+    for suite in migration matching usage acceptance fidelity schema; do
         python3 "tests/$suite.py" "$bin"
     done
     node tests/agent.mjs "$bin"
+    node tests/claude_code.mjs "$bin"
     node examples/agent_demo.mjs "$bin"
     python3 -IB examples/schema_demo.py "$bin"
     python3 tests/dx.py "$bin"
@@ -48,36 +42,13 @@ integration_checks() {
     python3 -IB tests/install-moment.py --bins "$target/release"
     python3 -IB tests/hello.py "$bin"
     python3 -IB tests/update.py "$bin"
-    python3 tests/deploy.py "$bin-server"
-    python3 examples/team.py "$bin"
-    python3 -IB examples/tour.py --check "$bin"
-    python3 tests/team_policy.py "$bin"
-    python3 tests/team_sync.py "$bin"
-    python3 tests/watch.py "$bin"
-    python3 tests/team_abuse.py "$bin"
-    python3 tests/sim_many.py "$bin"
-    # Kills the programs at every write. Without strace on Linux only its file damage tests run.
-    python3 tests/sim_crash.py "$bin"
-}
-
-browser_checks() {
-    (cd web
-        node tests/origin.mjs "$bin-site"
-        node tests/signin.mjs "$bin"
-        node tests/browser.mjs "$bin"
-        node tests/site.mjs "$bin"
-        node tests/evidence.mjs "$bin"
-    )
-    python3 tests/team_browser.py "$bin"
 }
 
 if (( $# > 1 )); then echo "Expected at most one check group." >&2; exit 2; fi
 case "${1-all}" in
-    all) web_checks; rust_checks; build; concurrency_checks; integration_checks; browser_checks ;;
-    web) web_checks ;;
+    all) rust_checks; build; concurrency_checks; integration_checks ;;
     rust) rust_checks ;;
     concurrency) build; concurrency_checks ;;
     integration) build; integration_checks ;;
-    browser) web_checks; build; browser_checks ;;
-    *) echo "Choose all, web, rust, concurrency, integration or browser." >&2; exit 2 ;;
+    *) echo "Choose all, rust, concurrency or integration." >&2; exit 2 ;;
 esac

@@ -165,8 +165,8 @@ fn help_and_version_work_as_words() {
     assert_eq!(lab.ok(&["version"]), lab.ok(&["--version"]));
     assert_eq!(lab.ok(&["help", "try"]), lab.ok(&["try", "--help"]));
     assert_eq!(
-        lab.ok(&["help", "team", "sync"]),
-        lab.ok(&["team", "sync", "--help"])
+        lab.ok(&["help", "profile", "update"]),
+        lab.ok(&["profile", "update", "--help"])
     );
     let error = lab.refused(&["help", "tyr"], 2);
     assert!(error.contains("Did you mean try?"), "{error}");
@@ -181,7 +181,7 @@ fn help_and_version_create_no_files() {
     for args in [
         &["help"][..],
         &["help", "try"],
-        &["help", "team", "sync"],
+        &["help", "profile", "update"],
         &["version"],
         &["version", "--json"],
         &["--help"],
@@ -204,18 +204,13 @@ fn a_number_or_an_option_that_does_not_fit_says_why() {
         (&["settings"], "--retention-hours", true),
         (&["usage"], "--offset", true),
         (&["profile", "list"], "--offset", true),
-        (&["team", "state"], "--offset", true),
-        (&["team", "status"], "--offset", true),
         (&[], "--max-tokens", false),
         (&["history"], "--limit", false),
         (&["search", "x"], "--limit", false),
         (&["usage"], "--limit", false),
         (&["profile", "list"], "--limit", false),
-        (&["team", "state"], "--limit", false),
-        (&["team", "status"], "--limit", false),
         (&["settings", "--yes"], "--max-entries", false),
         (&["run"], "--timeout", false),
-        (&["team", "join"], "--port", false),
     ] {
         let given = |value: &str| {
             let option = format!("{flag}={value}");
