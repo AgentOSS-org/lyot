@@ -7,7 +7,11 @@ use quick_xml::{
     Reader as XmlReader, XmlVersion, escape::unescape as xml_unescape, events::Event as XmlEvent,
 };
 use serde_json::{Map, Number, Value};
-use std::{borrow::Cow, collections::HashMap, path::Path};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 use yaml_rust2::{
     Event as YamlEvent,
     parser::{Parser as YamlParser, Tag},
@@ -20,13 +24,16 @@ const MAX_ANCHORS: usize = 4096;
 const TOO_COMPLEX: &str = "Document is too complex. Limit input to 64 levels and 2,000,000 values.";
 
 /// Explicit or automatic input format selection (`--input`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum InputFormat {
     #[default]
     Auto,
     Json,
     Jsonl,
     Yaml,
+    #[serde(rename = "yaml-stream")]
+    YamlStream,
     Xml,
     Toml,
     Csv,
@@ -34,12 +41,21 @@ pub enum InputFormat {
 }
 
 impl InputFormat {
+    pub(super) fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        Self::parse_name(&label.to_ascii_lowercase())
+    }
+
     pub fn parse_name(name: &str) -> Option<Self> {
         match name {
             "auto" => Some(Self::Auto),
             "json" => Some(Self::Json),
             "jsonl" | "ndjson" => Some(Self::Jsonl),
             "yaml" | "yml" => Some(Self::Yaml),
+            "yaml-stream" => Some(Self::YamlStream),
             "xml" => Some(Self::Xml),
             "toml" => Some(Self::Toml),
             "csv" => Some(Self::Csv),
@@ -73,6 +89,7 @@ impl InputFormat {
             Self::Json => "json",
             Self::Jsonl => "jsonl",
             Self::Yaml => "yaml",
+            Self::YamlStream => "yaml-stream",
             Self::Xml => "xml",
             Self::Toml => "toml",
             Self::Csv => "csv",
@@ -117,6 +134,92 @@ pub struct Normalized<'a> {
     pub format: Detected,
 }
 
+/// Remove recognized, unindented status lines at the edges only.
+/// Never search through data for a parseable fragment or skip interior lines.
+pub fn mixed_document(input: &str) -> Result<std::ops::Range<usize>, String> {
+    let status = |line: &str, before: bool| {
+        if line.trim().is_empty() {
+            return true;
+        }
+        // npm prints a script banner before the output, and its own notices
+        // around it.
+        if before && line.starts_with("> ")
+            || ["npm notice", "npm warn", "npm WARN"]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+        {
+            return !line.contains('\t');
+        }
+        let word = line.split([' ', ':', '.', '\t']).next().unwrap_or_default();
+        // Lower-case YAML keys and assignments are data, even if they
+        // happen to be named "status" or "error".
+        if word.len() > 24
+            || line[word.len()..].trim_start().starts_with('=')
+            || line[word.len()..].starts_with(':') && word.bytes().all(|c| c.is_ascii_lowercase())
+        {
+            return false;
+        }
+        matches!(
+            word.trim_matches(['[', ']']).to_ascii_lowercase().as_str(),
+            "warning"
+                | "warn"
+                | "error"
+                | "notice"
+                | "info"
+                | "debug"
+                | "status"
+                | "fetching"
+                | "loading"
+                | "connecting"
+                | "done"
+                | "finished"
+                | "completed"
+                | "success"
+                | "ok"
+        ) && !line.contains('\t')
+            && (!line.contains(',') || line[word.len()..].starts_with([' ', ':']))
+    };
+    let mut range = 0..input.len();
+    let mut stripped = 0;
+    for before in [true, false] {
+        while !range.is_empty() {
+            let doc = &input[range.clone()];
+            let line = if before {
+                doc.split_inclusive('\n').next()
+            } else {
+                doc.split_inclusive('\n').next_back()
+            }
+            .unwrap_or_default();
+            let text = line.trim_end_matches(['\n', '\r']);
+            if !status(text, before) {
+                break;
+            }
+            if stripped >= 8 || input.len() - doc.len() + line.len() > 4096 || line.len() > 512 {
+                return Err(
+                    "Too much surrounding text for --mixed. Use up to 8 short status lines.".into(),
+                );
+            }
+            stripped += 1;
+            if before {
+                range.start += line.len();
+            } else {
+                range.end -= line.len();
+            }
+        }
+    }
+    if range.is_empty() {
+        return Err("Expected a complete structured document with --mixed.".into());
+    }
+    let doc = &input[range.clone()];
+    if stripped > 0
+        && doc.trim_start().starts_with(['{', '['])
+        && document::jsonl_array(doc, false)?.is_some()
+    {
+        return Err("Multiple JSON records in --mixed input. Supply one complete document.".into());
+    }
+    Ok(range)
+}
+
 /// Convert `input` into canonical JSON according to `hint` (or safe auto-detection).
 pub fn normalize(input: &str, hint: InputFormat) -> Result<Normalized<'_>, String> {
     if input.len() > INPUT_LIMIT {
@@ -128,29 +231,15 @@ pub fn normalize(input: &str, hint: InputFormat) -> Result<Normalized<'_>, Strin
             json: Cow::Borrowed(input),
             format: Detected::Json,
         }),
-        InputFormat::Jsonl => {
-            if let Some(joined) = document::jsonl_array(input) {
-                Ok(Normalized {
-                    json: Cow::Owned(joined),
-                    format: Detected::Jsonl,
-                })
-            } else {
-                // A single-line JSONL file is just one JSON value; wrap as array if object, or pass through.
-                let trimmed = input.trim();
-                if trimmed.is_empty() {
-                    return Err("Invalid JSONL. Input is empty.".into());
-                }
-                if trimmed.starts_with('{') && document::Node::parse(trimmed).is_ok() {
-                    return Ok(Normalized {
-                        json: Cow::Owned(format!("[{trimmed}]")),
-                        format: Detected::Jsonl,
-                    });
-                }
-                Err("Invalid JSONL. Expected one complete JSON object or array per line.".into())
-            }
-        }
+        InputFormat::Jsonl => Ok(Normalized {
+            json: Cow::Owned(document::jsonl_array(input, true)?.ok_or("Invalid JSONL.")?),
+            format: Detected::Jsonl,
+        }),
         InputFormat::Xml => encode_value(&parse_xml(input)?, Detected::Xml),
         InputFormat::Yaml => encode_value(&parse_yaml(input)?, Detected::Yaml),
+        InputFormat::YamlStream => {
+            encode_value(&Value::Array(yaml_documents(input)?), Detected::Yaml)
+        }
         InputFormat::Toml => encode_value(&parse_toml(input)?, Detected::Toml),
         InputFormat::Csv => encode_value(&parse_delimited(input, b',')?, Detected::Csv),
         InputFormat::Tsv => encode_value(&parse_delimited(input, b'\t')?, Detected::Tsv),
@@ -178,61 +267,55 @@ fn normalize_auto(input: &str) -> Result<Normalized<'_>, String> {
         });
     }
 
-    // 1. JSON / JSONL fast-path: zero overhead on normal JSON.
-    //    Check TOML sections first when starting with `[` (e.g. `[package]` / `[[package]]` on stdin).
+    // A valid JSON document always wins over the overlapping YAML syntax.
+    // Only consider flow YAML if the first key is plainly not JSON.
     if trimmed.starts_with('[')
         && looks_like_toml(input)
-        && let Ok(val) = parse_toml(input)
+        && let Ok(parsed) = parse_toml(input)
     {
-        return encode_value(&val, Detected::Toml);
+        return encode_value(&parsed, Detected::Toml);
     }
-    if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        if let Some(joined) = document::jsonl_array(input) {
+    if trimmed.starts_with(['{', '[']) {
+        if let Some(joined) = document::jsonl_array(input, false)? {
             return Ok(Normalized {
                 json: Cow::Owned(joined),
                 format: Detected::Jsonl,
             });
         }
-        return Ok(Normalized {
-            json: Cow::Borrowed(input),
-            format: Detected::Json,
-        });
+        let key = trimmed.trim_start_matches(['[', '{', ' ', '\n', '\r', '\t']);
+        if !key.starts_with('"')
+            && key.split_once(':').is_some_and(|(k, v)| {
+                !k.is_empty()
+                    && k.chars().all(|c| c.is_alphanumeric() || "_-' ".contains(c))
+                    && v.starts_with(char::is_whitespace)
+            })
+        {
+            return normalize(input, InputFormat::Yaml);
+        }
+        return normalize(input, InputFormat::Json);
     }
 
-    // 2. XML: must begin with `<`, contain a closing tag or self-closing tag, and parse cleanly.
     if trimmed.starts_with('<')
         && !looks_like_html_page(trimmed)
         && (trimmed.contains("</") || trimmed.contains("/>"))
-        && let Ok(val) = parse_xml(input)
     {
-        return encode_value(&val, Detected::Xml);
+        return normalize(input, InputFormat::Xml);
     }
-
-    // 3. TOML: must have explicit `[section]` or `key = value` structure and parse cleanly.
     if looks_like_toml(input)
-        && let Ok(val) = parse_toml(input)
+        && let Ok(parsed) = parse_toml(input)
     {
-        return encode_value(&val, Detected::Toml);
+        return encode_value(&parsed, Detected::Toml);
     }
-
-    // 4. YAML: must have clear multi-line structural YAML markers (never bare prose or diffs).
-    if looks_like_yaml(input)
-        && let Ok(val) = parse_yaml(input)
-        && is_structured_yaml(&val)
-    {
-        return encode_value(&val, Detected::Yaml);
+    if looks_like_yaml(input) {
+        let val = parse_yaml(input)?;
+        if val.is_object() || val.is_array() {
+            return encode_value(&val, Detected::Yaml);
+        }
     }
-
-    // 5. TSV / CSV: strict rectangular table with plausible headers and >= 1 data row.
-    if looks_like_delimited(input, b'\t', 2)
-        && let Ok(val) = parse_delimited(input, b'\t')
-    {
-        return encode_value(&val, Detected::Tsv);
-    }
-    if looks_like_delimited(input, b',', 2)
-        && let Ok(val) = parse_delimited(input, b',')
-    {
-        return encode_value(&val, Detected::Csv);
+    for (delimiter, hint) in [(b'\t', InputFormat::Tsv), (b',', InputFormat::Csv)] {
+        if looks_like_delimited(input, delimiter, 2) {
+            return normalize(input, hint);
+        }
     }
 
     // Fall back to JSON parser so invalid/unknown inputs report the standard diagnostic.
@@ -275,99 +358,117 @@ fn looks_like_html_page(trimmed: &str) -> bool {
 }
 
 fn looks_like_toml(input: &str) -> bool {
-    let mut sections = 0usize;
-    let mut assigns = 0usize;
-    let mut checked = 0usize;
-    for raw in input.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        checked += 1;
-        if checked > 40 {
-            break;
-        }
-        if (line.starts_with('[') && line.ends_with(']'))
-            && !line.starts_with("[{")
-            && !line.contains(',')
-        {
-            sections += 1;
-        } else if let Some((k, v)) = line.split_once('=') {
-            let key = k.trim();
-            let val = v.trim();
-            if !key.is_empty()
-                && !val.is_empty()
-                && !key.contains(' ')
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'"'))
-            {
-                assigns += 1;
-            }
-        }
+    // Only inspect the first significant line. Let the parser decide
+    // whether dotted/quoted keys, trailing comments and multiline text fit.
+    let mut lines = input
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('#'));
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    if first.starts_with('[') {
+        return !first.starts_with("[{")
+            && first.contains(']')
+            && lines.any(|line| line.contains('='));
     }
-    (sections >= 1 && assigns >= 1) || assigns >= 2
+    first.split_once('=').is_some_and(|(k, v)| {
+        let k = k.trim();
+        !k.is_empty()
+            && !v.trim().is_empty()
+            && (k.starts_with(['"', '\''])
+                || k.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+                || k.contains(".\"")
+                || k.contains(".'"))
+            && (first.contains(" =") || lines.any(|l| l.contains('=')))
+    })
 }
 
 fn looks_like_yaml(input: &str) -> bool {
-    let mut has_doc_marker = false;
-    let mut structured_lines = 0usize;
-    let mut checked = 0usize;
+    let mut keys = 0;
+    let mut structured = false;
     for raw in input.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if line.starts_with("diff --git ") || line.starts_with("@@ ") {
+        if keys == 0 && (line == "---" || line.starts_with("--- ") || line.starts_with("%YAML ")) {
+            return true;
+        }
+        if raw.starts_with("diff --git ") || raw.starts_with("@@ ") {
             return false;
         }
-        checked += 1;
-        if checked == 1 && line == "---" {
-            has_doc_marker = true;
-            continue;
+        if line.starts_with("- ") {
+            return true;
         }
-        if checked > 40 {
+        if matches!(line, "..." | "---") && keys > 0 {
+            return true;
+        }
+        if !raw.starts_with(char::is_whitespace) || keys == 0 {
+            let Some((key, rest)) = line.split_once(':') else {
+                return false;
+            };
+            let quoted = key.starts_with(['"', '\'']);
+            if key.is_empty()
+                || key.len() > 256
+                || !quoted && key.contains(' ')
+                || !(rest.is_empty() || rest.starts_with(' '))
+            {
+                return false;
+            }
+            // These lines are also valid mappings. Without a document
+            // marker their common use as logs/headers makes them unsafe.
+            if matches!(
+                key.to_ascii_lowercase().as_str(),
+                "info"
+                    | "debug"
+                    | "warn"
+                    | "warning"
+                    | "error"
+                    | "trace"
+                    | "fatal"
+                    | "note"
+                    | "help"
+                    | "failed"
+                    | "passed"
+                    | "skipped"
+                    | "content-type"
+                    | "content-length"
+                    | "server"
+                    | "date"
+                    | "cache-control"
+                    | "authorization"
+                    | "connection"
+                    | "host"
+                    | "user-agent"
+                    | "accept"
+                    | "feat"
+                    | "fix"
+                    | "chore"
+                    | "docs"
+                    | "refactor"
+            ) || key.starts_with("X-")
+                || key.starts_with("x-")
+                || key.contains('-') && key.starts_with(char::is_uppercase)
+                || key.starts_with("error[")
+            {
+                return false;
+            }
+            keys += 1;
+            let value = rest.trim_start();
+            structured |= quoted
+                || value.starts_with(['[', '{', '|', '>', '&', '!', '"', '\''])
+                || value.parse::<f64>().is_ok()
+                || matches!(value, "null" | "false" | "true" | "~");
+        } else {
+            structured = true;
+        }
+        if structured && keys >= 32 {
             break;
         }
-        if line.starts_with("- ") {
-            structured_lines += 1;
-            continue;
-        }
-        if let Some((key, rest)) = line.split_once(':') {
-            let key = key.trim();
-            if !key.is_empty()
-                && key.len() <= 80
-                && !key.contains(' ')
-                && !key.starts_with("http")
-                && (rest.is_empty() || rest.starts_with(' '))
-            {
-                structured_lines += 1;
-            }
-        }
     }
-    has_doc_marker || structured_lines >= 2
-}
-
-fn is_structured_yaml(val: &Value) -> bool {
-    match val {
-        Value::Object(map) => {
-            map.len() >= 2
-                || map
-                    .values()
-                    .any(|v| matches!(v, Value::Object(_) | Value::Array(_)))
-        }
-        Value::Array(items) => {
-            !items.is_empty()
-                && items
-                    .iter()
-                    .all(|v| matches!(v, Value::Object(m) if !m.is_empty()))
-                && (items.len() >= 2
-                    || items
-                        .iter()
-                        .any(|v| matches!(v, Value::Object(m) if m.len() >= 2)))
-        }
-        _ => false,
-    }
+    structured
 }
 
 fn looks_like_delimited(input: &str, delim: u8, min_lines: usize) -> bool {
@@ -387,6 +488,7 @@ fn looks_like_delimited(input: &str, delim: u8, min_lines: usize) -> bool {
     let mut probe = csv::ReaderBuilder::new()
         .has_headers(false)
         .flexible(false)
+        .quoting(delim != b'\t')
         .delimiter(delim)
         .from_reader(input.as_bytes());
     let mut recs = probe.records();
@@ -396,15 +498,29 @@ fn looks_like_delimited(input: &str, delim: u8, min_lines: usize) -> bool {
     if hdr.len() < 2 || hdr.len() > 256 {
         return false;
     }
+    if delim == b'\t'
+        && hdr.get(0).is_some_and(|col| {
+            matches!(col, "M" | "A" | "D" | "U" | "T" | "X" | "B")
+                || col.starts_with(['R', 'C']) && col[1..].bytes().all(|b| b.is_ascii_digit())
+        })
+    {
+        return false;
+    }
+    if hdr.iter().filter(|name| !name.trim().is_empty()).count() < 2 {
+        return false;
+    }
     for col in &hdr {
-        let c = col.trim();
-        if c.is_empty()
-            || c.len() > 64
-            || c.contains('\n')
-            || c.split_whitespace().count() > 4
-            || c.ends_with(['.', '!', '?', ';'])
-            || c.starts_with("http://")
-            || c.starts_with("https://")
+        if col.trim().is_empty() {
+            continue;
+        }
+        // A two-column "Last, First" line is especially easy to mistake for a header.
+        let col = if hdr.len() > 2 { col.trim() } else { col };
+        if col.len() > 64
+            || !col.starts_with(|c: char| c == '_' || c.is_alphabetic())
+            || !col
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_.-".contains(c))
+            || col.ends_with('.')
         {
             return false;
         }
@@ -435,20 +551,35 @@ struct XmlFrame {
 }
 
 impl XmlFrame {
-    fn into_value(self) -> Value {
-        let has_attrs = !self.attrs.is_empty();
+    fn into_value(self) -> Result<Value, String> {
         let has_children = !self.children.is_empty();
-        let text = self.text.trim();
-
-        if !has_attrs && !has_children {
-            return if text.is_empty() {
-                Value::Null
-            } else {
-                Value::String(text.to_owned())
-            };
+        if self.attrs.is_empty() && !has_children {
+            return Ok(Value::String(self.text));
         }
-
+        if has_children && !self.text.trim().is_empty() {
+            return Err("Mixed XML text and child elements cannot be represented in order. Use an XML-aware reader.".into());
+        }
         let mut map = Map::new();
+        // Grouping interleaved siblings (for example, plist keys and
+        // values) loses their association. Preserve the original sequence.
+        if self.children.windows(2).any(|pair| pair[0].0 != pair[1].0) {
+            let mut seen = HashSet::new();
+            if self
+                .children
+                .chunk_by(|a, b| a.0 == b.0)
+                .any(|group| !seen.insert(&group[0].0))
+            {
+                map.insert(
+                    "#order".into(),
+                    Value::Array(
+                        self.children
+                            .iter()
+                            .map(|(name, _)| Value::String(name.clone()))
+                            .collect(),
+                    ),
+                );
+            }
+        }
         for (k, v) in self.attrs {
             map.insert(format!("@{k}"), Value::String(v));
         }
@@ -466,10 +597,10 @@ impl XmlFrame {
                 }
             }
         }
-        if !text.is_empty() {
-            map.insert("#text".into(), Value::String(text.to_owned()));
+        if !self.text.is_empty() && !has_children {
+            map.insert("#text".into(), Value::String(self.text));
         }
-        Value::Object(map)
+        Ok(Value::Object(map))
     }
 }
 
@@ -539,7 +670,7 @@ fn parse_xml(input: &str) -> Result<Value, String> {
                     children: Vec::new(),
                     text: String::new(),
                 };
-                let val = frame.into_value();
+                let val = frame.into_value()?;
                 if let Some(parent) = stack.last_mut() {
                     parent.children.push((name, val));
                 } else {
@@ -554,7 +685,7 @@ fn parse_xml(input: &str) -> Result<Value, String> {
                     return Err("Invalid XML: unexpected closing tag.".into());
                 };
                 let name = frame.name.clone();
-                let val = frame.into_value();
+                let val = frame.into_value()?;
                 if let Some(parent) = stack.last_mut() {
                     parent.children.push((name, val));
                 } else {
@@ -565,30 +696,27 @@ fn parse_xml(input: &str) -> Result<Value, String> {
                 }
             }
             Ok(XmlEvent::Text(e)) => {
+                let raw: &str = e.as_ref();
                 if let Some(frame) = stack.last_mut() {
-                    let raw: &str = e.as_ref();
-                    if !raw.trim().is_empty()
-                        || (!frame.text.is_empty() && !raw.contains('\n') && !raw.contains('\r'))
-                    {
-                        let unescaped = xml_unescape(raw)
-                            .map_err(|err| format!("Invalid XML escape sequence: {err}."))?;
-                        frame.text.push_str(&unescaped);
-                    }
+                    frame.text.push_str(raw);
+                } else if !raw.trim_matches([' ', '\r', '\n', '\t']).is_empty() {
+                    return Err("Invalid XML: text outside the root element.".into());
                 }
             }
             Ok(XmlEvent::GeneralRef(e)) => {
-                if let Some(frame) = stack.last_mut() {
-                    let raw: &str = e.as_ref();
-                    let entity = format!("&{raw};");
-                    let resolved = xml_unescape(&entity).unwrap_or(Cow::Borrowed(&entity));
-                    frame.text.push_str(&resolved);
-                }
+                let frame = stack
+                    .last_mut()
+                    .ok_or("Invalid XML: entity outside the root element.")?;
+                let raw: &str = e.as_ref();
+                let entity = format!("&{raw};");
+                let resolved = xml_unescape(&entity).unwrap_or(Cow::Borrowed(&entity));
+                frame.text.push_str(&resolved);
             }
             Ok(XmlEvent::CData(e)) => {
-                if let Some(frame) = stack.last_mut() {
-                    let raw: &str = e.as_ref();
-                    frame.text.push_str(raw);
-                }
+                let frame = stack
+                    .last_mut()
+                    .ok_or("Invalid XML: CDATA outside the root element.")?;
+                frame.text.push_str(e.as_ref());
             }
             Ok(XmlEvent::Eof) => break,
             Ok(
@@ -627,39 +755,66 @@ enum YamlFrame {
     Map {
         anchor: usize,
         entries: Map<String, Value>,
-        pending_key: Option<String>,
+        pending_key: Option<(String, bool)>,
+        explicit: HashSet<String>,
     },
 }
 
-fn yaml_scalar(raw: String, style: TScalarStyle, tag: Option<&Tag>) -> Value {
-    if style != TScalarStyle::Plain {
-        return Value::String(raw);
+const YAML_TAG: &str = "Unsupported YAML tag. Resolve custom tags before filtering.";
+const YAML_LIMIT: &str =
+    "YAML expansion is too complex. Limit input to 64 MiB, 64 levels and 2,000,000 values.";
+
+fn yaml_tag(tag: Option<&Tag>) -> Result<Option<&str>, String> {
+    match tag {
+        None => Ok(None),
+        Some(t) if t.handle == "tag:yaml.org,2002:" => Ok(Some(t.suffix.as_str())),
+        _ => Err(YAML_TAG.into()),
     }
-    if let Some(t) = tag
-        && t.handle == "tag:yaml.org,2002:"
-        && t.suffix == "str"
-    {
-        return Value::String(raw);
+}
+
+fn yaml_scalar(raw: String, style: TScalarStyle, tag: Option<&Tag>) -> Result<Value, String> {
+    let tag = yaml_tag(tag)?;
+    if tag == Some("str") || tag.is_none() && style != TScalarStyle::Plain {
+        return Ok(Value::String(raw));
     }
-    match raw.as_str() {
+    let value = match raw.as_str() {
         "" | "~" | "null" | "Null" | "NULL" => Value::Null,
         "true" | "True" | "TRUE" => Value::Bool(true),
         "false" | "False" | "FALSE" => Value::Bool(false),
         _ => {
-            if let Ok(n) = raw.parse::<i64>() {
-                return Value::Number(n.into());
+            let digits = raw.strip_prefix(['+', '-']).unwrap_or(&raw);
+            let integer = !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit());
+            if let Some(oct) = raw.strip_prefix("0o") {
+                u64::from_str_radix(oct, 8)
+                    .map(Value::from)
+                    .unwrap_or(Value::String(raw))
+            } else if let Some(hex) = raw.strip_prefix("0x") {
+                u64::from_str_radix(hex, 16)
+                    .map(Value::from)
+                    .unwrap_or(Value::String(raw))
+            } else if integer {
+                // Preserve IDs beyond serde_json's integer range verbatim.
+                raw.parse::<i64>()
+                    .map(Value::from)
+                    .or_else(|_| raw.parse::<u64>().map(Value::from))
+                    .unwrap_or(Value::String(raw))
+            } else if let Some(num) = raw.parse::<f64>().ok().and_then(Number::from_f64) {
+                Value::Number(num)
+            } else {
+                Value::String(raw)
             }
-            if let Ok(n) = raw.parse::<u64>() {
-                return Value::Number(n.into());
-            }
-            if let Ok(f) = raw.parse::<f64>()
-                && f.is_finite()
-                && let Some(num) = Number::from_f64(f)
-            {
-                return Value::Number(num);
-            }
-            Value::String(raw)
         }
+    };
+    match tag {
+        None => Ok(value),
+        Some("null") if value.is_null() => Ok(value),
+        Some("bool") if value.is_boolean() => Ok(value),
+        Some("int") if value.is_i64() || value.is_u64() => Ok(value),
+        Some("float") if value.is_number() => Ok(value),
+        Some("null" | "bool" | "int" | "float") => {
+            Err("Invalid or out-of-range explicitly tagged YAML value.".into())
+        }
+        _ => Err(YAML_TAG.into()),
     }
 }
 
@@ -673,82 +828,122 @@ fn value_key(v: Value) -> String {
     }
 }
 
-fn count_nodes(v: &Value, cap: usize) -> Result<usize, String> {
-    let mut stack = vec![v];
-    let mut count = 0usize;
-    while let Some(cur) = stack.pop() {
-        count += 1;
-        if count > cap {
-            return Err(TOO_COMPLEX.into());
-        }
-        match cur {
-            Value::Array(items) => stack.extend(items.iter()),
-            Value::Object(map) => stack.extend(map.values()),
+#[derive(Default, Clone, Copy)]
+struct Expansion {
+    nodes: usize,
+    bytes: usize,
+    depth: usize,
+}
+
+impl Expansion {
+    // Compute once per anchor, including all subtrees reached via aliases.
+    fn measure(&mut self, value: &Value, level: usize) {
+        self.nodes += 1;
+        match value {
+            Value::String(s) => self.bytes += s.len(),
+            Value::Object(map) => {
+                self.depth = self.depth.max(level + 1);
+                for (key, child) in map {
+                    self.bytes += key.len();
+                    self.nodes += 1;
+                    self.measure(child, level + 1);
+                }
+            }
+            Value::Array(items) => {
+                self.depth = self.depth.max(level + 1);
+                for item in items {
+                    self.measure(item, level + 1);
+                }
+            }
             _ => {}
         }
     }
-    Ok(count)
+
+    fn charge(&mut self, nodes: usize, bytes: usize) -> Result<(), String> {
+        self.nodes = self.nodes.checked_sub(nodes).ok_or(YAML_LIMIT)?;
+        self.bytes = self.bytes.checked_sub(bytes).ok_or(YAML_LIMIT)?;
+        Ok(())
+    }
 }
 
-fn parse_yaml(input: &str) -> Result<Value, String> {
-    let mut parser = YamlParser::new_from_str(input);
-    let mut docs: Vec<Value> = Vec::new();
-    let mut stack: Vec<YamlFrame> = Vec::new();
-    let mut anchors: HashMap<usize, Value> = HashMap::new();
-    let mut current_doc: Option<Value> = None;
-    let mut remaining = MAX_VALUES;
+#[derive(Default)]
+struct YamlDocument {
+    stack: Vec<YamlFrame>,
+    anchors: HashMap<usize, (Value, Expansion)>,
+    root: Option<Value>,
+}
 
-    let push_value = |val: Value,
-                      anchor: usize,
-                      stack: &mut Vec<YamlFrame>,
-                      anchors: &mut HashMap<usize, Value>,
-                      current_doc: &mut Option<Value>|
-     -> Result<(), String> {
+impl YamlDocument {
+    fn push(
+        &mut self,
+        val: Value,
+        anchor: usize,
+        merge: bool,
+        budget: &mut Expansion,
+        line: usize,
+    ) -> Result<(), String> {
         if anchor != 0 {
-            if anchors.len() >= MAX_ANCHORS && !anchors.contains_key(&anchor) {
-                return Err(TOO_COMPLEX.into());
+            if self.anchors.len() >= MAX_ANCHORS {
+                return Err(YAML_LIMIT.into());
             }
-            anchors.insert(anchor, val.clone());
+            let mut cost = Expansion::default();
+            cost.measure(&val, 0);
+            // The anchor table itself owns an additional copy.
+            budget.charge(cost.nodes, cost.bytes)?;
+            self.anchors.insert(anchor, (val.clone(), cost));
         }
-        match stack.last_mut() {
+        match self.stack.last_mut() {
             Some(YamlFrame::Seq { items, .. }) => items.push(val),
             Some(YamlFrame::Map {
                 entries,
                 pending_key,
+                explicit,
                 ..
             }) => {
-                if let Some(key) = pending_key.take() {
-                    // YAML merge key `<<`: merge mapping or list of mappings into current object.
-                    if key == "<<" {
+                if let Some((key, expand)) = pending_key.take() {
+                    if expand {
+                        let mut apply = |item| {
+                            let Value::Object(src) = item else {
+                                return Err(
+                                    "Invalid YAML merge. Expected a mapping or list of mappings.",
+                                );
+                            };
+                            for (k, v) in src {
+                                entries.entry(k).or_insert(v);
+                            }
+                            Ok(())
+                        };
                         match val {
-                            Value::Object(src) => {
-                                for (k, v) in src {
-                                    entries.entry(k).or_insert(v);
-                                }
-                            }
-                            Value::Array(list) => {
-                                for item in list {
-                                    if let Value::Object(src) = item {
-                                        for (k, v) in src {
-                                            entries.entry(k).or_insert(v);
-                                        }
-                                    }
-                                }
-                            }
-                            other => {
-                                entries.insert(key, other);
-                            }
+                            Value::Array(list) => list.into_iter().try_for_each(apply)?,
+                            other => apply(other)?,
                         }
                     } else {
                         entries.insert(key, val);
                     }
                 } else {
-                    *pending_key = Some(value_key(val));
+                    let key = value_key(val);
+                    if !explicit.insert(key.clone()) {
+                        return Err(format!(
+                            "Duplicate key in YAML at line {line}. Use unique mapping keys."
+                        ));
+                    }
+                    *pending_key = Some((key, merge));
                 }
             }
-            None => *current_doc = Some(val),
+            None => self.root = Some(val),
         }
         Ok(())
+    }
+}
+
+fn yaml_documents(input: &str) -> Result<Vec<Value>, String> {
+    let mut parser = YamlParser::new_from_str(input);
+    let mut docs: Vec<Value> = Vec::new();
+    let mut doc = YamlDocument::default();
+    let mut budget = Expansion {
+        nodes: MAX_VALUES,
+        bytes: INPUT_LIMIT,
+        depth: 0,
     };
 
     loop {
@@ -764,98 +959,112 @@ fn parse_yaml(input: &str) -> Result<Value, String> {
             YamlEvent::StreamStart | YamlEvent::Nothing => {}
             YamlEvent::StreamEnd => break,
             YamlEvent::DocumentStart => {
-                anchors.clear();
-                current_doc = None;
+                doc.anchors.clear();
             }
             YamlEvent::DocumentEnd => {
-                if let Some(doc) = current_doc.take()
-                    && !doc.is_null()
-                {
-                    docs.push(doc);
+                if let Some(value) = doc.root.take() {
+                    docs.push(value);
                 }
             }
             YamlEvent::Scalar(text, style, anchor, tag) => {
-                if remaining == 0 {
-                    return Err(TOO_COMPLEX.into());
+                budget.charge(1, text.len())?;
+                if doc.stack.is_empty()
+                    && text.is_empty()
+                    && style == TScalarStyle::Plain
+                    && tag.is_none()
+                {
+                    continue;
                 }
-                remaining -= 1;
-                let val = yaml_scalar(text, style, tag.as_ref());
-                push_value(val, anchor, &mut stack, &mut anchors, &mut current_doc)?;
+                let merge = text == "<<" && style == TScalarStyle::Plain && tag.is_none();
+                let val = yaml_scalar(text, style, tag.as_ref())?;
+                doc.push(val, anchor, merge, &mut budget, mark.line())?;
             }
             YamlEvent::Alias(id) => {
-                let target = anchors.get(&id).ok_or_else(|| {
+                let (target, cost) = doc.anchors.get(&id).ok_or_else(|| {
                     format!(
                         "Invalid YAML at line {} column {}: unknown alias.",
                         mark.line(),
                         mark.col() + 1
                     )
                 })?;
-                let cost = count_nodes(target, remaining)?;
-                remaining -= cost;
-                let cloned = target.clone();
-                push_value(cloned, 0, &mut stack, &mut anchors, &mut current_doc)?;
-            }
-            YamlEvent::SequenceStart(anchor, _) => {
-                if stack.len() >= MAX_DEPTH || remaining == 0 {
-                    return Err(TOO_COMPLEX.into());
+                if doc.stack.len() + cost.depth > MAX_DEPTH {
+                    return Err(YAML_LIMIT.into());
                 }
-                remaining -= 1;
-                stack.push(YamlFrame::Seq {
+                budget.charge(cost.nodes, cost.bytes)?;
+                doc.push(target.clone(), 0, false, &mut budget, mark.line())?;
+            }
+            YamlEvent::SequenceStart(anchor, tag) => {
+                if yaml_tag(tag.as_ref())?.is_some_and(|t| t != "seq") {
+                    return Err(YAML_TAG.into());
+                }
+                if doc.stack.len() >= MAX_DEPTH {
+                    return Err(YAML_LIMIT.into());
+                }
+                budget.charge(1, 0)?;
+                doc.stack.push(YamlFrame::Seq {
                     anchor,
                     items: Vec::new(),
                 });
             }
             YamlEvent::SequenceEnd => {
-                let Some(YamlFrame::Seq { anchor, items }) = stack.pop() else {
+                let Some(YamlFrame::Seq { anchor, items }) = doc.stack.pop() else {
                     return Err("Invalid YAML: mismatched sequence end.".into());
                 };
-                push_value(
-                    Value::Array(items),
-                    anchor,
-                    &mut stack,
-                    &mut anchors,
-                    &mut current_doc,
-                )?;
+                doc.push(Value::Array(items), anchor, false, &mut budget, mark.line())?;
             }
-            YamlEvent::MappingStart(anchor, _) => {
-                if stack.len() >= MAX_DEPTH || remaining == 0 {
-                    return Err(TOO_COMPLEX.into());
+            YamlEvent::MappingStart(anchor, tag) => {
+                if yaml_tag(tag.as_ref())?.is_some_and(|t| t != "map") {
+                    return Err(YAML_TAG.into());
                 }
-                remaining -= 1;
-                stack.push(YamlFrame::Map {
+                if doc.stack.len() >= MAX_DEPTH {
+                    return Err(YAML_LIMIT.into());
+                }
+                budget.charge(1, 0)?;
+                doc.stack.push(YamlFrame::Map {
                     anchor,
                     entries: Map::new(),
                     pending_key: None,
+                    explicit: HashSet::new(),
                 });
             }
             YamlEvent::MappingEnd => {
                 let Some(YamlFrame::Map {
                     anchor, entries, ..
-                }) = stack.pop()
+                }) = doc.stack.pop()
                 else {
                     return Err("Invalid YAML: mismatched mapping end.".into());
                 };
-                push_value(
+                doc.push(
                     Value::Object(entries),
                     anchor,
-                    &mut stack,
-                    &mut anchors,
-                    &mut current_doc,
+                    false,
+                    &mut budget,
+                    mark.line(),
                 )?;
             }
         }
     }
 
-    match docs.len() {
-        0 => Err("Invalid YAML: empty document.".into()),
-        1 => Ok(docs.into_iter().next().unwrap_or(Value::Null)),
-        _ => Ok(Value::Array(docs)),
+    if docs.is_empty() {
+        return Err("Invalid YAML: empty document.".into());
     }
+    Ok(docs)
+}
+
+fn parse_yaml(input: &str) -> Result<Value, String> {
+    let mut docs = yaml_documents(input)?;
+    Ok(if docs.len() == 1 {
+        docs.remove(0)
+    } else {
+        Value::Array(docs)
+    })
 }
 
 // ---------------------------------------------------------------------------
 // TOML parser
 // ---------------------------------------------------------------------------
+
+pub(super) const TOML_FLOAT: &str = "$toml.float";
 
 fn toml_to_json(val: toml::Value, depth: usize, remaining: &mut usize) -> Result<Value, String> {
     if depth >= MAX_DEPTH || *remaining == 0 {
@@ -865,9 +1074,11 @@ fn toml_to_json(val: toml::Value, depth: usize, remaining: &mut usize) -> Result
     Ok(match val {
         toml::Value::String(s) => Value::String(s),
         toml::Value::Integer(n) => Value::Number(n.into()),
-        toml::Value::Float(f) => Number::from_f64(f)
-            .map(Value::Number)
-            .unwrap_or_else(|| Value::String(f.to_string())),
+        toml::Value::Float(f) => Number::from_f64(f).map(Value::Number).unwrap_or_else(|| {
+            let sign = if f.is_sign_negative() { "-" } else { "" };
+            let kind = if f.is_nan() { "nan" } else { "inf" };
+            serde_json::json!({(TOML_FLOAT):format!("{sign}{kind}")})
+        }),
         toml::Value::Boolean(b) => Value::Bool(b),
         toml::Value::Datetime(dt) => Value::String(dt.to_string()),
         toml::Value::Array(items) => {
@@ -880,6 +1091,11 @@ fn toml_to_json(val: toml::Value, depth: usize, remaining: &mut usize) -> Result
         toml::Value::Table(tbl) => {
             let mut map = Map::with_capacity(tbl.len());
             for (k, v) in tbl {
+                if k == TOML_FLOAT {
+                    return Err(
+                        "Reserved TOML key $toml.float identifies non-finite floats.".into(),
+                    );
+                }
                 map.insert(k, toml_to_json(v, depth + 1, remaining)?);
             }
             Value::Object(map)
@@ -904,9 +1120,30 @@ fn parse_toml(input: &str) -> Result<Value, String> {
 
 fn parse_delimited(input: &str, delim: u8) -> Result<Value, String> {
     let kind = if delim == b'\t' { "TSV" } else { "CSV" };
+    if delim == b',' {
+        // csv accepts EOF in a quoted cell. Check physical framing first,
+        // including escaped quotes and line breaks inside quoted cells.
+        let mut quoted = false;
+        let mut start = true;
+        let mut bytes = input.bytes().peekable();
+        while let Some(byte) = bytes.next() {
+            if quoted {
+                if byte == b'"' && bytes.next_if_eq(&b'"').is_none() {
+                    quoted = false;
+                }
+            } else {
+                quoted = start && byte == b'"';
+                start = matches!(byte, b',' | b'\r' | b'\n');
+            }
+        }
+        if quoted {
+            return Err("Invalid CSV: unterminated quoted field.".into());
+        }
+    }
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(true)
         .flexible(false)
+        .quoting(delim != b'\t')
         .delimiter(delim)
         .from_reader(input.as_bytes());
 
@@ -917,29 +1154,46 @@ fn parse_delimited(input: &str, delim: u8) -> Result<Value, String> {
         return Err(format!("Invalid {kind}: missing header row."));
     }
 
-    let mut headers: Vec<String> = Vec::with_capacity(raw_headers.len());
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for (idx, h) in raw_headers.iter().enumerate() {
-        let base = h.trim();
-        let base = if base.is_empty() {
-            format!("col_{}", idx + 1)
+    // Reserve every literal name before synthesizing any missing/duplicate one.
+    let mut used: HashSet<_> = raw_headers.iter().map(|h| h.trim().to_owned()).collect();
+    let mut counts = HashMap::new();
+    let mut literals = HashSet::new();
+    let mut headers = Vec::with_capacity(raw_headers.len());
+    for (i, name) in raw_headers.iter().map(str::trim).enumerate() {
+        let base = if name.is_empty() {
+            format!("col_{}", i + 1)
         } else {
-            base.to_owned()
+            name.to_owned()
         };
-        let n = counts.entry(base.clone()).or_insert(0);
-        *n += 1;
-        let name = if *n == 1 { base } else { format!("{base}_{n}") };
-        headers.push(name);
+        let n = counts.entry(base.clone()).or_insert(2);
+        if !name.is_empty() && literals.insert(name) || name.is_empty() && used.insert(base.clone())
+        {
+            headers.push(base);
+        } else {
+            loop {
+                let candidate = format!("{base}_{n}");
+                *n += 1;
+                if used.insert(candidate.clone()) {
+                    headers.push(candidate);
+                    break;
+                }
+            }
+        }
     }
 
     let mut rows = Vec::new();
     let mut remaining = MAX_VALUES;
+    let key_bytes: usize = headers.iter().map(String::len).sum();
+    let mut remaining_bytes = INPUT_LIMIT;
     for rec in reader.records() {
         let rec = rec.map_err(|e| format!("Invalid {kind}: {e}."))?;
         if remaining < headers.len() + 1 {
             return Err(TOO_COMPLEX.into());
         }
         remaining -= headers.len() + 1;
+        remaining_bytes = remaining_bytes
+            .checked_sub(key_bytes + rec.as_slice().len())
+            .ok_or(TOO_LARGE)?;
         let mut obj = Map::with_capacity(headers.len());
         for (key, cell) in headers.iter().zip(rec.iter()) {
             obj.insert(key.clone(), Value::String(cell.to_owned()));

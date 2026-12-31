@@ -4,7 +4,7 @@ use super::{
     Profile,
     document::Node,
     encode,
-    select::{Column, Condition, Selection, Value, bare},
+    select::{Column, Condition, Selection, SortKey, Value, bare, sort_spec},
 };
 use serde::{Serialize, Serializer, ser::SerializeMap};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,7 +17,12 @@ enum Cell<'a> {
     Length(usize),
 }
 
-fn transform<'a>(value: Value<'a>, op: Option<&String>, index: usize) -> Result<Cell<'a>, String> {
+fn transform<'a>(
+    value: Value<'a>,
+    op: Option<&String>,
+    element: bool,
+    index: usize,
+) -> Result<Cell<'a>, String> {
     let Some(op) = op else {
         return Ok(Cell::Value(value));
     };
@@ -26,6 +31,9 @@ fn transform<'a>(value: Value<'a>, op: Option<&String>, index: usize) -> Result<
         (_, Value::Null) => Ok(Cell::Value(Value::Null)),
         ("upper", Value::Node(Node::Text(s))) => Ok(Cell::String(s.to_uppercase())),
         ("lower", Value::Node(Node::Text(s))) => Ok(Cell::String(s.to_lowercase())),
+        // XML folds a lone child into its value. Count it as one element,
+        // as two or more are counted.
+        ("length", Value::Node(Node::Text(_) | Node::Object(_))) if element => Ok(Cell::Length(1)),
         ("length", Value::Node(Node::Text(s))) => Ok(Cell::Length(s.chars().count())),
         ("length", Value::Node(Node::Object(fields))) => Ok(Cell::Length(fields.len())),
         ("length", Value::Node(Node::Array(items))) => Ok(Cell::Length(items.len())),
@@ -34,6 +42,12 @@ fn transform<'a>(value: Value<'a>, op: Option<&String>, index: usize) -> Result<
             "Wrong field type in row {index}. Use upper or lower on strings and length on strings, objects or arrays."
         )),
     }
+}
+
+/// Whether an XML path names elements, and not an attribute or text.
+fn element(path: &str) -> bool {
+    path.split('.')
+        .all(|step| !step.starts_with('@') && step != "#text")
 }
 
 struct Row<'a> {
@@ -57,6 +71,7 @@ impl<'a> Row<'a> {
         p: &'a Profile,
         selection: &Selection<'a>,
         index: usize,
+        xml: bool,
     ) -> Result<Self, String> {
         let Node::Object(fields) = node else {
             return Err(format!(
@@ -91,13 +106,16 @@ impl<'a> Row<'a> {
             })?;
             let op = Profile::rule(&p.transform, column.key);
             row.names.push(p.renamed(column.key, column.path));
-            row.values.push(transform(value, op, index)?);
+            let one = xml && element(column.path);
+            row.values.push(transform(value, op, one, index)?);
         }
         if p.keep.is_empty() {
             for (key, value) in fields.iter().filter(|(k, _)| !selection.drops(k)) {
                 let op = p.transform.get(key);
                 row.names.push(p.rename.get(key).unwrap_or(key));
-                row.values.push(transform(Value::Node(value), op, index)?);
+                let one = xml && element(key);
+                row.values
+                    .push(transform(Value::Node(value), op, one, index)?);
             }
         }
         if row.names.is_empty() && !fields.is_empty() {
@@ -128,29 +146,42 @@ pub(super) struct Records<'a> {
     pub(super) matched: Option<(usize, usize)>,
     /// Nothing passed, and one condition reads like several.
     pub(super) joined: bool,
+    pub(super) shown: Vec<bool>,
+    /// For each record that a condition rejected, the fields it was rejected on.
+    pub(super) rejected: Vec<Vec<&'a str>>,
+    pub(super) total: usize,
 }
 
 /// A condition without a ? needs its field, or a renamed one would look like a question
 /// that nothing answers.
-fn passes(node: &Node<'_>, conditions: &[Condition<'_>], index: usize) -> Result<bool, String> {
-    let mut pass = true;
+/// Returns the fields of the conditions that this record fails.
+fn fails<'a>(
+    node: &Node<'_>,
+    conditions: &[Condition<'a>],
+    index: usize,
+    format: &str,
+) -> Result<Vec<&'a str>, String> {
+    let mut failed = Vec::new();
     for (i, condition) in conditions.iter().enumerate() {
         let value = condition
             .column
             .get(node)
             .ok_or_else(|| format!("Missing field at row {index}, condition {}.", i + 1))?;
-        pass &= condition.accepts(&value).ok_or_else(|| {
+        let accepted = condition.accepts(&value, format).ok_or_else(|| {
             format!(
                 "Condition {} meets an object at row {index}. Compare a field inside it, as in user.login=ana.",
                 i + 1
             )
         })?;
+        if !accepted {
+            failed.push(condition.column.path);
+        }
     }
-    Ok(pass)
+    Ok(failed)
 }
 
 impl<'a> Records<'a> {
-    pub(super) fn collect(doc: &'a Node<'a>, p: &'a Profile) -> Result<Self, String> {
+    pub(super) fn collect(doc: &'a Node<'a>, p: &'a Profile, format: &str) -> Result<Self, String> {
         let target = doc.at(&p.rows).ok_or(
             "The rows pointer does not resolve. Check keys and array indexes against the saved response.",
         )?;
@@ -178,8 +209,9 @@ impl<'a> Records<'a> {
         if !array && !p.wheres.is_empty() {
             return Err("Use --where on a list of records. Choose one with --rows.".into());
         }
-        let selection = Selection::new(p, items);
-        let conditions = Condition::all(p, items);
+        let xml = format == "XML";
+        let selection = Selection::new(p, items, xml);
+        let conditions = Condition::all(p, items, xml);
         // In a selection, optional means that some records may lack it, not all
         // of them. A condition marked with a ? may ask for what is not there,
         // such as a reason to wait when nothing waits. That leaves a note.
@@ -190,14 +222,36 @@ impl<'a> Records<'a> {
         if !selection.columns.is_empty() && selection.columns.iter().all(gone) {
             return Err("Missing field at row 1, column 1 of the kept fields.".into());
         }
-        let mut rows = Vec::with_capacity(items.len());
+        // Exclusions operate on whole fields only. A trailing question
+        // mark must never turn a nested exclusion into a successful no-op.
+        for removed in &selection.removed {
+            if removed.path.match_indices('.').any(|(i, _)| {
+                items
+                    .iter()
+                    .any(|item| item.field(&removed.path[..i]).is_some())
+            }) {
+                return Err("--exclude takes whole fields. Exclude the parent or use --keep to select nested fields.".into());
+            }
+        }
+        let sort = p
+            .sort
+            .as_deref()
+            .map(sort_spec)
+            .transpose()?
+            .map(|(name, desc)| (Column::new(name, items, xml), desc));
+        let mut matches = Vec::new();
+        let mut rejected = Vec::new();
         for (i, item) in items.iter().enumerate() {
-            if passes(item, &conditions, i + 1)? {
-                rows.push(Row::project(item, p, &selection, i + 1)?);
+            let failed = fails(item, &conditions, i + 1, format)?;
+            if failed.is_empty() {
+                matches.push(i);
+            }
+            if !conditions.is_empty() {
+                rejected.push(failed);
             }
         }
         // Records that do not match cannot show that a kept field is gone.
-        if rows.is_empty()
+        if matches.is_empty()
             && let Some(i) = selection
                 .columns
                 .iter()
@@ -209,13 +263,49 @@ impl<'a> Records<'a> {
                 i + 1
             ));
         }
-        let matched = (!conditions.is_empty()).then_some((rows.len(), items.len()));
-        let joined = rows.is_empty() && conditions.iter().any(|c| c.joined(items));
+        let total = matches.len();
+        let matched = (!conditions.is_empty()).then_some((total, items.len()));
+        let joined = total == 0 && conditions.iter().any(|c| c.joined(items));
+        if let Some((column, descending)) = sort {
+            // Do not allocate sort keys on the normal unsorted path.
+            let mut ordered = Vec::with_capacity(total);
+            for &i in &matches {
+                let value = column
+                    .get(&items[i])
+                    .ok_or_else(|| format!("Missing --sort field at row {}.", i + 1))?;
+                ordered.push((i, SortKey::read(&value, format)?));
+            }
+            ordered.sort_by(|(_, a), (_, b)| if descending { b.cmp(a) } else { a.cmp(b) });
+            matches.clear();
+            matches.extend(ordered.into_iter().map(|(i, _)| i));
+        }
+        let limit = p.limit.unwrap_or(total);
+        let mut shown = vec![false; items.len()];
+        let mut rows = Vec::with_capacity(if p.count { 0 } else { total.min(limit) });
+        let count_only = p.count
+            && p.keep.is_empty()
+            && p.remove.is_empty()
+            && p.rename.is_empty()
+            && p.transform.is_empty();
+        for (rank, i) in matches.into_iter().enumerate() {
+            if count_only {
+                break;
+            }
+            // Validate all matches even when the caller requests only the first N.
+            let row = Row::project(&items[i], p, &selection, i + 1, xml)?;
+            if rank < limit && !p.count {
+                shown[i] = !p.keys;
+                rows.push(row);
+            }
+        }
         Ok(Self {
             rows,
             list: None,
             array,
             joined,
+            total,
+            shown,
+            rejected,
             retained,
             matched,
             empty_columns: selection
@@ -239,7 +329,7 @@ impl<'a> Records<'a> {
         if candidates.next().is_some() {
             return None;
         }
-        let mut table = Self::collect(records, p).ok()?;
+        let mut table = Self::collect(records, p, "").ok()?;
         table.list = Some(key);
         table.retained = fields
             .iter()
@@ -247,6 +337,48 @@ impl<'a> Records<'a> {
             .map(|(k, v)| (k.as_str(), Value::Node(v)))
             .collect();
         table.table().ok()
+    }
+
+    pub(super) fn retains(&self, name: &str) -> bool {
+        self.retained.contains_key(name)
+    }
+
+    pub(super) fn keys(&self) -> Result<String, String> {
+        fn visit(keys: &mut BTreeSet<String>, path: &str, value: &Node<'_>) -> Result<(), String> {
+            if path.len() > 4096 || keys.len() > 2048 {
+                return Err(
+                    "Too many field paths for --keys. Select a smaller list with --rows.".into(),
+                );
+            }
+            match value {
+                Node::Object(fields) if !fields.is_empty() => {
+                    for (name, child) in fields {
+                        visit(keys, &format!("{path}.{name}"), child)?;
+                    }
+                }
+                Node::Array(items) if !items.is_empty() => {
+                    for child in items {
+                        visit(keys, path, child)?;
+                    }
+                }
+                _ => {
+                    keys.insert(path.to_owned());
+                }
+            }
+            Ok(())
+        }
+        let mut keys = BTreeSet::new();
+        for row in &self.rows {
+            for (name, cell) in row.names.iter().zip(&row.values) {
+                match cell {
+                    Cell::Value(Value::Node(node)) => visit(&mut keys, name, node)?,
+                    _ => {
+                        keys.insert((*name).to_owned());
+                    }
+                }
+            }
+        }
+        encode(&keys)
     }
 
     pub(super) fn compact(&self) -> Result<String, String> {

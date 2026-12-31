@@ -99,8 +99,9 @@ fn junit_xml(cases: usize) -> String {
 }
 
 fn k8s_multi_yaml(pods: usize) -> String {
-    let managed =
-        "f:metadata:\n        f:labels:\n          f:app.kubernetes.io/managed-by: {}\n".repeat(18);
+    // A mapping must not repeat keys, even in managedFields metadata.
+    let managed = (0..18).map(|n| format!("f:metadata-{n}:\n          f:labels:\n            f:app.kubernetes.io/managed-by: {{}}\n        ")).collect::<String>();
+    let managed = managed.trim_end();
     let mut out = String::new();
     for i in 1..=pods {
         let phase = if i == 4 {
@@ -109,7 +110,7 @@ fn k8s_multi_yaml(pods: usize) -> String {
             "Running"
         };
         out.push_str(&format!(
-            "---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: worker-{i}\n  namespace: prod\n  annotations:\n    audit: secret-canary-yaml-{i}\n  managedFields:\n    - manager: kube-controller\n      fieldsV1:\n        {managed}status:\n  phase: {phase}\n  restarts: {i}\n"
+            "---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: worker-{i}\n  namespace: prod\n  annotations:\n    audit: secret-canary-yaml-{i}\n  managedFields:\n    - manager: kube-controller\n      fieldsV1:\n        {managed}\nstatus:\n  phase: {phase}\n  restarts: {i}\n"
         ));
     }
     out
@@ -569,4 +570,793 @@ fn schema_guard_catches_drift_in_xml() {
     let err = String::from_utf8(drift.stderr).unwrap();
     assert!(err.contains("E_DRIFT"), "{err}");
     assert!(err.contains("@duration"), "{err}");
+}
+
+impl Lab {
+    fn invalid(&self, args: &[&str], input: &str) -> String {
+        let out = self.run(args, input);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    }
+
+    fn json(&self, args: &[&str], input: &str) -> Value {
+        serde_json::from_str(&self.ok(args, input)).unwrap()
+    }
+}
+
+#[test]
+fn cached_and_named_parsers_survive_restarts_and_allow_explicit_override() {
+    let lab = Lab::new();
+    let input = r#"{"id":1,"0":{"id":2}}"#;
+    let run = lab.json(
+        &[
+            "--input",
+            "jsonl",
+            "--rows",
+            "/0",
+            "--keep",
+            "id",
+            "--format",
+            "compact",
+            "--save",
+            "picked",
+            "--cache-hours",
+            "1",
+            "--json",
+        ],
+        input,
+    );
+    let id = run["entry"]["id"].as_str().unwrap();
+    assert_eq!(run["output"]["input_format"], "JSONL");
+    assert_eq!(lab.json(&["show", id, "/0/id"], ""), 1);
+    assert_eq!(lab.json(&["show", id, "/0/id", "--input", "json"], ""), 2);
+    for args in [&["replay", id][..], &["replay", id, "--original"]] {
+        assert_eq!(lab.json(args, ""), json!({"id":1}));
+    }
+    assert_eq!(lab.json(&["picked"], input), json!({"id":1}));
+    assert_eq!(
+        lab.json(&["picked", "--input", "json"], input),
+        json!({"id":2})
+    );
+    lab.ok(&["schema", "learn", "picked"], input);
+    assert_eq!(
+        lab.json(&["schema", "diff", "picked", "--json"], input)["compatible"],
+        true
+    );
+    // Flat string mappings deliberately need an extension or an explicit parser.
+    let yaml = "title: Fix bug\nowner: Ada\n";
+    fs::write(lab.root.join("pr.yaml"), yaml).unwrap();
+    let saved = lab.json(
+        &[
+            "--save",
+            "pr",
+            "--cache-hours",
+            "1",
+            "--keep",
+            "title",
+            "--json",
+            "pr.yaml",
+        ],
+        "",
+    );
+    let id = saved["entry"]["id"].as_str().unwrap();
+    assert_eq!(lab.json(&["show", id, "/title"], ""), "Fix bug");
+    assert_eq!(lab.json(&["replay", id], ""), json!({"title":"Fix bug"}));
+    assert_eq!(lab.json(&["pr"], yaml), json!({"title":"Fix bug"}));
+    for op in ["diff", "benchmark"] {
+        lab.ok(&[op, id], "");
+    }
+    fs::write(lab.root.join("one.ndjson"), input).unwrap();
+    lab.ok(&["--keep", "id", "--save", "events", "one.ndjson"], "");
+    assert_eq!(lab.json(&["events"], input), json!([{"id":1}]));
+}
+
+#[test]
+fn jsonl_uses_physical_lines_and_guard_enrollment_checks_actual_errors() {
+    let lab = Lab::new();
+    let args = ["--stateless", "--input", "jsonl", "--format", "compact"];
+    assert_eq!(lab.json(&args, "[1]\n"), json!([[1]]));
+    assert_eq!(lab.json(&args, "[1]\r\n[2]\n"), json!([[1], [2]]));
+    assert!(lab.invalid(&args, "{\n\"id\":1\n}\n").contains("line 1"));
+    assert!(lab.invalid(&args, "{}\n{}\n{\"id\":\n").contains("line 3"));
+    let mixed =
+        "{\"id\":1,\"error\":{\"message\":\"first\"}}\n{\"id\":2,\"error\":\"backend down\"}";
+    lab.ok(&["--save", "errors", "--keep", "id,error.message?"], mixed);
+    assert!(
+        lab.invalid(&["schema", "learn", "errors"], mixed)
+            .contains("error")
+    );
+    let collision = r#"{"items":[{"id":1}],"error":"failed","error?":false}"#;
+    let out = lab.json(
+        &[
+            "--json",
+            "--save",
+            "collision",
+            "--rows",
+            "/items",
+            "--keep",
+            "id",
+            "--retain",
+            "error?",
+        ],
+        collision,
+    );
+    assert_eq!(out["output"]["omitted"], json!(["/error"]));
+    assert!(
+        lab.invalid(&["schema", "learn", "collision"], collision)
+            .contains("error")
+    );
+    let zero = "[{\"x\":0e9223372036854775808}]";
+    assert_eq!(lab.ok(&["--where", "x=0", "--count"], zero).trim(), "1");
+}
+
+#[test]
+fn yaml_alias_expansion_is_bounded_by_bytes_and_resolved_depth() {
+    let lab = Lab::new();
+    let bytes = format!(
+        "data: &a {}\nlist: [{}]\n",
+        "x".repeat(128 * 1024),
+        "*a,".repeat(1000)
+    );
+    let mut deep = String::from("v0: &a0 [1]\n");
+    for i in 1..301 {
+        deep.push_str(&format!("v{i}: &a{i} [*a{}]\n", i - 1));
+    }
+    for input in [bytes, deep] {
+        let err = lab.invalid(&["--stateless", "--input", "yaml"], &input);
+        assert!(err.contains("E_LIMIT"), "{err}");
+    }
+}
+
+#[test]
+fn yaml_mapping_types_tags_and_merge_keys_are_lossless_or_refused() {
+    let lab = Lab::new();
+    let args = ["--stateless", "--input", "yaml", "--format", "compact"];
+    for invalid in [
+        "a: 1\na: 2",
+        "200: a\n\"200\": b",
+        "~: a\nnull: b",
+        "nested:\n  role: viewer\n  role: admin",
+    ] {
+        assert!(lab.invalid(&args, invalid).contains("Duplicate key"));
+    }
+    for tag in [
+        "!Ref Bucket",
+        "!Sub abc",
+        "!GetAtt abc",
+        "!Join [a,b]",
+        "!If [cond,a,b]",
+        "!Foo {a: b}",
+    ] {
+        assert!(lab.invalid(&args, &format!("value: {tag}")).contains("tag"));
+    }
+    assert!(lab.invalid(&args, "<<: [1, 2]").contains("merge"));
+    let data = r#"large: 18446744073709551616
+small: -9223372036854775809
+count: !!int "42"
+truth: !!bool "true"
+empty: !!null "null"
+text: !!str 42
+oct: 0o755
+hex: 0x1f
+"<<": {inner: true}
+defaults: &d {id: 1}
+merged: {id: 2, <<: *d}
+"#;
+    let value = lab.json(&args, data);
+    assert_eq!(
+        value,
+        json!({"large":"18446744073709551616","small":"-9223372036854775809","count":42,"truth":true,"empty":null,"text":"42","oct":493,"hex":31,"<<":{"inner":true},"defaults":{"id":1},"merged":{"id":2}})
+    );
+}
+
+#[test]
+fn yaml_detects_structural_forms_and_manifest_stream_cardinality() {
+    let lab = Lab::new();
+    let long = format!("doc: |\n{}other: ok\n", "  scalar text\n".repeat(52));
+    for input in [
+        "{name: web, replicas: 3}",
+        "pr: 42\ntitle: Fix\npatch: |\n  diff --git a/x b/x\n  @@ -1 +1 @@\n  -a\n  +b\n",
+        "\"first name\": Alice\n\"last name\": Smith\n",
+        "http: 80\nhttps: 443\n",
+        "--- # manifest\nonly_key: {a: 1, b: 2}\n",
+        "%YAML 1.2\n---\n{a: 1, b: 2}\n",
+        "---\n- hosts: web\n  become: true\n---\nkind: ConfigMap\nname: cfg\n",
+        "- apple\n- banana\n",
+        "version: 1.0\n",
+        &long,
+        "nested:\n  one: web\n",
+    ] {
+        let value = lab.json(&["--stateless", "--json"], input);
+        assert_eq!(value["output"]["input_format"], "YAML", "{input}");
+    }
+    lab.invalid(&["--stateless"], "a:\t1\nb:\t2\n");
+    let multi = "---\nkind: Pod\nname: web\n---\nkind: Service\nname: svc\n";
+    let one = "---\nkind: Service\nname: svc\n";
+    lab.ok(
+        &["--where", "kind=Service", "--keep", "name", "--save", "k8s"],
+        multi,
+    );
+    lab.ok(&["schema", "learn", "k8s"], multi);
+    assert_eq!(lab.json(&["k8s"], one), json!([{"name":"svc"}]));
+    assert_eq!(
+        lab.json(&["schema", "diff", "k8s", "--json"], one)["compatible"],
+        true
+    );
+}
+
+#[test]
+fn ordinary_command_output_is_not_automatically_structured() {
+    let lab = Lab::new();
+    for line in [
+        "INFO: started\nWARN: slow\nERROR: failed\n",
+        "FAILED: first\nPASSED: other\n",
+        "Content-Type: text/plain\nContent-Length: 123\n",
+        "error[E0308]: mismatch\nhelp: convert\nnote: type\n",
+        "4096\t./a\n8192\t./b\n",
+        "10\t2\tsrc/main.rs\n3\t0\tsrc/lib.rs\n",
+        "M\tfile\nA\tother\n",
+        "abc123 fix, more text\ndef456 build, new text\n",
+        "Smith, John\nDoe, Jane\n",
+        "1,2,3\n4,5,6\n",
+        "import os, sys\nfrom a import b, c\n",
+        "Hello, world\nYes, really\n",
+        "2026-01-01 10:00:00,000 INFO message\n2026-01-01 10:00:01,111 ERROR failed\n",
+    ] {
+        lab.invalid(&["--stateless"], line);
+        assert!(
+            !lyot::engine::looks_structured_for_hook(&line.repeat(3)),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn xml_empty_markers_whitespace_and_mixed_content_are_distinguished() {
+    let lab = Lab::new();
+    let args = [
+        "--stateless",
+        "--format",
+        "compact",
+        "--rows",
+        "/t",
+        "--keep",
+        "@n",
+        "--where",
+        "failure?!=null",
+    ];
+    let input = r#"<s><t n="pass"/><t n="skip"><skipped/></t><t n="fail"><failure/></t></s>"#;
+    assert_eq!(lab.json(&args, input), json!([{"@n":"fail"}]));
+    let doc = "<r><failure/><skipped></skipped><error/><Key> a.txt </Key><x>x&amp;\n&amp;y</x><cd><![CDATA[  keep  ]]></cd></r>";
+    assert_eq!(
+        lab.json(&["--stateless"], doc),
+        json!({"failure":"","skipped":"","error":"","Key":" a.txt ","x":"x&\n&y","cd":"  keep  "})
+    );
+    for invalid in [
+        "ERROR: 503\n<r/>",
+        "<r/>ERROR: 503",
+        "<r/>&amp;",
+        "<r/><![CDATA[warning]]>",
+        "<p>Do <b>not</b> delete</p>",
+    ] {
+        assert!(
+            lab.invalid(&["--stateless", "--input", "xml"], invalid)
+                .contains("XML")
+        );
+    }
+    let plist = "<r><key>a</key><true/><key>b</key><false/></r>";
+    assert_eq!(
+        lab.json(&["--stateless"], plist)["#order"],
+        json!(["key", "true", "key", "false"])
+    );
+}
+
+#[test]
+fn xml_row_stream_and_guard_work_for_one_or_many_children() {
+    let lab = Lab::new();
+    let multi = r#"<suite><properties/><testcase name="a"/><testcase name="b"/></suite>"#;
+    let one = r#"<suite><properties/><testcase name="a"/></suite>"#;
+    lab.ok(
+        &[
+            "--rows",
+            "/testcase",
+            "--where",
+            "@name=a",
+            "--keep",
+            "@name",
+            "--save",
+            "suite",
+        ],
+        multi,
+    );
+    lab.ok(&["schema", "learn", "suite"], multi);
+    assert_eq!(lab.json(&["suite"], one), json!([{"@name":"a"}]));
+    assert_eq!(
+        lab.json(&["schema", "diff", "suite", "--json"], one)["compatible"],
+        true
+    );
+    assert_eq!(
+        lab.json(&["--stateless", "--rows", "/testcase"], one),
+        json!([{"@name":"a"}])
+    );
+}
+
+#[test]
+fn toml_nonfinite_floats_are_signed_typed_and_distinct_from_text() {
+    let lab = Lab::new();
+    let input = ["inf", "+inf", "-inf", "nan", "-nan", "\"inf\"", "\"nan\""]
+        .iter()
+        .enumerate()
+        .map(|(i, v)| format!("[[nums]]\nid = {i}\nval = {v}\n"))
+        .collect::<String>();
+    let values = lab.json(
+        &["--stateless", "--format", "compact", "--rows", "/nums"],
+        &input,
+    );
+    assert_eq!(values[4]["val"], json!({"$toml.float":"-nan"}));
+    for (condition, expected) in [
+        ("val=inf", vec![0, 1]),
+        ("val>10", vec![0, 1]),
+        ("val<0", vec![2]),
+        ("val=-inf", vec![2]),
+        ("val=nan", vec![3]),
+        ("val=-nan", vec![4]),
+        ("val=\"inf\"", vec![5]),
+        ("val=\"nan\"", vec![6]),
+    ] {
+        let rows = lab.json(
+            &[
+                "--stateless",
+                "--format",
+                "compact",
+                "--rows",
+                "/nums",
+                "--keep",
+                "id",
+                "--where",
+                condition,
+            ],
+            &input,
+        );
+        assert_eq!(
+            rows,
+            Value::Array(expected.iter().map(|i| json!({"id":i})).collect()),
+            "{condition}"
+        );
+    }
+    assert_eq!(
+        lab.json(
+            &[
+                "--stateless",
+                "--rows",
+                "/nums",
+                "--sort",
+                "val",
+                "--keep",
+                "id",
+                "--limit",
+                "1"
+            ],
+            &input
+        ),
+        json!([{"id":2}])
+    );
+    lab.ok(&["--keep", "ratio", "--save", "metrics"], "ratio = inf\n");
+    lab.ok(&["schema", "learn", "metrics"], "ratio = inf\n");
+    for changed in ["ratio = \"inf\"\n", "ratio = -nan\n"] {
+        assert_eq!(
+            lab.json(&["schema", "diff", "metrics", "--json"], changed)["compatible"],
+            false
+        );
+    }
+}
+
+#[test]
+fn toml_auto_detects_sections_comments_quoted_keys_and_long_strings() {
+    let lab = Lab::new();
+    let long = format!("doc = \"\"\"\n{}\"\"\"\nname = \"x\"", "k: v\n".repeat(45));
+    for input in [
+        "[package] # a\nname = \"x\"\n",
+        "[[item]] # first\nname = \"a\"\n",
+        "[\"a,b\"]\nx = 1\n",
+        "['a,b']\nx = 1\n",
+        "'foo' = \"bar\"\n'baz' = \"qux\"\n",
+        "\"first name\" = \"Ada\"\n\"last name\" = \"Lovelace\"\n",
+        "\"日本語\" = 1\n\"中文\" = 2\n",
+        "a.\"b c\".d = 1\na.\"e f\".g = 2\n",
+        "\"a#b\" = 1\n\"c#d\" = 2\n",
+        &long,
+    ] {
+        assert_eq!(
+            lab.json(&["--stateless", "--json"], input)["output"]["input_format"],
+            "TOML",
+            "{input}"
+        );
+        assert!(lyot::engine::looks_structured_for_hook(input));
+    }
+}
+
+#[test]
+fn csv_and_tsv_respect_framing_and_preserve_all_columns() {
+    let lab = Lab::new();
+    let mut tsv = String::from("id\ttitle\n");
+    for i in 1..=600 {
+        tsv.push_str(&format!(
+            "{i}\t{}\n",
+            if i == 10 {
+                "\"open"
+            } else if i == 590 {
+                "end\""
+            } else {
+                "ok"
+            }
+        ));
+    }
+    let rows = lab.json(&["--stateless", "--format", "compact"], &tsv);
+    assert_eq!(rows.as_array().unwrap().len(), 600);
+    assert_eq!(rows[9]["title"], "\"open");
+    assert_eq!(rows[589]["title"], "end\"");
+    let invalid = "id,note\n1,ok\n2,\"oops\n3,c\n4,d\n";
+    for args in [&["--stateless"][..], &["--stateless", "--input", "csv"]] {
+        assert!(lab.invalid(args, invalid).contains("unterminated"));
+    }
+    let data = "id,name,name,name_2\r\n1,alice,bob,\"carol \"\"C\"\"\nsecond line\"\r\n";
+    let got = lab.json(&["--stateless"], data);
+    assert_eq!(
+        got[0],
+        json!({"id":"1","name":"alice","name_2":"carol \"C\"\nsecond line","name_3":"bob"})
+    );
+    let data = "id,,col_2,col_2_2, id ,id_2\n1,a,b,c,d,e\n";
+    assert_eq!(lab.json(&["--stateless"], data)[0]["col_2"], "b");
+    assert_eq!(
+        lab.json(&["--input", "csv", "--stateless"], data)[0],
+        json!({"id":"1","col_2_3":"a","col_2":"b","col_2_2":"c","id_3":"d","id_2":"e"})
+    );
+}
+
+#[test]
+fn delimited_where_sort_limit_count_keys_and_quoted_values() {
+    let lab = Lab::new();
+    for delimiter in [",", "\t"] {
+        let data = "id,p,active\na,10.0,True\nb,2,true\nc,10,TRUE\nd,10.00,false\n"
+            .replace(',', delimiter);
+        let out = lab.run(
+            &[
+                "--stateless",
+                "--where",
+                "active=true",
+                "--where",
+                "p>=2",
+                "--sort",
+                "-p",
+                "--keep",
+                "id",
+                "--limit",
+                "2",
+                "--format",
+                "compact",
+            ],
+            &data,
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+            json!([{"id":"a"},{"id":"c"}])
+        );
+        assert!(
+            String::from_utf8(out.stderr)
+                .unwrap()
+                .contains("2 of 3 matched")
+        );
+        assert_eq!(
+            lab.json(
+                &["--stateless", "--where", "p=1e1", "--limit", "1", "--count"],
+                &data
+            ),
+            3
+        );
+        assert_eq!(
+            lab.json(&["--stateless", "--where", "p=\"10\"", "--count"], &data),
+            1
+        );
+        assert_eq!(
+            lab.json(&["--stateless", "--keys"], &data),
+            json!(["active", "id", "p"])
+        );
+    }
+}
+
+#[test]
+fn agent_queries_reject_ambiguous_operations_and_validate_all_rows() {
+    let lab = Lab::new();
+    let input = r#"[{"id":1,"restarts":4,"user":{"email":"a@acme.com"}},{"id":2,"restarts":12,"user":{"email":"b@acme.com"}}]"#;
+    let query = [
+        "--where",
+        "restarts>3",
+        "--where",
+        "restarts<=12",
+        "--where",
+        "user.email~@acme.com",
+        "--sort",
+        "restarts:desc",
+        "--limit",
+        "1",
+        "--keep",
+        "id",
+        "--save",
+        "top",
+    ];
+    assert_eq!(lab.json(&query, input), json!([{"id":2}]));
+    assert_eq!(lab.json(&["top"], input), json!([{"id":2}]));
+    assert_eq!(lab.json(&["top", "--count"], input), 2);
+    assert_eq!(
+        lab.json(&["--stateless", "--keys"], input),
+        json!(["id", "restarts", "user.email"])
+    );
+    assert!(
+        lab.invalid(&["--where", "id!=1 OR restarts>3"], input)
+            .contains("OR")
+    );
+    assert!(
+        lab.invalid(&["--exclude", "user.email?"], input)
+            .contains("whole fields")
+    );
+    assert!(
+        lab.invalid(&["--limit", "1", "--keep", "id"], r#"[{"id":1},{"uid":2}]"#)
+            .contains("row 2")
+    );
+    for bad in ["--rules", "--max-tokens"] {
+        assert!(
+            lab.invalid(&["try", "--rows", "/r", bad, "1"], r#"{"r":[{"id":1}]}"#)
+                .contains("only view option")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn split_repeatable_options_keep_all_rules_and_leave_child_arguments_alone() {
+    let lab = Lab::new();
+    let data = r#"{"cursor":"x","pages":3,"items":[{"id":2,"state":"bad","email":"secret","note":"private"},{"id":1,"state":"bad","email":"private","note":"test"}]}"#;
+    let args = [
+        "--stateless",
+        "--format",
+        "compact",
+        "--rows",
+        "/items",
+        "--where",
+        "id=1",
+        "--exclude",
+        "email",
+        "--retain",
+        "cursor",
+        "run",
+        "--where",
+        "state=bad",
+        "--exclude",
+        "note",
+        "--retain",
+        "pages",
+        "--",
+        "printf",
+        "%s",
+        data,
+    ];
+    assert_eq!(
+        lab.json(&args, ""),
+        json!({"records":[{"id":1,"state":"bad"}],"retained":{"cursor":"x","pages":3}})
+    );
+    assert_eq!(
+        lab.json(
+            &[
+                "--stateless",
+                "--format",
+                "compact",
+                "--keep",
+                "id",
+                "run",
+                "--include",
+                "state",
+                "--limit",
+                "1",
+                "--rows",
+                "/items",
+                "--",
+                "printf",
+                "%s",
+                data
+            ],
+            ""
+        ),
+        json!([{"id":2,"state":"bad"}])
+    );
+}
+
+#[test]
+fn mixed_mode_only_removes_bounded_status_lines_and_always_reports_them() {
+    let lab = Lab::new();
+    for data in [
+        "[{\"id\":1}]",
+        "---\nitems:\n  - id: 1",
+        "<jobs><job id=\"1\"/></jobs>",
+        "[job]\nid = 1",
+        "id,name\n1,job",
+        "id\tname\n1\tjob",
+    ] {
+        let wrapped = format!("WARNING retry\n{data}\nERROR: 503 incomplete\n");
+        lab.invalid(&["--stateless"], &wrapped);
+        let out = lab.run(&["--stateless", "--mixed"], &wrapped);
+        assert_eq!(
+            out.stdout,
+            String::into_bytes(lab.ok(&["--stateless"], data))
+        );
+        let warnings = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            warnings.contains("WARNING retry") && warnings.contains("ERROR: 503 incomplete"),
+            "{warnings}"
+        );
+        assert!(lab.run(&["try", "--mixed"], &wrapped).status.success());
+    }
+    for bad in [
+        "WARNING retry\n{}\nWARNING retry\n{}\n",
+        "WARNING retry\n{}\n{}\n",
+        "WARNING retry\n{\"a\":\n",
+        "plain prose\n{}\n",
+        &format!("{}{{}}\n", "WARNING retry\n".repeat(9)),
+    ] {
+        lab.invalid(&["--mixed", "--stateless"], bad);
+    }
+    let source = "WARNING retry\n{\"id\":1}\nDone\n";
+    let saved = lab.json(
+        &[
+            "--mixed",
+            "--json",
+            "--cache-hours",
+            "1",
+            "--save",
+            "wrapped",
+            "--keep",
+            "id",
+        ],
+        source,
+    );
+    let id = saved["entry"]["id"].as_str().unwrap();
+    assert_eq!(lab.ok(&["raw", id], ""), source);
+    assert_eq!(lab.json(&["show", id, "/id"], ""), 1);
+    assert_eq!(lab.json(&["replay", id], ""), json!({"id":1}));
+}
+
+#[test]
+fn yaml_stream_mode_preserves_a_single_document_in_saved_and_cached_views() {
+    let lab = Lab::new();
+    let input = "---\nkind: Pod\nname: first\n";
+    let result = lab.json(
+        &[
+            "--input",
+            "yaml-stream",
+            "--save",
+            "pods",
+            "--keep",
+            "name",
+            "--cache-hours",
+            "1",
+            "--json",
+        ],
+        input,
+    );
+    let id = result["entry"]["id"].as_str().unwrap();
+    assert_eq!(lab.json(&["show", id, "/0/name"], ""), "first");
+    assert_eq!(lab.json(&["pods"], input), json!([{"name":"first"}]));
+    assert_eq!(lab.json(&["replay", id], ""), json!([{"name":"first"}]));
+    assert_eq!(
+        lab.json(&["pods"], &format!("{input}---\nkind: Pod\nname: second\n")),
+        json!([{"name":"first"},{"name":"second"}])
+    );
+}
+
+#[test]
+fn xml_text_selector_also_reads_leaves_without_attributes() {
+    let lab = Lab::new();
+    let data = r#"<r><i><title>plain</title></i><i><title lang="en">tagged</title></i></r>"#;
+    let got = lab.json(
+        &[
+            "--stateless",
+            "--format",
+            "compact",
+            "--rows",
+            "/i",
+            "--keep",
+            "title.#text?",
+        ],
+        data,
+    );
+    assert_eq!(
+        got,
+        json!([{"title.#text":"plain"},{"title.#text":"tagged"}])
+    );
+    let query = [
+        "--stateless",
+        "--rows",
+        "/i",
+        "--where",
+        "title.#text=plain",
+        "--count",
+    ];
+    assert_eq!(lab.json(&query, data), 1);
+}
+
+#[test]
+fn xml_length_counts_a_lone_child_element_like_each_of_several() {
+    let lab = Lab::new();
+    fs::write(
+        lab.root.join("length.json"),
+        r#"{"rows":"/suite","keep":["@name","case","note"],"transform":{"case":"length","note":"length","@name":"length"},"format":"compact"}"#,
+    )
+    .unwrap();
+    let input = r#"<r><suite name="ab"><case id="1" a="x" b="y"/><note>technology</note></suite><suite name="abc"><case id="2"/><case id="3"/><note/></suite></r>"#;
+    assert_eq!(
+        lab.json(&["--stateless", "--rules", "length.json"], input),
+        json!([{"@name":2,"case":1,"note":1},{"@name":3,"case":2,"note":1}])
+    );
+}
+
+#[test]
+fn a_tab_after_the_colon_is_refused_rather_than_read_as_tsv() {
+    let lab = Lab::new();
+    // The YAML parser does not accept this form, even with --input yaml.
+    lab.invalid(&["--stateless"], "a:\t1\nb:\t2\n");
+}
+
+#[test]
+fn mixed_mode_accepts_an_npm_script_banner_and_notices() {
+    let lab = Lab::new();
+    let input = "\n> app@1.0.0 report\n> node report.js --a,b\n\n[{\"id\":1}]\nnpm notice New version available\n";
+    let out = lab.run(&["--stateless", "--mixed", "--format", "compact"], input);
+    assert_eq!(out.stdout, b"[{\"id\":1}]\n");
+    let notes = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        notes.contains("> node report.js") && notes.contains("npm notice"),
+        "{notes}"
+    );
+    lab.invalid(
+        &["--stateless", "--mixed"],
+        "[{\"id\":1}]\n> quoted reply\n",
+    );
+}
+
+#[test]
+fn guard_excuses_a_rejected_signal_only_when_the_condition_tested_it() {
+    let lab = Lab::new();
+    // Filtering on the signal itself is a deliberate choice.
+    let chosen = r#"[{"id":1,"error":"down"},{"id":2,"error":"up"}]"#;
+    lab.ok(
+        &[
+            "--save",
+            "chosen",
+            "--keep",
+            "id,error",
+            "--where",
+            "error!=up",
+        ],
+        chosen,
+    );
+    lab.ok(&["schema", "learn", "chosen"], chosen);
+    lab.ok(&["chosen"], chosen);
+    // A second condition must not excuse an error that it alone removes.
+    lab.ok(
+        &[
+            "--save",
+            "other",
+            "--keep",
+            "id,error",
+            "--where",
+            "error!=up",
+            "--where",
+            "id!=3",
+        ],
+        chosen,
+    );
+    lab.ok(&["schema", "learn", "other"], chosen);
+    let lost = r#"[{"id":1,"error":"down"},{"id":2,"error":"up"},{"id":3,"error":"down"}]"#;
+    assert!(lab.invalid(&["other"], lost).contains("error"));
 }

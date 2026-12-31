@@ -102,36 +102,22 @@ fn a_space_instead_of_a_comma_never_drops_a_field() {
 }
 
 #[test]
-fn a_file_in_place_of_a_filter_says_how_to_read_it() {
+fn files_take_precedence_over_piped_input_and_saved_filters_take_precedence_over_files() {
     let lab = Lab::new();
     fs::write(lab.root.join("c.json"), "canary").unwrap();
     fs::create_dir(lab.root.join("sub")).unwrap();
     fs::write(lab.root.join("sub/a b.json"), "canary").unwrap();
-    let read = if cfg!(windows) {
-        "type c.json | lyot"
-    } else {
-        "lyot < c.json"
-    };
-    let error = lab.refused(&["c.json"], 4);
-    assert!(
-        error.contains("No saved filter \"c.json\", but that file exists."),
-        "{error}"
-    );
-    assert!(
-        error.contains(&format!("lyot try c.json or {read}")),
-        "{error}"
-    );
-    assert!(
-        lab.refused(&["sub/a b.json"], 4)
-            .contains("lyot try 'sub/a b.json'")
-    );
+    for name in ["c.json", "sub/a b.json"] {
+        assert!(lab.refused(&[name], 2).contains("Invalid JSON"));
+    }
     // With filter flags, passing an existing JSON file reads and filters it directly.
     fs::write(lab.root.join("checks.json"), CHECKS).unwrap();
     let direct = lab.ok(&["--rows", "/checks", "--keep", "name", "checks.json"]);
     assert!(direct.contains("lint"), "{direct}");
-    // Before the options with piped stdin, it is still a label even if a file shares the name.
-    let labelled = lab.ok(&["c.json", "--rows", "/checks", "--keep", "name"]);
-    assert!(labelled.contains("lint"), "{labelled}");
+    assert!(
+        lab.refused(&["c.json", "--rows", "/checks", "--keep", "name"], 2)
+            .contains("Invalid JSON")
+    );
     // Neither a folder nor a missing file, and a saved filter comes first.
     assert!(lab.refused(&["sub"], 4).contains("Saved filter not found"));
     assert!(
@@ -151,9 +137,8 @@ fn an_unsafe_or_endless_file_name_is_not_repeated() {
     let long = "n".repeat(230);
     for name in ["conflict\u{1b}[2J.json", &long] {
         fs::write(lab.root.join(name), "canary").unwrap();
-        let error = lab.refused(&[name], 4);
-        assert!(error.contains("No saved filter has that name"), "{error}");
-        assert!(error.contains("lyot try FILE or lyot < FILE"), "{error}");
+        let error = lab.refused(&[name], 2);
+        assert!(error.contains("Invalid JSON"), "{error}");
         assert!(!error.contains('\u{1b}') && !error.contains(&long));
     }
 }

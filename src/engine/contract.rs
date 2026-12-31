@@ -38,6 +38,10 @@ enum Kind {
     String,
     Number,
     Integer,
+    Infinity,
+    NegativeInfinity,
+    Nan,
+    NegativeNan,
     Boolean,
     Null,
 }
@@ -62,6 +66,7 @@ struct Seen {
 
 #[derive(Default)]
 struct Survey {
+    toml: bool,
     paths: BTreeMap<String, Seen>,
     work: usize,
     bytes: usize,
@@ -85,6 +90,19 @@ impl Survey {
             }
         }
         item.total += 1;
+        if self.toml
+            && let Some(Node::Text(s)) = node.field(super::format::TOML_FLOAT)
+        {
+            let kind = match s.as_ref() {
+                "inf" => Kind::Infinity,
+                "-inf" => Kind::NegativeInfinity,
+                "nan" => Kind::Nan,
+                "-nan" => Kind::NegativeNan,
+                _ => return Err("Invalid tagged TOML float.".into()),
+            };
+            item.types.insert(kind);
+            return Ok(());
+        }
         let kind = match node {
             Node::Text(_) => Kind::String,
             Node::Array(_) => Kind::Array,
@@ -331,8 +349,7 @@ impl Drift<'_> {
 fn tested<'a>(condition: &'a str, field: &str) -> Option<&'a str> {
     let rest = condition.strip_prefix(field)?;
     let sign = rest.strip_prefix('?').unwrap_or(rest);
-    let sign = sign.strip_prefix('!').unwrap_or(sign);
-    sign.starts_with('=').then_some(rest)
+    (sign.starts_with(['=', '<', '>', '~']) || sign.starts_with("!=")).then_some(rest)
 }
 
 /// One step of a schema path as the key it stands for.
@@ -361,11 +378,26 @@ impl Shape {
     pub fn inspect_as(input: &str, hint: super::format::InputFormat) -> Result<Self, String> {
         check_size(input)?;
         let norm = super::format::normalize(input, hint)?;
-        Self::of(&Node::parse(&norm.json)?)
+        Self::of(&Node::parse(&norm.json)?, norm.format.label())
     }
 
-    pub(super) fn of(doc: &Node<'_>) -> Result<Self, String> {
-        let mut s = Survey::default();
+    pub fn inspect_rows(
+        input: &str,
+        hint: super::InputFormat,
+        p: &Profile,
+    ) -> Result<Self, String> {
+        let norm = super::format::normalize(input, hint)?;
+        Self::of(
+            &Node::parse_rows(&norm.json, norm.format.label(), p)?,
+            norm.format.label(),
+        )
+    }
+
+    pub(super) fn of(doc: &Node<'_>, format: &str) -> Result<Self, String> {
+        let mut s = Survey {
+            toml: format == "TOML",
+            ..Survey::default()
+        };
         s.visit(doc, &mut String::new())?;
         let fields = s
             .paths
@@ -549,10 +581,20 @@ impl Shape {
         if let Some(op) = fixed.transform.remove(from) {
             fixed.transform.insert(to.to_owned(), op);
         }
+        if let Some(sort) = &mut fixed.sort {
+            let (field, desc) = super::select::sort_spec(sort)?;
+            if bare(field) == from {
+                *sort = format!(
+                    "{to}{}{}",
+                    &field[from.len()..],
+                    if desc { ":desc" } else { "" }
+                );
+            }
+        }
         for condition in &mut fixed.wheres {
             if let Some(rest) = tested(condition, from) {
                 // These would change how the condition reads.
-                if to.contains('=') || to.ends_with(['!', '?']) {
+                if to.contains(['=', '>', '<', '~']) || to.ends_with(['!', '?']) {
                     return Err(reject.into());
                 }
                 *condition = format!("{to}{rest}");
@@ -582,7 +624,12 @@ impl Shape {
         let rules = rules.filter(|_| p.keep.is_empty()).map(String::as_str);
         let kept = p.keep.iter().chain(&p.remove).map(String::as_str);
         let tested = p.wheres.iter().filter_map(|text| tested_field(text));
-        let mut needed = kept.chain(tested).chain(rules);
+        let sort = p
+            .sort
+            .as_ref()
+            .and_then(|s| super::select::sort_spec(s).ok())
+            .map(|(field, _)| field);
+        let mut needed = kept.chain(tested).chain(rules).chain(sort);
         self.0.contains_key(&at) && needed.all(|key| bare(key) != key || self.resolves(&at, key))
     }
 

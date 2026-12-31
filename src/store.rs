@@ -84,6 +84,21 @@ pub struct Saved {
     pub output: Output,
     pub profile: Profile,
 }
+impl Saved {
+    /// The cached payload includes the parser that produced its output.
+    /// Older payloads fall back to the parser in the profile or detection.
+    pub fn parser(&self) -> crate::engine::InputFormat {
+        if self.profile.input_format == crate::engine::InputFormat::YamlStream
+            && self.output.input_format == "YAML"
+        {
+            return self.profile.input_format;
+        }
+        crate::engine::InputFormat::from_label(self.output.input_format)
+            .filter(|f| *f != crate::engine::InputFormat::Auto)
+            .unwrap_or(self.profile.input_format)
+    }
+}
+
 impl std::fmt::Debug for Saved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Saved")

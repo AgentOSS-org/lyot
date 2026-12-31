@@ -6,6 +6,7 @@ use super::{
     document::{Fields, Node},
 };
 use serde::Serialize;
+use std::cmp::Ordering;
 
 /// The name without the mark that lets some records lack it.
 pub fn bare(name: &str) -> &str {
@@ -30,10 +31,11 @@ pub(super) struct Column<'a> {
     pub path: &'a str,
     pub optional: bool,
     exact: bool,
+    xml: bool,
 }
 
 impl<'a> Column<'a> {
-    fn new(key: &'a str, records: &[Node<'_>]) -> Self {
+    pub(super) fn new(key: &'a str, records: &[Node<'_>], xml: bool) -> Self {
         let known = |name: &str| records.iter().any(|r| r.field(name).is_some());
         if known(key) {
             return Self {
@@ -41,6 +43,7 @@ impl<'a> Column<'a> {
                 path: key,
                 optional: false,
                 exact: true,
+                xml,
             };
         }
         let path = bare(key);
@@ -49,6 +52,7 @@ impl<'a> Column<'a> {
             path,
             optional: path != key,
             exact: path != key && known(path),
+            xml,
         }
     }
 
@@ -58,19 +62,21 @@ impl<'a> Column<'a> {
             let missing = self.optional.then_some(Value::Null);
             return record.field(self.path).map(Value::Node).or(missing);
         }
-        find(record, self.path, self.optional)
+        find(record, self.path, self.optional, self.xml)
     }
 
     /// Whether some record has it. If every parent is null or empty, nothing
     /// shows that it is missing either.
     pub fn seen(&self, records: &'a [Node<'a>]) -> bool {
-        let unproven = |r| find(r, self.path, false).is_some();
-        self.exact || records.iter().any(|r| partly(r, self.path)) || records.iter().all(unproven)
+        let unproven = |r| find(r, self.path, false, self.xml).is_some();
+        self.exact
+            || records.iter().any(|r| partly(r, self.path, self.xml))
+            || records.iter().all(unproven)
     }
 
     /// Whether this record has it, if only in some entries of a list.
     pub fn reaches(&self, record: &Node<'_>) -> bool {
-        partly(record, self.path)
+        partly(record, self.path, self.xml)
     }
 
     /// Where this column starts in one record, and the rest of its path.
@@ -89,8 +95,8 @@ pub(super) struct Selection<'a> {
 }
 
 impl<'a> Selection<'a> {
-    pub fn new(p: &'a Profile, records: &[Node<'_>]) -> Self {
-        let all = |keys: &'a [String]| keys.iter().map(|k| Column::new(k, records)).collect();
+    pub fn new(p: &'a Profile, records: &[Node<'_>], xml: bool) -> Self {
+        let all = |keys: &'a [String]| keys.iter().map(|k| Column::new(k, records, xml)).collect();
         Self {
             columns: all(&p.keep),
             removed: all(&p.remove),
@@ -113,37 +119,43 @@ pub(super) fn split<'p>(fields: &Fields<'_>, path: &'p str) -> Option<(&'p str, 
         .find(|(head, _)| fields.contains_key(head))
 }
 
-fn find<'a>(node: &'a Node<'a>, path: &str, optional: bool) -> Option<Value<'a>> {
+fn find<'a>(node: &'a Node<'a>, path: &str, optional: bool, xml: bool) -> Option<Value<'a>> {
+    // An XML text-only element is a string. The same element with
+    // attributes exposes the string under #text.
+    if xml && path == "#text" && matches!(node, Node::Text(_)) {
+        return Some(Value::Node(node));
+    }
     let missing = optional.then_some(Value::Null);
     let Node::Object(fields) = node else {
         return missing;
     };
     match split(fields, path) {
         Some((name, None)) => fields.get(name).map(Value::Node),
-        Some((name, Some(rest))) => inside(fields.get(name)?, rest, optional),
+        Some((name, Some(rest))) => inside(fields.get(name)?, rest, optional, xml),
         None => missing,
     }
 }
 
-fn inside<'a>(node: &'a Node<'a>, path: &str, optional: bool) -> Option<Value<'a>> {
+fn inside<'a>(node: &'a Node<'a>, path: &str, optional: bool, xml: bool) -> Option<Value<'a>> {
     match node {
         Node::Array(items) => items
             .iter()
-            .map(|item| inside(item, path, optional))
+            .map(|item| inside(item, path, optional, xml))
             .collect::<Option<_>>()
             .map(Value::List),
         node if node.is_null() => Some(Value::Null),
-        node => find(node, path, optional),
+        node => find(node, path, optional, xml),
     }
 }
 
 /// Whether some entries of a crossed list have it, though others do not.
-fn partly(node: &Node<'_>, path: &str) -> bool {
+fn partly(node: &Node<'_>, path: &str, xml: bool) -> bool {
     match node {
-        Node::Array(items) => items.iter().any(|item| partly(item, path)),
+        Node::Text(_) => xml && path == "#text",
+        Node::Array(items) => items.iter().any(|item| partly(item, path, xml)),
         Node::Object(fields) => match split(fields, path) {
             Some((_, None)) => true,
-            Some((name, Some(rest))) => fields.get(name).is_some_and(|n| partly(n, rest)),
+            Some((name, Some(rest))) => fields.get(name).is_some_and(|n| partly(n, rest, xml)),
             None => false,
         },
         _ => false,
@@ -155,7 +167,7 @@ pub(super) fn mentions(node: &Node<'_>, name: &str) -> bool {
     match node {
         Node::Array(items) => items.iter().any(|item| mentions(item, name)),
         Node::Object(fields) => {
-            partly(node, name) || fields.values().any(|inner| mentions(inner, name))
+            partly(node, name, false) || fields.values().any(|inner| mentions(inner, name))
         }
         _ => false,
     }
@@ -176,7 +188,7 @@ pub(super) struct Condition<'a> {
     pub column: Column<'a>,
     /// Written with a ?, so it may be missing from every record.
     pub marked: bool,
-    equal: bool,
+    op: &'static str,
     value: Wanted<'a>,
 }
 
@@ -189,58 +201,185 @@ enum Wanted<'a> {
     Text(String),
 }
 
-/// Split FIELD=VALUE or FIELD!=VALUE. A doubled = is a habit from elsewhere.
-fn condition(text: &str) -> Option<(&str, bool, Wanted<'_>)> {
-    let (field, value) = text.split_once('=')?;
-    let value = value.strip_prefix('=').unwrap_or(value);
-    let (field, equal) = match field.strip_suffix('!') {
-        Some(field) => (field, false),
-        None => (field, true),
+fn parts(text: &str) -> Option<(&str, &'static str, &str)> {
+    let index = text.find(['=', '<', '>', '~'])?;
+    let index = if text[..index].ends_with('!') && text[index..].starts_with('=') {
+        index - 1
+    } else {
+        index
     };
-    let wanted = if value.starts_with('"') {
+    let (field, rest) = text.split_at(index);
+    let op = ["!=", "==", ">=", "<=", "~=", "=", ">", "<", "~"]
+        .into_iter()
+        .find(|op| rest.starts_with(op))?;
+    let value = &rest[op.len()..];
+    let value = if op == "!=" {
+        value.strip_prefix('=').unwrap_or(value)
+    } else {
+        value
+    };
+    (!field.is_empty()).then_some((field, op, value))
+}
+
+pub(super) fn compound(text: &str) -> bool {
+    parts(text).is_some_and(|(_, _, value)| {
+        !(value.starts_with('"') && serde_json::from_str::<String>(value).is_ok())
+            && (value.contains("||")
+                || value
+                    .split_whitespace()
+                    .any(|word| word.eq_ignore_ascii_case("or"))
+                    && value.contains(' '))
+    })
+}
+
+fn condition(text: &str) -> Option<(&str, &'static str, Wanted<'_>)> {
+    let (field, op, value) = parts(text)?;
+    let wanted = if matches!(op, ">" | ">=" | "<" | "<=") {
+        Wanted::Bare(value, Some(Number::read(value)?))
+    } else if value.starts_with('"') {
         Wanted::Text(serde_json::from_str(value).ok()?)
+    } else if matches!(op, "~" | "~=") {
+        if value.is_empty() {
+            return None;
+        }
+        Wanted::Text(value.to_owned())
     } else if value == "null" {
         Wanted::Null
     } else {
         Wanted::Bare(value, Number::read(value))
     };
-    (!field.is_empty()).then_some((field, equal, wanted))
+    Some((field, op, wanted))
 }
 
-/// An exact decimal: its sign, its digits without outer zeros, and a power of
-/// ten. 23, 23.0 and 2.3e1 are equal, and long ids are never rounded.
+/// Exact decimal order uses the decimal point position and significant
+/// digits. No floating-point rounding, even for 64-bit identifiers.
 #[derive(PartialEq, Eq)]
-struct Number(bool, String, i64);
+pub(super) struct Number {
+    negative: bool,
+    digits: String,
+    point: i128,
+}
 
 impl Number {
     fn read(text: &str) -> Option<Self> {
-        let (negative, text) = match text.strip_prefix('-') {
-            Some(rest) => (true, rest),
-            None => (false, text),
-        };
-        let (mantissa, power) = match text.split_once(['e', 'E']) {
-            Some((m, power)) => (m, power.parse::<i64>().ok()?),
-            None => (text, 0),
-        };
+        let negative = text.starts_with('-');
+        let text = text.strip_prefix('-').unwrap_or(text);
+        let (mantissa, power) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
         let (whole, part) = mantissa.split_once('.').unwrap_or((mantissa, "0"));
         let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-        // People write .5, but 007 is a code and not the number 7.
-        if !digits(whole) || !digits(part) || part.is_empty() {
-            return None;
-        }
-        // No digits at all is empty text or a word, as in e5, and never zero.
-        if whole.len() > 1 && whole.starts_with('0') || mantissa.is_empty() {
+        let exponent = power.strip_prefix(['+', '-']).unwrap_or(power);
+        if exponent.is_empty()
+            || !digits(exponent)
+            || !digits(whole)
+            || !digits(part)
+            || part.is_empty()
+            || whole.len() > 1 && whole.starts_with('0')
+            || mantissa.is_empty()
+        {
             return None;
         }
         let all = format!("{whole}{part}");
-        let kept = all.trim_end_matches('0');
-        let zeros = i64::try_from(all.len() - kept.len()).ok()?;
-        let kept = kept.trim_start_matches('0');
-        if kept.is_empty() {
-            return Some(Self(false, String::new(), 0));
+        let significant = all.trim_start_matches('0');
+        if significant.is_empty() {
+            return Some(Self {
+                negative: false,
+                digits: String::new(),
+                point: 0,
+            });
         }
-        let power = power.checked_sub(i64::try_from(part.len()).ok()?)?;
-        Some(Self(negative, kept.into(), power.checked_add(zeros)?))
+        let offset = i128::try_from(significant.len()).ok()? - i128::try_from(part.len()).ok()?;
+        Some(Self {
+            negative,
+            digits: significant.trim_end_matches('0').into(),
+            point: power.parse::<i128>().ok()?.checked_add(offset)?,
+        })
+    }
+}
+
+impl Ord for Number {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let sign = |n: &Self| {
+            if n.digits.is_empty() {
+                0
+            } else if n.negative {
+                -1
+            } else {
+                1
+            }
+        };
+        let order = sign(self).cmp(&sign(other));
+        if !order.is_eq() {
+            return order;
+        }
+        let by_size = self
+            .point
+            .cmp(&other.point)
+            .then_with(|| self.digits.cmp(&other.digits));
+        if self.negative {
+            by_size.reverse()
+        } else {
+            by_size
+        }
+    }
+}
+impl PartialOrd for Number {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+pub(super) fn sort_spec(sort: &str) -> Result<(&str, bool), String> {
+    let (name, desc) = if let Some(field) = sort.strip_prefix('-') {
+        (field, true)
+    } else if let Some(field) = sort.strip_suffix(":desc") {
+        (field, true)
+    } else {
+        (sort.strip_suffix(":asc").unwrap_or(sort), false)
+    };
+    if name.is_empty()
+        || name.len() > 256
+        || name.chars().any(super::unsafe_char)
+        || name.starts_with('-')
+    {
+        return Err("Use --sort FIELD or --sort FIELD:desc.".into());
+    }
+    Ok((name, desc))
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum SortKey<'a> {
+    Null,
+    Bool(bool),
+    NegativeInfinity,
+    Numeric(Number),
+    Infinity,
+    Nan,
+    Text(&'a str),
+}
+
+impl<'a> SortKey<'a> {
+    pub fn read(value: &Value<'a>, format: &str) -> Result<Self, String> {
+        Ok(match value {
+            Value::Null => Self::Null,
+            Value::Node(Node::Text(s)) => Number::read(s).map_or(Self::Text(s), Self::Numeric),
+            Value::Node(Node::Literal(raw)) => match raw.get() {
+                "null" => Self::Null,
+                "true" => Self::Bool(true),
+                "false" => Self::Bool(false),
+                text => Self::Numeric(
+                    Number::read(text).ok_or("Number outside the supported --sort range.")?,
+                ),
+            },
+            Value::Node(Node::Object(fields)) if format == "TOML" => {
+                match fields.get(super::format::TOML_FLOAT) {
+                    Some(Node::Text(s)) if s == "-inf" => Self::NegativeInfinity,
+                    Some(Node::Text(s)) if s == "inf" => Self::Infinity,
+                    Some(Node::Text(_)) => Self::Nan,
+                    _ => return Err("Use --sort on a scalar field in each record.".into()),
+                }
+            }
+            _ => return Err("Use --sort on a scalar field in each record.".into()),
+        })
     }
 }
 
@@ -253,26 +392,19 @@ pub(super) fn readable(text: &str) -> bool {
     condition(text).is_some()
 }
 
-/// Whether this compares by size or by pattern, as in age>=5. Lyot would read
-/// age> as the name of the field.
-pub fn compares(text: &str) -> bool {
-    text.split_once('=')
-        .is_some_and(|(field, _)| field.ends_with(['>', '<', '~']))
-}
-
 impl<'a> Condition<'a> {
-    pub fn all(p: &'a Profile, records: &[Node<'_>]) -> Vec<Self> {
+    pub fn all(p: &'a Profile, records: &[Node<'_>], xml: bool) -> Vec<Self> {
         let parts = p.wheres.iter().filter_map(|text| condition(text));
         parts
-            .map(|(field, equal, value)| {
-                let mut column = Column::new(field, records);
+            .map(|(field, op, value)| {
+                let mut column = Column::new(field, records, xml);
                 let marked = column.optional;
                 // Asking about null is asking which records have the field.
                 column.optional |= matches!(value, Wanted::Null);
                 Self {
                     column,
                     marked,
-                    equal,
+                    op,
                     value,
                 }
             })
@@ -282,7 +414,7 @@ impl<'a> Condition<'a> {
     /// The same condition for records that may lack the field. Never says what
     /// it compares with.
     pub fn allowing(&self) -> String {
-        let sign = if self.equal { "=" } else { "!=" };
+        let sign = if self.op == "==" { "=" } else { self.op };
         format!("{}?{sign}...", self.column.path)
     }
 
@@ -295,7 +427,11 @@ impl<'a> Condition<'a> {
         let known = |text: &str| {
             let field = text.split_once('=').map(|(field, _)| field.trim());
             let field = field.map(|f| f.strip_suffix('!').unwrap_or(f));
-            field.is_some_and(|f| records.iter().any(|r| partly(r, f) || partly(r, bare(f))))
+            field.is_some_and(|f| {
+                records
+                    .iter()
+                    .any(|r| partly(r, f, self.column.xml) || partly(r, bare(f), self.column.xml))
+            })
         };
         value
             .match_indices(',')
@@ -303,35 +439,84 @@ impl<'a> Condition<'a> {
     }
 
     /// Whether this value passes. Nothing means that it cannot be compared.
-    pub fn accepts(&self, value: &Value<'_>) -> Option<bool> {
+    pub fn accepts(&self, value: &Value<'_>, format: &str) -> Option<bool> {
+        let negate = self.op == "!=";
         if matches!(self.value, Wanted::Null) {
-            return Some(present(value) != self.equal);
+            return Some(present(value) == negate);
         }
-        self.is(value).map(|found| found == self.equal)
+        self.is(value, format).map(|found| found != negate)
     }
 
-    /// A list passes if any of its entries does.
-    fn is(&self, value: &Value<'_>) -> Option<bool> {
-        let bare = |text: &str| match &self.value {
-            Wanted::Bare(v, number) => {
-                *v == text || number.is_some() && *number == Number::read(text)
+    fn is(&self, value: &Value<'_>, format: &str) -> Option<bool> {
+        let text = match value {
+            Value::Null => return Some(false),
+            Value::List(items) => {
+                return items
+                    .iter()
+                    .try_fold(false, |any, item| Some(any | self.is(item, format)?));
             }
-            Wanted::Text(_) | Wanted::Null => false,
-        };
-        let any = |found: Option<Vec<bool>>| found.map(|f| f.contains(&true));
-        match value {
-            Value::Null => Some(false),
-            Value::List(items) => any(items.iter().map(|v| self.is(v)).collect()),
             Value::Node(Node::Array(items)) => {
-                any(items.iter().map(|n| self.is(&Value::Node(n))).collect())
+                return items.iter().try_fold(false, |any, item| {
+                    Some(any | self.is(&Value::Node(item), format)?)
+                });
             }
-            Value::Node(Node::Literal(raw)) => Some(bare(raw.get())),
-            Value::Node(Node::Text(text)) => Some(match &self.value {
-                Wanted::Bare(v, _) => v == text,
-                Wanted::Text(v) => v == text,
-                Wanted::Null => false,
-            }),
-            Value::Node(Node::Object(_)) => None,
+            Value::Node(Node::Literal(raw)) if raw.get() == "null" => return Some(false),
+            Value::Node(Node::Literal(raw)) => raw.get(),
+            Value::Node(Node::Text(text)) => text.as_ref(),
+            Value::Node(Node::Object(fields)) if format == "TOML" => {
+                let Node::Text(s) = fields.get(super::format::TOML_FLOAT)? else {
+                    return None;
+                };
+                // Ordered comparisons have a finite numeric right side.
+                // Neither sign of NaN passes an ordered comparison.
+                return Some(match self.op {
+                    ">" | ">=" => s == "inf",
+                    "<" | "<=" => s == "-inf",
+                    _ => {
+                        matches!(&self.value, Wanted::Bare(v, _) if v.strip_prefix('+').unwrap_or(v) == s)
+                    }
+                });
+            }
+            Value::Node(Node::Object(_)) => return None,
+        };
+        let string = matches!(value, Value::Node(Node::Text(_)));
+        let delimited = matches!(format, "CSV" | "TSV");
+        match &self.value {
+            Wanted::Text(wanted) if matches!(self.op, "~" | "~=") => {
+                Some(string && text.contains(wanted))
+            }
+            Wanted::Text(wanted) => Some(string && text == wanted),
+            Wanted::Bare(_, Some(n)) if matches!(self.op, ">" | ">=" | "<" | "<=") => {
+                if string && !delimited {
+                    return Some(false);
+                }
+                let Some(actual) = Number::read(text) else {
+                    return Some(false);
+                };
+                Some(match self.op {
+                    ">" => actual > *n,
+                    ">=" => actual >= *n,
+                    "<" => actual < *n,
+                    _ => actual <= *n,
+                })
+            }
+            Wanted::Bare(v, number) => {
+                if format == "TOML"
+                    && matches!(*v, "inf" | "+inf" | "-inf" | "nan" | "+nan" | "-nan")
+                {
+                    return Some(false);
+                }
+                Some(
+                    *v == text
+                        || delimited
+                            && matches!(*v, "true" | "false")
+                            && v.eq_ignore_ascii_case(text)
+                        || (!string || delimited)
+                            && number.is_some()
+                            && *number == Number::read(text),
+                )
+            }
+            Wanted::Null => Some(false),
         }
     }
 }
