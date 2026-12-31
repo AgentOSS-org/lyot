@@ -109,6 +109,10 @@ For a simple stdin filter use `lyot [SOURCE] [OPTIONS]`. Place Lyot options befo
 | Try a different view | View options on stdin, `run`, `demo`, `benchmark`, `replay` without `--original` or `diff` with one run ID |
 | Save the view options | `--save NAME` on a stdin filter, or `profile update SOURCE` with the same flags. Use `--expected 0` for a new source. |
 | See token counts on stderr | `--stats` on stdin, `run`, `demo` or `replay` |
+| Sort, cut or count records | `--sort FIELD` (`-FIELD` or `FIELD:desc` for the largest first), `--limit N`, `--count`, or `--keys` for field names |
+| Read data back from a kept run | `lyot replay ID` with `--keep`, `--path /0/id`, `--raw`, `--info` or `--original` |
+| See what you saved | `lyot stats`, with `--by source` or `--daily`. `--share` makes a picture without names. Reading data back counts against it. |
+| Estimate what you could have saved | `lyot discover --days 7`, with `--all` for every project. It only reads local transcripts. |
 
 The view options are `--format`, `--tokenizer`, `--max-tokens`, `--rules`, `--rows`, `--keep` (alias `--include`), `--where`, `--exclude` and `--retain`. A profile update starts from the current profile unless you provide `--rules`. `--clear-where` removes saved conditions. Inspect existing rules before editing.
 
@@ -128,7 +132,7 @@ The view options are `--format`, `--tokenizer`, `--max-tokens`, `--rules`, `--ro
 
 `lyot hook install`, `status` and `uninstall` do the same for hooks without the skill. They mean Claude Code unless you add `--agent`. `lyot hook run AGENT pre|post` is what the agents call. It always exits 0.
 
-If you saved a filter called `init` or `wrap` with an older version, piped data still reaches it, with a note on stderr. Write `lyot profile apply init` to use it without the note.
+If you saved a filter called `init`, `wrap` or `discover` with an older version, piped data still reaches it, with a note on stderr. Write `lyot profile apply init` to use it without the note.
 
 ### Claude Code
 

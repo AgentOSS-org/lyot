@@ -474,7 +474,7 @@ fn coverage(machine: bool) -> Result<String, String> {
 }
 
 /// Options that take a value, so that the value is not read as a command.
-const VALUES: [&str; 14] = [
+const VALUES: [&str; 18] = [
     "--workspace",
     "--cache-hours",
     "--min-tokens",
@@ -489,6 +489,10 @@ const VALUES: [&str; 14] = [
     "--rows",
     "--where",
     "--exclude",
+    "--retain",
+    "--sort",
+    "--limit",
+    "--save",
 ];
 
 /// The command line as far as a hook needs it. What it does not know, it skips.

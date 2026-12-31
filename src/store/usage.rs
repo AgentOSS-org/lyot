@@ -5,7 +5,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub(super) fn ready(db: &Connection) -> Result<bool> {
-    db.table_exists(None, c"usage_local").checked()
+    Ok(db.table_exists(None, c"usage_local").checked()?
+        && db.table_exists(None, c"usage_recovery").checked()?)
 }
 
 pub(super) fn ensure(db: &Connection) -> Result<()> {
@@ -13,7 +14,11 @@ pub(super) fn ensure(db: &Connection) -> Result<()> {
         return Ok(());
     }
     db.execute_batch(
-        "CREATE TABLE usage_local(
+        "CREATE TABLE IF NOT EXISTS usage_recovery(
+          source TEXT NOT NULL, day INTEGER NOT NULL,
+          reads INTEGER NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY(source,day)
+         ) STRICT, WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS usage_local(
           source TEXT PRIMARY KEY,calls INTEGER NOT NULL,input INTEGER NOT NULL,
           output INTEGER NOT NULL,updated INTEGER NOT NULL) STRICT, WITHOUT ROWID;",
     )
@@ -40,7 +45,7 @@ impl Store {
     pub fn reset_usage(&self) -> Result<()> {
         self.write(|tx| {
             tx.execute_batch(
-                "DELETE FROM usage_local; DELETE FROM usage_days; DELETE FROM usage_formats;",
+                "DELETE FROM usage_local; DELETE FROM usage_days; DELETE FROM usage_formats; DELETE FROM usage_recovery;",
             )
             .checked()
         })

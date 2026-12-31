@@ -244,3 +244,71 @@ impl Store {
         Ok(result)
     }
 }
+
+/// Read an existing SQLite snapshot without locks, journals or sidecar creation.
+pub fn readonly_snapshot(path: &Path) -> Result<Connection> {
+    open_readonly(path, "immutable=1")
+}
+
+/// SQLite URI punctuation is data in the supplied path, never additional options.
+fn open_readonly(path: &Path, option: &str) -> Result<Connection> {
+    use rusqlite::{OpenFlags as F, config::DbConfig};
+    let path = path.to_str().ok_or("Invalid snapshot path.")?;
+    let escaped = path
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23");
+    #[cfg(windows)]
+    let escaped = format!("/{}", escaped.replace('\\', "/"));
+    let db = Connection::open_with_flags(
+        format!("file:{escaped}?{option}"),
+        F::SQLITE_OPEN_READ_ONLY | F::SQLITE_OPEN_URI | F::SQLITE_OPEN_NOFOLLOW,
+    )
+    .checked()?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .checked()?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA query_only=ON;")
+        .checked()?;
+    Ok(db)
+}
+
+impl Store {
+    /// Check for a legacy command-name collision without opening a writable
+    /// workspace, migrating a schema, expiring records or creating sidecars.
+    pub fn has_profile_readonly(workspace: &str, name: &str) -> Result<bool> {
+        label(workspace)?;
+        let home = files::home()?;
+        if !files::probe(&home, workspace)? {
+            return Ok(false);
+        }
+        // A hook can leave committed revisions in the WAL. Use a real
+        // read-only connection in that case, without the Store startup
+        // migrations or expiration sweep, and leave its index alone. When no
+        // log exists, the immutable reader also avoids creating SQLite's WAL
+        // and shared-memory files.
+        let home = crate::os::real(&home);
+        let path = home.join(format!("{workspace}.sqlite3"));
+        let sidecar = |suffix: &str| match home
+            .join(format!("{workspace}.sqlite3-{suffix}"))
+            .symlink_metadata()
+        {
+            Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            _ => Err("Cannot check the workspace sidecars. Check permissions and links."),
+        };
+        let db = if sidecar("wal")?.is_some_and(|len| len > 0) {
+            if sidecar("shm")?.is_none() {
+                return Err("Workspace needs recovery. Run lyot profile list first.".into());
+            }
+            open_readonly(&path, "readonly_shm=1")?
+        } else {
+            readonly_snapshot(&path)?
+        };
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM revisions WHERE source=?1)",
+            [name],
+            |r| r.get(0),
+        )
+        .checked()
+    }
+}

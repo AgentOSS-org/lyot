@@ -341,6 +341,47 @@ fn all_means_every_agent_that_is_here() {
 }
 
 #[test]
+fn yes_does_not_reach_past_the_agents_you_name() {
+    let lab = Lab::new();
+    lab.write(".claude/settings.json", MESSY);
+    lab.write(".codex/config.toml", "");
+    lab.write(".cursor/mcp.json", "{}");
+    let agents = |args: &[&str]| -> Vec<String> {
+        let set = lab.json(args);
+        let rows = set["agents"].as_array().unwrap().iter();
+        rows.map(|a| a["agent"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for yes in ["--yes", "-y", "--all"] {
+        let was = tree(&lab.home);
+        assert_eq!(
+            agents(&["init", "--agent", "codex", yes, "--dry-run"]),
+            ["codex"]
+        );
+        assert_eq!(tree(&lab.home), was);
+        assert_eq!(agents(&["init", "--agent", "codex", yes]), ["codex"]);
+        assert_eq!(lab.read(".claude/settings.json"), MESSY, "{yes}");
+        assert!(!lab.home.join(".cursor/hooks.json").exists(), "{yes}");
+
+        lab.ok(&["init", yes]);
+        let claude = lab.read(".claude/settings.json");
+        assert_ne!(claude, MESSY, "{yes}");
+        assert_eq!(
+            agents(&["init", "--remove", "--agent", "codex", yes]),
+            ["codex"]
+        );
+        assert_eq!(lab.read(".claude/settings.json"), claude, "{yes}");
+        assert!(lab.home.join(".cursor/hooks.json").exists(), "{yes}");
+        lab.ok(&["init", "--remove", yes]);
+        assert_eq!(lab.read(".claude/settings.json"), MESSY, "{yes}");
+    }
+    assert_eq!(
+        agents(&["init", "--agent", "codex,all", "--dry-run"]),
+        ["claude", "codex", "cursor"]
+    );
+}
+
+#[test]
 fn one_broken_file_does_not_stop_the_others() {
     let lab = Lab::new();
     for broken in ["{\"hooks\": ", "[]", "{\"hooks\": {\"PostToolUse\": 3}}"] {

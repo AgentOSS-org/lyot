@@ -40,7 +40,7 @@ pub struct Init {
     /// Choose agents, separated by commas, or all.
     #[arg(long, value_delimiter = ',', value_name = "NAME", value_parser = names())]
     pub agent: Vec<String>,
-    /// Every agent that is on this computer, without a question. The same as --agent all.
+    /// Every agent that is on this computer, without a question. With --agent, only those.
     #[arg(long, visible_alias = "yes", short_alias = 'y')]
     pub all: bool,
     /// Show what is set up. Changes nothing.
@@ -79,7 +79,8 @@ impl Init {
     }
 
     fn everyone(&self) -> bool {
-        self.all || self.agent.iter().any(|a| a == "all")
+        // With names, --yes only means not to ask. It must never reach the agents nobody named.
+        (self.all && self.agent.is_empty()) || self.agent.iter().any(|a| a == "all")
     }
 }
 

@@ -7,10 +7,23 @@
 - **`lyot init` connects your coding agents.** It finds them, shows what Lyot can do for each and sets up the ones you choose. Hooks now work with OpenCode, GitHub Copilot, Codex, Cursor, Antigravity, Grok Build, Gemini CLI, Devin, Amp and Cline CLI as well as Claude Code. Goose, Aider, Cline in an editor and Windsurf get guidance only, and `lyot init --status` says so. Take it all out with `lyot init --remove`. [How each one works](docs/agent.md#connect-your-agents).
 - **`lyot doctor --hook` tests your hooks.** It starts each one on a sample and shows whether it works and how long it takes.
 - **`lyot wrap -- COMMAND` never gets in the way.** It shortens large structured output and changes nothing else: same exit code, same stderr, same bytes for everything small or plain. Agents that can't change a result after a command use it. If one of your permission rules could be about the command, Lyot doesn't touch it.
-- **`lyot profile apply NAME`** uses a saved filter on stdin, also if its name is now a command. If you have a filter called `init` or `wrap`, piped data still reaches it, with a note.
+- **`lyot profile apply NAME`** uses a saved filter on stdin, also if its name is now a command. If you have a filter called `init`, `wrap` or `discover`, piped data still reaches it, with a note.
+- **`lyot discover` estimates what you could have saved.** It reads the local transcripts of Claude Code, Codex, OpenCode and Cursor, counts the large structured results in them and compares each with its card. It changes nothing and sends nothing.
+- **Ask for less without `jq`.** `--sort FIELD`, `--limit N`, `--count` and `--keys` work on every filter, and `--where` now takes `>`, `>=`, `<`, `<=` and `~` (contains). `--mixed` accepts short status lines around the data and repeats them on stderr. `--input yaml-stream` always reads a list of documents.
+- **`lyot stats` shows what is left after you read data back.** It has gross cuts, recovery reads and the net result, which can be negative. Add `--by source` or `--daily` for details, or `--share` for a picture without names.
+- **`lyot replay ID` finds everything.** Use `--keep` for another view, `--path /0/id` for one value, `--raw` for the original, `--info` for field names and `--original` for the first view. `show`, `raw` and `inspect` still work.
+- **Shorter help.** `lyot --help` fits on one screen. `lyot help --all` lists every command.
 
 ### Fixed
 
+- **Ordinary output stays as it is.** Logs with `INFO:` or `ERROR:` lines, `du`, `git diff --numstat` and lists of names are no longer read as YAML, CSV or TSV, in a filter or in a hook.
+- **Damaged or ambiguous data is refused.** That covers repeated YAML keys, YAML tags that Lyot can't resolve, unterminated CSV quotes and text outside the XML root. YAML aliases that expand too far stop with an error, not a crash. A `"` in TSV is an ordinary character.
+- **XML keeps its meaning.** `<failure/>` is there and not null, one child element works like several with `--rows`, and white space in a text stays.
+- **Saved filters and kept runs remember their format**, so `show`, `replay` and `lyot NAME` read the data as the first run did.
+- **`--exclude user.email?` no longer lets that field through.** It is refused, as without the `?`.
+- **`--where`, `--keep`, `--exclude` and `--retain` before and after `run` add up.** The ones before it were lost.
+- **`--save FILE` never replaces a picture or anything else** unless you add `--force`, and never follows a link.
+- **"Enable both" in `lyot setup` keeps your own `--min-tokens` and `--cache-hours`.**
 - **Other hooks stay.** `lyot hook install` and `lyot hook uninstall` could remove hooks that shared a group with Lyot's, or that only had `lyot` in their command. Now they change Lyot's own entry and nothing else, keep a copy of the file, and put back the same bytes when you uninstall.
 - **Savings for very large Claude Code results are honest.** When Claude Code moves a result to a file, Claude sees only a short preview. Lyot now counts from that preview, not from the whole file.
 - **`lyot replay ID --original` shows the card as the agent saw it.** It had the ID `0000000000000000`, so the commands on it didn't work.

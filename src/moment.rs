@@ -1,4 +1,4 @@
-// why: the first seconds after an install look and behave alike in every AgentOSS product, so each of them carries this file byte for byte
+//! First-run card kit with exclusive local image export.
 #![allow(dead_code, reason = "every product draws with a part of the kit")]
 
 use std::fmt::Write as _;
@@ -48,6 +48,17 @@ pub(crate) fn ease(now: f32, begin: f32, long: f32) -> f32 {
 }
 
 impl Sheet {
+    #[cfg(test)]
+    pub(crate) fn labels(&self) -> String {
+        self.cells
+            .iter()
+            .map(|cell| match cell {
+                Cell::Glyph(ch, ..) => *ch,
+                _ => ' ',
+            })
+            .collect()
+    }
+
     pub fn new(paper: Rgb) -> Self {
         Self {
             cells: vec![Cell::Halves(paper, paper); COLS * ROWS],
@@ -533,26 +544,85 @@ impl Kit {
             .find(|folder| folder.is_dir())
             .unwrap_or(home);
         let png = sheet.png(self.font)?;
-        for n in 1..1_000 {
-            let name = match n {
-                1 => format!("{}-card.png", self.product),
-                n => format!("{}-card-{n}.png", self.product),
-            };
-            let path = folder.join(name);
-            match std::fs::File::create_new(&path) {
-                Ok(mut file) => return file.write_all(&png).map(|()| path),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Err(io::Error::other("there are too many cards already"))
+        numbered(&folder, &format!("{}-card", self.product), &png)
     }
 
-    pub fn save_as(&self, scene: &mut dyn Scene, path: &Path) -> io::Result<()> {
+    pub fn save_as(
+        &self,
+        scene: &mut dyn Scene,
+        path: Option<&Path>,
+        stem: &str,
+        force: bool,
+    ) -> Result<PathBuf, String> {
         scene.finish();
         scene.draw(f32::from(u16::MAX));
-        std::fs::write(path, scene.picture().png(self.font)?)
+        let failed = "Unable to save the card. Check the folder and its permissions.";
+        let png = scene.picture().png(self.font).map_err(|_| failed)?;
+        let Some(path) = path else {
+            return numbered(Path::new(""), stem, &png).map_err(|_| failed.into());
+        };
+        match create_png(path, &png) {
+            Ok(()) => return Ok(path.to_owned()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(failed.into()),
+        }
+        if !force {
+            return Err(
+                "That file already exists. Choose another path or pass --force for a regular file."
+                    .into(),
+            );
+        }
+        // Never open the existing name for writing. A swapped link cannot
+        // redirect PNG bytes to its target, nor can an existing hard link.
+        if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return Err(
+                "Refusing to overwrite a symlink or special file. Choose another path.".into(),
+            );
+        }
+        let tmp = path.with_file_name(format!(
+            ".lyot-{:016x}.tmp",
+            rand::RngCore::next_u64(&mut rand::rngs::OsRng)
+        ));
+        create_png(&tmp, &png).map_err(|_| failed)?;
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(tmp);
+            return Err(failed.into());
+        }
+        Ok(path.to_owned())
     }
+}
+
+fn create_png(path: &Path, png: &[u8]) -> io::Result<()> {
+    if path.ancestors().skip(1).any(Path::is_symlink) {
+        return Err(io::Error::other("choose a folder without symbolic links"));
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    if let Err(error) = file.write_all(png) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn numbered(folder: &Path, stem: &str, png: &[u8]) -> io::Result<PathBuf> {
+    for n in 1..=u32::MAX {
+        let name = if n == 1 {
+            format!("{stem}.png")
+        } else {
+            format!("{stem}-{n}.png")
+        };
+        let path = folder.join(name);
+        match create_png(&path, png) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("there are too many cards already"))
 }
 
 pub(crate) fn in_home(path: &Path) -> String {

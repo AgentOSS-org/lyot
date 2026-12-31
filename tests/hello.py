@@ -106,10 +106,10 @@ class Hello(unittest.TestCase):
         (self.home / ".codex").mkdir()
         ended, got = self.play(
             ("save image", b"\r"),
-            ("Found here: Claude Code, Codex", b"1"),
+            ("Detected folders: Claude Code, Codex", b"1"),
             ("Claude Code hook enabled", b"2"),
             ("Agent skills installed", b"\r"),
-            ("Claude Code hook active", b"\r"),
+            ("Claude Code hook configured", b"\r"),
         )
         self.assertEqual(ended, 0)
         self.assertTrue((self.home / ".claude/settings.json").is_file())
@@ -128,8 +128,8 @@ class Hello(unittest.TestCase):
             [BIN, "setup"], env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True
         ).stdout
         self.assertNotIn("\x1b", plain)
-        self.assertIn("Claude Code hook: installed", plain)
-        self.assertIn("Agent skills:     installed", plain)
+        self.assertRegex(plain, r"Claude Code hook +configured")
+        self.assertRegex(plain, r"Agent skills +installed")
         machine = json.loads(subprocess.run(
             [BIN, "setup", "--json"], env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True
         ).stdout)
@@ -154,9 +154,16 @@ class Hello(unittest.TestCase):
         for name in ("lyot-card.png", "lyot-card-2.png"):
             self.picture(self.home / "Pictures" / name)
         mine = self.home / "mine.png"
-        self.assertEqual(self.pipe("--save", str(mine)), "Saved ~/mine.png\n")
+        self.assertEqual(self.pipe("--save", str(mine)), "Saved ~/mine.png (SAMPLE)\n")
         self.picture(mine)
-        said = json.loads(self.pipe("--save", str(mine), "--json"))
+        # What is there stays, unless somebody asks to replace it.
+        mine.write_bytes(b"notes")
+        again = subprocess.run([BIN, "hello", "--save", mine], env=self.env, capture_output=True, text=True)
+        self.assertEqual((again.returncode, again.stdout), (2, ""))
+        self.assertIn("--force", again.stderr)
+        self.assertEqual(mine.read_bytes(), b"notes")
+        said = json.loads(self.pipe("--save", str(mine), "--force", "--json"))
+        self.picture(mine)
         self.assertEqual(said["image"], str(mine))
         self.assertIn(WORDS, said["text"])
         self.assertIsNone(json.loads(self.pipe("--json"))["image"])

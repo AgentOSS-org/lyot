@@ -85,20 +85,36 @@ fn bars(input: i64, output: i64) -> String {
     )
 }
 
+/// The legacy usage report only measures the initial filtering step.
+pub fn gross_headline(t: Tally, style: bool) -> String {
+    if t.saved() <= 0 {
+        return headline(t, style);
+    }
+    format!(
+        "{} cut by filtering · {} less · {}",
+        strong(&plural(t.saved(), "token"), style),
+        crate::usage::reduction(t.input, t.output),
+        plural(t.calls, "call")
+    )
+}
+
 /// One line that stays true when a filter added tokens instead of removing them.
 pub fn headline(t: Tally, style: bool) -> String {
-    let saved = t.input.saturating_sub(t.output);
+    let saved = t.net();
     let calls = plural(t.calls, "call");
     match saved {
         0 => format!("No change in tokens across {calls}"),
         1.. => format!(
-            "{} kept out of context · {} less · {calls}",
+            "{} saved net · {} less · {calls}",
             strong(&plural(saved, "token"), style),
-            crate::usage::reduction(t.input, t.output),
+            crate::usage::reduction(t.input, t.delivered()),
         ),
         _ => format!(
-            "{} added by filtering across {calls}",
-            strong(&plural(saved.saturating_neg(), "token"), style)
+            "{} · {calls}",
+            strong(
+                &format!("+{} more tokens", commas(saved.saturating_neg())),
+                style
+            )
         ),
     }
 }
@@ -122,7 +138,7 @@ pub fn demo(style: bool) -> Result<String, String> {
     let shown = 4;
     let lines = REPORT.lines().count();
     let mut text = format!(
-        "A build failed. Your agent would read {} lines of JSON:\n",
+        "SAMPLE · A build failed. Your agent would read {} lines of JSON:\n",
         commas(count(lines)?)
     );
     for line in REPORT.lines().take(shown) {
@@ -469,37 +485,45 @@ Picked by size and common name. Nothing was saved or sent.",
 /// Totals only. This is the view people share, so no names and no data.
 pub fn stats(recap: &Recap, retained: Stats, style: bool) -> String {
     let all = recap.all;
-    if all.calls == 0 {
-        return "Nothing counted yet.
-
-Filter a file or pipe (without --stateless), or install the Claude Code hook:
-  your-command | lyot --keep id,status
-  lyot hook install"
-            .into();
+    if all.calls == 0 && all.recovery_reads == 0 {
+        return "Nothing counted yet.\n\nTry lyot discover --days 7 or pipe a result into lyot try.".into();
     }
-    let mut text = format!(
-        "{}\n\n{}\n",
-        headline(all, style),
-        bars(all.input, all.output)
+    let mut text = format!("{}\n\n", headline(all, style));
+    let largest = all.input.max(all.delivered()).max(1);
+    for (label, n) in [
+        ("Original", all.input),
+        ("First view", all.output),
+        ("Recovered", all.recovered_tokens),
+        ("Total output", all.delivered()),
+    ] {
+        let width = (i128::from(n) * 32 / i128::from(largest)).max(i128::from(n > 0));
+        let bar = "#".repeat(usize::try_from(width).unwrap_or_default());
+        let _ = writeln!(text, "  {label:<13} {bar:<32} {:>14}", commas(n));
+    }
+    let _ = writeln!(
+        text,
+        "Gross cuts {} · {} · net saved {}",
+        commas(all.saved()),
+        plural(all.recovery_reads, "recovery read"),
+        commas(all.net())
     );
     let row = |name: &str, t: Tally| {
         vec![
             name.to_owned(),
             commas(t.calls),
-            commas(t.input),
-            commas(t.output),
-            commas(t.input.saturating_sub(t.output)),
-            crate::usage::reduction(t.input, t.output),
+            commas(t.saved()),
+            commas(t.recovered_tokens),
+            commas(t.net()),
         ]
     };
-    if recap.today == all {
+    if recap.today == all && recap.week == all {
         text.push_str("\nAll of it today (UTC).\n");
     } else {
         let _ = writeln!(
             text,
             "\n{}",
             table(
-                ["", "CALLS", "ORIGINAL", "FILTERED", "SAVED", "LESS"],
+                ["", "CALLS", "GROSS", "RECOVERED", "NET"],
                 &[
                     row("today (UTC)", recap.today),
                     row("last 7 days", recap.week),
@@ -512,19 +536,27 @@ Filter a file or pipe (without --stateless), or install the Claude Code hook:
         let format_rows: Vec<_> = recap
             .formats
             .iter()
-            .map(|f| row(&f.format, f.tally()))
+            .map(|f| {
+                vec![
+                    f.format.clone(),
+                    commas(f.calls),
+                    commas(f.input),
+                    commas(f.output),
+                    commas(f.tally().saved()),
+                ]
+            })
             .collect();
         let _ = writeln!(
             text,
             "\n{}",
             table(
-                ["FORMAT", "CALLS", "ORIGINAL", "FILTERED", "SAVED", "LESS"],
+                ["FORMAT", "CALLS", "ORIGINAL", "FILTERED", "GROSS"],
                 &format_rows,
             )
         );
     }
-    text.push_str("\nCounted on this machine by Lyot · lyot.dev");
-    // Piped totals cover history alone. Say so once the two differ.
+    text.push_str("\nLocal token estimate · observed reads only · model delivery unknown");
+    // Retained history may cover fewer calls than lifetime counters.
     let runs = i64::try_from(retained.runs).unwrap_or(i64::MAX);
     if runs != all.calls || retained.cached > 0 {
         let _ = write!(
@@ -534,7 +566,7 @@ Filter a file or pipe (without --stateless), or install the Claude Code hook:
             retained.cached
         );
     }
-    text.push_str("\nSave a shareable proof card: lyot stats --save");
+    text.push_str("\nlyot stats --by source    lyot stats --daily    lyot stats --save");
     text
 }
 
@@ -588,6 +620,7 @@ mod tests {
             calls,
             input,
             output,
+            ..Tally::default()
         }
     }
     const RETAINED: Stats = Stats {
@@ -732,7 +765,7 @@ mod tests {
             false,
         );
         fits(&first);
-        assert!(first.starts_with("17,581 tokens kept out of context · 99.6% less · 2 calls"));
+        assert!(first.starts_with("17,581 tokens saved net · 99.6% less · 2 calls"));
         assert!(first.contains("All of it today"));
         let big = tally(98_765_432, 987_654_321_098, 12_345_678_901);
         let later = stats(
@@ -748,10 +781,7 @@ mod tests {
         fits(&later);
         assert!(later.contains("last 7 days"));
         assert!(stats(&Recap::default(), RETAINED, false).starts_with("Nothing counted yet."));
-        assert_eq!(
-            headline(tally(1, 10, 13), false),
-            "3 tokens added by filtering across 1 call"
-        );
+        assert_eq!(headline(tally(1, 10, 13), false), "+3 more tokens · 1 call");
         assert_eq!(
             headline(tally(3, 5, 5), false),
             "No change in tokens across 3 calls"

@@ -7,6 +7,149 @@ use serde_json::{Value, json};
 use std::fmt::Write;
 
 #[derive(Debug, clap::Args)]
+pub struct StatsOptions {
+    /// Write an aggregate PNG. With no path use lyot-stats.png or a numbered copy.
+    #[arg(long, visible_alias="share", value_name="PATH", num_args=0..=1, group="view")]
+    save: Option<Option<std::path::PathBuf>>,
+    /// Replace a regular file at an explicit path.
+    #[arg(long, requires = "save")]
+    force: bool,
+    /// Break down all-time counts by local source name.
+    #[arg(long, value_parser=["source"], group="view")]
+    by: Option<String>,
+    /// Show daily totals in UTC.
+    #[arg(long, group = "view")]
+    daily: bool,
+    /// Include today and the preceding days (default 7, maximum 90).
+    #[arg(long, requires="daily",value_parser=clap::value_parser!(u32).range(1..=90))]
+    days: Option<u32>,
+    /// Clear usage counters. Keep history and profiles.
+    #[arg(long, group = "view")]
+    reset: bool,
+    /// Confirm --reset.
+    #[arg(long, requires = "reset")]
+    yes: bool,
+}
+
+pub fn reset(db: &Store, yes: bool, machine: bool) -> Result<String, String> {
+    if !yes {
+        return Err("This removes local lifetime token counters. Pass --yes to confirm. History and profiles remain.".into());
+    }
+    db.reset_usage()?;
+    crate::encoded(&json!({"local_usage_cleared":true}), machine)
+}
+
+fn metrics(t: Tally) -> Value {
+    json!({
+        "calls":t.calls,"input":t.input,"output":t.output,
+        "gross_saved_tokens":t.saved(),"recovered_tokens":t.recovered_tokens,
+        "recovery_reads":t.recovery_reads,"net_saved_tokens":t.net(),
+        "net_reduction":reduction(t.input,t.delivered()),
+    })
+}
+
+pub fn summary(recap: &crate::store::Recap) -> Value {
+    let all = recap.all;
+    let mut result = metrics(all);
+    result["runs"] = json!(all.calls);
+    result["input_tokens"] = json!(all.input);
+    result["output_tokens"] = json!(all.output);
+    // Legacy fields describe initial filtering, before recovery.
+    result["saved_tokens"] = json!(all.saved());
+    result["reduction"] = json!(reduction(all.input, all.output));
+    result["all_time"] = metrics(all);
+    result["today"] = metrics(recap.today);
+    result["last_7_days"] = metrics(recap.week);
+    result["by_format"] = json!(recap.formats);
+    result["basis"] = json!(
+        "Local payload tokens. Only observed recovery reads included. Model delivery unknown."
+    );
+    result
+}
+
+impl StatsOptions {
+    pub fn local(&self, db: &Store, machine: bool) -> Result<String, String> {
+        if self.reset {
+            return reset(db, self.yes, machine);
+        }
+        if let Some(path) = &self.save {
+            return crate::stats_card::save(&db.recap()?, path.as_deref(), self.force, machine);
+        }
+        if self.daily || self.by.is_some() {
+            let mut rows = Vec::new();
+            let mut raw = Vec::new();
+            let mut add = |label: String, t: Tally, key: &str, value: Value| {
+                let mut m = metrics(t);
+                m[key] = value;
+                raw.push(m);
+                rows.push(vec![
+                    label,
+                    terminal::commas(t.calls),
+                    terminal::commas(t.input),
+                    terminal::commas(t.output),
+                    terminal::commas(t.saved()),
+                    terminal::commas(t.recovered_tokens),
+                    terminal::commas(t.net()),
+                ]);
+            };
+            let days = self.days.unwrap_or(7);
+            if self.daily {
+                for (index, (day, t)) in (0..days).rev().zip(db.daily(days)?) {
+                    let label = if index == 0 {
+                        "today".to_owned()
+                    } else {
+                        format!("-{index}d")
+                    };
+                    add(label, t, "day", json!(day));
+                }
+            } else {
+                for (source, t) in db.by_source()? {
+                    if !crate::valid_name(&source) {
+                        return Err("Invalid usage label.".into());
+                    }
+                    add(source.clone(), t, "name", json!(source));
+                }
+            }
+            if machine {
+                return crate::encoded(
+                    &if self.daily {
+                        json!({"days":days,"points":raw})
+                    } else {
+                        json!({"by":"source","rows":raw})
+                    },
+                    true,
+                );
+            }
+            if rows.is_empty() {
+                return Ok("Nothing counted yet. Try lyot discover.".into());
+            }
+            let column = if self.daily { "DAY (UTC)" } else { "SOURCE" };
+            return Ok(terminal::table(
+                [
+                    column,
+                    "CALLS",
+                    "INPUT",
+                    "VIEW",
+                    "GROSS",
+                    "RECOVERED",
+                    "NET",
+                ],
+                &rows,
+            ));
+        }
+        let recap = db.recap()?;
+        let retained = db.stats()?;
+        if terminal::attached() && !machine {
+            return Ok(terminal::stats(&recap, retained, terminal::styled()));
+        }
+        let mut result = summary(&recap);
+        result["cached"] = json!(retained.cached);
+        result["retained_runs"] = json!(retained.runs);
+        crate::encoded(&result, machine)
+    }
+}
+
+#[derive(Debug, clap::Args)]
 pub struct Options {
     /// Daily usage and revision events for one exact source, by UTC day.
     #[arg(long,value_name="SOURCE",conflicts_with_all=["query","offset","limit","sort"])]
@@ -73,7 +216,7 @@ Filter a file or pipe (without --stateless), or install the Claude Code hook:
         for row in rows {
             cells.push(cells_for(name(&row["name"])?, tally(row)?));
         }
-        let mut text = terminal::headline(totals, style);
+        let mut text = terminal::gross_headline(totals, style);
         let matching = data["total"].as_u64().ok_or("Invalid usage response.")?;
         if cells.is_empty() {
             if matching == 0 {
@@ -119,6 +262,7 @@ fn tally(row: &Value) -> Result<Tally, String> {
         calls: count("calls")?,
         input: count("input")?,
         output: count("output")?,
+        ..Tally::default()
     })
 }
 
@@ -175,7 +319,7 @@ fn calendar(data: &Value, style: bool) -> Result<String, String> {
         return Ok(text);
     }
     if total.calls > 0 {
-        let _ = writeln!(text, "{}", terminal::headline(total, style));
+        let _ = writeln!(text, "{}", terminal::gross_headline(total, style));
     }
     let _ = write!(
         text,
