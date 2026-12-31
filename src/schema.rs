@@ -206,7 +206,7 @@ pub fn unmatched(db: &Store, source: &str) -> Result<Option<String>, String> {
 pub fn execute(
     db: &Store,
     cmd: &Command,
-    hint: InputFormat,
+    hint: Option<InputFormat>,
     machine: bool,
 ) -> Result<String, String> {
     let source = match cmd {
@@ -246,6 +246,7 @@ pub fn execute(
         .as_ref()
         .ok_or("Profile not found. Use lyot profile update SOURCE first.")?
         .profile;
+    let hint = hint.unwrap_or(profile.input_format);
     if let Command::Learn {
         guard,
         expected,
@@ -255,9 +256,10 @@ pub fn execute(
     {
         check(stamp, Some(guard.unwrap_or(0)), *expected)?;
         let mut metadata = note(attribution, "learn")?;
-        let input = read_input()?;
-        let shape = engine::learn_shape_as(&input, profile, hint)?;
-        let sample = measure(&input, profile, hint)?;
+        let raw = read_input()?;
+        let input = crate::document(&raw, profile.mixed)?;
+        let shape = engine::learn_shape_as(input, profile, hint)?;
+        let sample = measure(input, profile, hint)?;
         metadata["sample"] = sample.clone();
         let mut result = db.install_guard(source, stamp, &shape, None, metadata)?;
         result["sample"] = sample;
@@ -272,10 +274,11 @@ pub fn execute(
             result["note"] = current.note;
         }
         Command::Diff { .. } => {
-            let input = read_input()?;
-            let actual = Shape::inspect_as(&input, hint)?;
+            let raw = read_input()?;
+            let input = crate::document(&raw, profile.mixed)?;
+            let actual = Shape::inspect_rows(input, hint, profile)?;
             let drift = current.shape.diff(&actual);
-            let tokens = measure(&input, profile, hint);
+            let tokens = measure(input, profile, hint);
             result["compatible"] = json!(drift.count == 0 && tokens.is_ok());
             result["observed"] = json!(actual.fingerprint()?);
             result["drift"] = json!(drift);
@@ -284,14 +287,13 @@ pub fn execute(
                 &current.shape,
                 &actual,
                 profile,
-                &input,
+                input,
                 hint
             ));
             match tokens {
                 Ok(sample) => {
                     if drift.count == 0 {
-                        result["smaller_view"] =
-                            json!(smaller_view(&input, profile, &sample, hint));
+                        result["smaller_view"] = json!(smaller_view(input, profile, &sample, hint));
                     }
                     result["sample"] = sample;
                 }
@@ -308,13 +310,14 @@ pub fn execute(
             ..
         } => {
             check(stamp, *guard, *expected)?;
-            let input = read_input()?;
-            let actual = Shape::inspect_as(&input, hint)?;
+            let raw = read_input()?;
+            let input = crate::document(&raw, profile.mixed)?;
+            let actual = Shape::inspect_rows(input, hint, profile)?;
             let (shape, fixed) = current
                 .shape
                 .rename(&actual, profile, from, to)
                 .map_err(|e| by_hand(e, source, stamp, profile, from, to))?;
-            let tokens = measure(&input, &fixed, hint)?;
+            let tokens = measure(input, &fixed, hint)?;
             if *apply {
                 let mut metadata = note(attribution, "repair")?;
                 metadata["mapping"] = json!({"from":from,"to":to});

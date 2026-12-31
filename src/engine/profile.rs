@@ -1,5 +1,8 @@
 //! Validate saved profiles even when no input is available for a preview.
-use super::select::{bare, readable};
+use super::{
+    InputFormat,
+    select::{bare, readable, sort_spec},
+};
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{Error, MapAccess, Visitor},
@@ -26,9 +29,21 @@ pub struct Profile {
     pub transform: BTreeMap<String, String>,
     pub tokenizer: String,
     pub max_tokens: Option<usize>,
-    /// Conditions that a record must meet, as FIELD=VALUE or FIELD!=VALUE.
+    /// Conditions that a record must meet, combined with AND.
     #[serde(rename = "where", skip_serializing_if = "Vec::is_empty")]
     pub wheres: Vec<String>,
+    #[serde(skip_serializing_if = "InputFormat::is_auto")]
+    pub input_format: InputFormat,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub count: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keys: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mixed: bool,
 }
 
 impl Default for Profile {
@@ -44,6 +59,12 @@ impl Default for Profile {
             rows: String::new(),
             max_tokens: None,
             wheres: Vec::new(),
+            input_format: InputFormat::Auto,
+            sort: None,
+            limit: None,
+            count: false,
+            keys: false,
+            mixed: false,
         }
     }
 }
@@ -99,6 +120,12 @@ impl<'de> Deserialize<'de> for Profile {
                         "tokenizer" => p.tokenizer = map.next_value()?,
                         "max_tokens" => p.max_tokens = map.next_value()?,
                         "where" => p.wheres = map.next_value()?,
+                        "input_format" => p.input_format = map.next_value()?,
+                        "limit" => p.limit = map.next_value()?,
+                        "sort" => p.sort = map.next_value()?,
+                        "count" => p.count = map.next_value()?,
+                        "keys" => p.keys = map.next_value()?,
+                        "mixed" => p.mixed = map.next_value()?,
                         _ => return Err(M::Error::custom("unknown profile field")),
                     }
                     seen.insert(key);
@@ -119,6 +146,10 @@ impl Profile {
             || !self.rename.is_empty()
             || !self.transform.is_empty()
             || !self.wheres.is_empty()
+            || self.limit.is_some()
+            || self.sort.is_some()
+            || self.count
+            || self.keys
     }
 
     fn selected(&self, key: &str) -> bool {
@@ -135,12 +166,6 @@ impl Profile {
 
     pub(super) fn renamed<'a>(&'a self, key: &str, name: &'a str) -> &'a str {
         Self::rule(&self.rename, key).map_or(name, String::as_str)
-    }
-
-    pub(super) fn retains(&self, key: &str) -> bool {
-        self.retain
-            .iter()
-            .any(|item| item == key || bare(item) == key)
     }
 }
 
@@ -169,6 +194,21 @@ pub fn validate(p: &Profile) -> Result<(), String> {
         return Err("Set a positive token budget or clear the limit.".into());
     }
     check_pointer(&p.rows)?;
+    if p.count && p.keys {
+        return Err("Choose either --count or --keys.".into());
+    }
+    if (p.keys || p.count) && !p.retain.is_empty() {
+        return Err("Cannot include retained values in --count or --keys.".into());
+    }
+    if p.limit == Some(0) {
+        return Err("Supply a positive integer (1 or greater) for --limit.".into());
+    }
+    if let Some(sort) = &p.sort {
+        sort_spec(sort)?;
+    }
+    if p.wheres.iter().any(|w| super::select::compound(w)) {
+        return Err("OR in --where is unsupported. Repeat --where for AND or quote literal text as a JSON string.".into());
+    }
     if p.wheres.len() > 16
         || p.wheres
             .iter()
@@ -241,7 +281,11 @@ pub fn validate(p: &Profile) -> Result<(), String> {
         return Err("Choose upper, lower or length as the transformation.".into());
     }
     if p.format == "chat"
-        && (!p.rows.is_empty()
+        && (p.sort.is_some()
+            || p.limit.is_some()
+            || p.count
+            || p.keys
+            || !p.rows.is_empty()
             || !p.wheres.is_empty()
             || !p.remove.is_empty()
             || !p.retain.is_empty()
@@ -260,7 +304,7 @@ pub fn validate(p: &Profile) -> Result<(), String> {
     Ok(())
 }
 
-pub const NO_CONDITION: &str = "Write --where as FIELD=VALUE or FIELD!=VALUE, up to 16 with any saved ones. Use jq for larger, smaller or computed.";
+pub const NO_CONDITION: &str = "Write --where as FIELD=VALUE or FIELD!=VALUE, FIELD~TEXT or a numeric comparison (>, >=, <, <=). Use up to 16 conditions.";
 pub const NO_SLASH: &str =
     "Start the JSON Pointer with a slash, like /checks. Leave it empty for the whole document.";
 

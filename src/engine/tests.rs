@@ -503,7 +503,7 @@ fn conditions_pick_records_and_never_guess() {
         // Nothing but nulls says nothing.
         (&["state=open"], "gone?"),
         (&["tags=a"], "id"),
-        (&["n>7"], "id"),
+        (&["n>seven"], "id"),
         (&["=7"], "id"),
         (&[r#"state="open"#], "id"),
     ] {
@@ -1242,4 +1242,124 @@ fn a_shape_knows_which_views_it_can_serve() {
     ] {
         assert_eq!(shape.serves(&profile(view)), fits, "{view}");
     }
+}
+
+#[test]
+fn exact_numeric_comparisons_handle_extreme_exponents_and_ids() {
+    for (value, condition) in [
+        ("0e9223372036854775808", "x=0"),
+        (
+            "-0e9999999999999999999999999999999999999999999999999",
+            "x=0",
+        ),
+        ("1e-9223372036854775808", "x=0.1e-9223372036854775807"),
+        ("9007199254740993", "x>9007199254740992"),
+        ("-1.0001", "x<-1"),
+        ("0", "x>=-0.0"),
+        ("7.5e2", "x<=750"),
+    ] {
+        let input = format!(r#"[{{"x":{value}}}]"#);
+        let p = Profile {
+            wheres: vec![condition.into()],
+            format: "compact".into(),
+            ..Profile::default()
+        };
+        assert_eq!(render(&input, &p).unwrap().text, input, "{condition}");
+    }
+    for bad in ["x>=abc", "a!=b OR x>3", "a=x||b=1", "n>"] {
+        let p = Profile {
+            wheres: vec![bad.into()],
+            ..Profile::default()
+        };
+        assert!(validate(&p).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn guard_checks_each_signal_occurrence_and_actual_retained_name() {
+    for (input, rules, field) in [
+        (
+            "{\"error\":{\"message\":\"first\"}}\n{\"error\":\"backend down\"}",
+            r#"{"keep":["error.message?"]}"#,
+            "error",
+        ),
+        (
+            r#"[{"id":1,"errors":[{"message":"first"},{"code":5}]}]"#,
+            r#"{"keep":["id","errors.message?"]}"#,
+            "errors",
+        ),
+        (
+            r#"[{"id":1,"has_more":true}]"#,
+            r#"{"keep":["id","has_more.value?"]}"#,
+            "has_more",
+        ),
+        (
+            r#"{"items":[{"id":1}],"error":"failed","error?":false}"#,
+            r#"{"rows":"/items","keep":["id"],"retain":["error?"]}"#,
+            "error",
+        ),
+        (
+            r#"[{"id":1,"error":null},{"id":2,"error":"failed"}]"#,
+            r#"{"where":["id=1"],"keep":["id","error"]}"#,
+            "error",
+        ),
+        (
+            r#"[{"id":1},{"id":2,"error":"failed"}]"#,
+            r#"{"limit":1}"#,
+            "error",
+        ),
+    ] {
+        let p = profile(rules);
+        let err = super::preview_guarded(input, &p).unwrap_err();
+        assert!(
+            err.starts_with(super::HIDES) && err.contains(field),
+            "{err}"
+        );
+        assert!(!err.contains("backend down"));
+    }
+    let collision = r#"{"items":[{"id":1}],"error":"failed","error?":false}"#;
+    let p = profile(r#"{"rows":"/items","keep":["id"],"retain":["error?"]}"#);
+    assert_eq!(render(collision, &p).unwrap().omitted, ["/error"]);
+    let ok = profile(r#"{"keep":["error.message?"]}"#);
+    assert!(super::preview_guarded(r#"[{"error":{"message":"first"}}]"#, &ok).is_ok());
+}
+
+#[test]
+fn exact_text_remains_distinct_from_numbers_and_booleans() {
+    let p = profile(r#"{"format":"compact","where":["n=10","flag=true"]}"#);
+    assert_eq!(
+        render(r#"[{"n":"10.0","flag":"TRUE"}]"#, &p).unwrap().text,
+        "[]"
+    );
+    let csv = "n,flag\n10.0,TRUE\n10,true\n";
+    assert_eq!(
+        render(csv, &p).unwrap().text,
+        r#"[{"flag":"TRUE","n":"10.0"},{"flag":"true","n":"10"}]"#
+    );
+    let quoted = profile(r#"{"format":"compact","where":["n=\"10\""]}"#);
+    assert_eq!(
+        render(csv, &quoted).unwrap().text,
+        r#"[{"flag":"true","n":"10"}]"#
+    );
+}
+
+#[test]
+fn query_rules_round_trip_and_validate_past_the_limit() {
+    let p = profile(
+        r#"{"input_format":"json","sort":"rank:desc","limit":1,"where":["rank>=1","email~@example.org"],"keep":["id"]}"#,
+    );
+    assert_eq!(
+        p,
+        serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap()
+    );
+    let data = r#"[{"id":1,"rank":2,"email":"a@example.org"},{"id":2,"rank":10,"email":"b@example.org"},{"id":3,"rank":10.0,"email":"c@example.org"}]"#;
+    let view = render(data, &p).unwrap();
+    assert_eq!(view.text, r#"[{"id":2}]"#);
+    assert!(view.warnings.iter().any(|s| s.contains("1 of 3 matched")));
+    assert!(render(&data.replace("\"id\":1", "\"uid\":1"), &p).is_err());
+    let count = Profile { count: true, ..p };
+    assert_eq!(render(data, &count).unwrap().text, "3");
+    let keys = profile(r#"{"keys":true}"#);
+    let out = render(r#"[{"a":{"z":"hidden"}},{"b":[{"c":true}]}]"#, &keys).unwrap();
+    assert_eq!(out.text, r#"["a.z","b.c"]"#);
 }

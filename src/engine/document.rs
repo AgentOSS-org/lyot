@@ -206,6 +206,45 @@ impl<'a> Node<'a> {
         Ok(node)
     }
 
+    /// XML folds one child into an object. YAML also unwraps a
+    /// one-document stream. Normalize the selected record set before
+    /// schema inspection as well as rendering, leaving exact lookups intact.
+    pub(super) fn parse_rows(
+        input: &'a str,
+        format: &str,
+        p: &super::Profile,
+    ) -> Result<Self, String> {
+        let mut doc = Self::parse(input)?;
+        let stream = format == "YAML"
+            && p.rows.is_empty()
+            && (!p.wheres.is_empty() || p.sort.is_some() || p.limit.is_some() || p.count);
+        if stream || format == "XML" && !p.rows.is_empty() {
+            let mut node = &mut doc;
+            for part in p.rows.split('/').skip(1) {
+                let key = part.replace("~1", "/").replace("~0", "~");
+                let next = match node {
+                    Self::Object(fields) => fields
+                        .0
+                        .iter_mut()
+                        .find(|(n, _)| *n.0 == key)
+                        .map(|(_, v)| v),
+                    Self::Array(items) => key
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|index| items.get_mut(index)),
+                    _ => None,
+                };
+                let Some(next) = next else { return Ok(doc) };
+                node = next;
+            }
+            if matches!(node, Self::Object(_)) {
+                let single = std::mem::replace(node, Self::Array(Vec::new()));
+                *node = Self::Array(vec![single]);
+            }
+        }
+        Ok(doc)
+    }
+
     fn read(p: &mut Jiter<'a>, depth: usize, reading: &mut Reading<'a>) -> Result<Self, String> {
         let kind = p.peek().map_err(|_| syntax(p))?;
         if (depth >= 64 && matches!(kind, Peek::Array | Peek::Object)) || reading.remaining == 0 {
@@ -311,47 +350,48 @@ impl<'a> Node<'a> {
     }
 }
 
-/// If `input` is newline-delimited JSON (two or more non-empty lines, each a standalone
-/// JSON object or array), wrap them into a single JSON array string within `INPUT_LIMIT`.
-/// Returns `None` in O(1) for single-line JSON and normal pretty-printed JSON.
-pub(super) fn jsonl_array(input: &str) -> Option<String> {
-    let mut non_empty = input.lines().map(str::trim).filter(|l| !l.is_empty());
-    let first = non_empty.next()?;
-    let second = non_empty.next()?;
-    let complete_line = |line: &str| {
-        (line.starts_with('{') && line.ends_with('}'))
-            || (line.starts_with('[') && line.ends_with(']'))
-    };
-    if !complete_line(first) || !complete_line(second) {
-        return None;
-    }
-    let mut lines = vec![first, second];
-    for line in non_empty {
-        if !complete_line(line) {
-            return None;
+/// Auto detection needs at least two complete object or array records.
+/// A forced stream accepts even one, using the same physical-line framing.
+pub(super) fn jsonl_array(input: &str, forced: bool) -> Result<Option<String>, String> {
+    let mut lines = input
+        .lines()
+        .enumerate()
+        .filter_map(|(i, line)| {
+            let line = line.trim();
+            (!line.is_empty()).then_some((i + 1, line))
+        })
+        .peekable();
+    let mut out = String::new();
+    while let Some((index, line)) = lines.next() {
+        if !forced && out.is_empty() && lines.peek().is_none() {
+            return Ok(None);
         }
-        lines.push(line);
-    }
-    let needed = 2 + lines.iter().map(|l| l.len()).sum::<usize>() + (lines.len() - 1) * 2;
-    if needed > super::INPUT_LIMIT {
-        return None;
-    }
-    for &line in &lines {
         let mut parser = Jiter::new(line.as_bytes());
-        if parser.next_skip().is_err() || parser.finish().is_err() {
-            return None;
+        if !line.starts_with(['{', '[']) || parser.next_skip().is_err() || parser.finish().is_err()
+        {
+            return if forced {
+                Err(format!(
+                    "Invalid JSONL at line {index}. Expected one complete JSON object or array per line."
+                ))
+            } else {
+                Ok(None)
+            };
         }
-    }
-    let mut out = String::with_capacity(needed);
-    out.push('[');
-    for (i, line) in lines.iter().enumerate() {
-        if i > 0 {
-            out.push_str(",\n");
+        out.push_str(if out.is_empty() { "[" } else { ",\n" });
+        if out.len() + line.len() + 1 > super::INPUT_LIMIT {
+            return Err(super::TOO_LARGE.into());
         }
         out.push_str(line);
     }
+    if out.is_empty() {
+        return if forced {
+            Err("Invalid JSONL. Input is empty.".into())
+        } else {
+            Ok(None)
+        };
+    }
     out.push(']');
-    Some(out)
+    Ok(Some(out))
 }
 
 fn syntax(p: &Jiter<'_>) -> String {

@@ -1,5 +1,5 @@
 use clap::{
-    Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand,
+    Arg, Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand,
     builder::{PossibleValue, PossibleValuesParser, TypedValueParser},
     error::{ContextKind, ErrorKind},
 };
@@ -32,6 +32,7 @@ fn input_formats() -> impl TypedValueParser<Value = lyot::engine::InputFormat> {
         PossibleValue::new("json"),
         PossibleValue::new("jsonl").alias("ndjson"),
         PossibleValue::new("yaml").alias("yml"),
+        PossibleValue::new("yaml-stream"),
         PossibleValue::new("xml"),
         PossibleValue::new("toml"),
         PossibleValue::new("csv"),
@@ -69,11 +70,15 @@ Agents & Maintenance:
 Filter Options:
       --keep <FIELDS>      Keep fields (commas, e.g. id,user.login,note?) [alias: --include]
       --rows <POINTER>     Select list by JSON Pointer (e.g. /items, /testcase)
-      --where <EXPR>       Filter rows (field=val or field!=val; repeat for AND)
+      --where <EXPR>       Compare with = != > >= < <= or ~ (contains). Repeat for AND
+      --sort <FIELD>       Stable sort by field (append :desc or use -FIELD)
+      --limit <N>          Show the first N matching rows
+      --count / --keys     Return total matches or list field paths without values
+      --mixed              Allow short status lines around data and show them on stderr
       --exclude <FIELDS>   Drop fields (commas)
       --retain <KEYS>      Keep top-level keys alongside selected rows
       --format <FORMAT>    Output format: auto, compact (json), table, lines
-      --input <FORMAT>     Force parser: auto, json, jsonl, yaml, xml, toml, csv, tsv
+      --input <FORMAT>     Parser: auto, json, jsonl, yaml, yaml-stream, xml, toml, csv, tsv
       --save <NAME>        Save this working filter as NAME (reuse as: lyot NAME)
 
 Output & Storage Options:
@@ -86,19 +91,16 @@ Output & Storage Options:
       --rules <FILE>       Apply a JSON profile file instead of stored rules
       --workspace <NAME>   Separate profiles and history (default: default)
       --tokenizer <NAME>   Token counter: o200k_base (default) or cl100k_base
-  -h, --help               Print help
-  -V, --version            Print version
+  -h, --help               Print help (-V, --version for version)
 
 Examples:
   lyot demo                                            # instant offline preview
-  lyot setup                                           # connect Claude Code & skills
   gh api repos/OWNER/REPO/actions/runs | lyot try      # inspect field token costs
   lyot --rows /testcase --keep @name,@time junit.xml   # filter XML, YAML, CSV, TOML
   lyot run -- gh pr list --json number,title           # wrap a command safely
 
-More commands: history, search, show, replay, raw, inspect, diff, benchmark, add,
-  remove, rename, transform, format, undo, reset, settings, reset-usage, doctor.
-  Run lyot <command> --help for details.";
+More (lyot <command> --help): history, search, show, replay, raw, inspect, diff,
+  benchmark, add, remove, rename, transform, format, undo, reset, settings, reset-usage, doctor.";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -170,10 +172,29 @@ pub struct Cli {
     /// Select records by JSON Pointer, e.g. /checks.
     #[arg(long, global = true, allow_hyphen_values = false)]
     pub rows: Option<String>,
-    /// Keep records where a field has this value, as in state=open or state!=open. Repeat to add
-    /// conditions. They join those of a saved filter.
+    /// Compare using = != > >= < <= or ~ (contains). Repeat for AND.
     #[arg(long = "where", global = true, value_name = "FIELD=VALUE")]
     pub wheres: Option<Vec<String>>,
+    /// Stable sort by a field, optionally descending with :desc or -FIELD.
+    #[arg(
+        long = "sort",
+        id = "row_sort",
+        allow_hyphen_values = true,
+        value_name = "FIELD"
+    )]
+    pub sort: Option<String>,
+    /// Return at most N matching records after sorting.
+    #[arg(long = "limit", value_name = "N")]
+    pub row_limit: Option<usize>,
+    /// Return the number of matching records before applying --limit.
+    #[arg(long, global = true)]
+    pub count: bool,
+    /// Return available field paths without values.
+    #[arg(long, global = true)]
+    pub keys: bool,
+    /// Allow short status lines around one document and print them on stderr.
+    #[arg(long, global = true)]
+    pub mixed: bool,
     /// Leave out these fields, separated by commas. Use note? for one that some records lack.
     #[arg(long, global = true, value_delimiter = ',')]
     pub exclude: Option<Vec<String>>,
@@ -183,6 +204,10 @@ pub struct Cli {
 }
 
 impl Cli {
+    pub fn queries(&self) -> bool {
+        self.sort.is_some() || self.row_limit.is_some() || self.count || self.keys
+    }
+
     /// Whether an option chooses which data to show, and not only how.
     pub fn selects(&self) -> bool {
         self.rows.is_some()
@@ -190,6 +215,7 @@ impl Cli {
             || self.exclude.is_some()
             || self.retain.is_some()
             || self.wheres.is_some()
+            || self.queries()
     }
 }
 
@@ -234,9 +260,19 @@ fn scoped_help(cmd: Command) -> Command {
                         | "self-update"
                 ),
                 "rows" if name == "try" => true,
+                "mixed" => matches!(name, "try" | "run"),
                 "input" => matches!(
                     name,
-                    "try" | "run" | "benchmark" | "replay" | "diff" | "present" | "show" | "learn"
+                    "try"
+                        | "run"
+                        | "benchmark"
+                        | "replay"
+                        | "diff"
+                        | "present"
+                        | "show"
+                        | "learn"
+                        | "repair"
+                        | "update"
                 ),
                 "stateless" => matches!(name, "run" | "resolve" | "benchmark"),
                 "cache_hours" => matches!(name, "run" | "present" | "hook-install" | "claude"),
@@ -251,17 +287,101 @@ fn scoped_help(cmd: Command) -> Command {
         .mut_subcommands(|sub| sub.defer(scoped_help))
 }
 
+// Clap propagates a global list by replacing earlier occurrences at
+// subcommand boundaries. Parse these as local copies instead and append
+// them in argv order. A query limit has its own scope too, separate from
+// history, search, usage and profile list pagination.
+const LISTS: [&str; 4] = ["keep", "exclude", "retain", "wheres"];
+
+fn command() -> Command {
+    let root = Cli::command().mut_args(|arg| {
+        if LISTS.contains(&arg.get_id().as_str()) {
+            arg.global(false)
+        } else {
+            arg
+        }
+    });
+    let options: Vec<_> = root
+        .get_arguments()
+        .filter(|a| {
+            LISTS.contains(&a.get_id().as_str())
+                || matches!(a.get_id().as_str(), "row_limit" | "row_sort")
+        })
+        .cloned()
+        .collect();
+    root.mut_subcommands(|sub| {
+        let sub = match sub.get_name() {
+            "run" | "resolve" | "demo" | "benchmark" | "replay" | "diff" => sub.args(&options),
+            "try" => sub.args(options.iter().cloned().map(|a| a.hide(true))),
+            "profile" => sub
+                .args(
+                    options
+                        .iter()
+                        .filter(|a| LISTS.contains(&a.get_id().as_str()))
+                        .cloned()
+                        .map(|a| a.hide(true)),
+                )
+                .mut_subcommands(|edit| {
+                    if edit.get_name() == "update" {
+                        edit.args(&options)
+                    } else {
+                        edit
+                    }
+                }),
+            _ => sub,
+        };
+        parses_lists(sub, &options).defer(scoped_help)
+    })
+}
+
+/// Every command still parses the lists, as it would a global option, so that
+/// a misplaced one is called not valid for the command and not unknown.
+fn parses_lists(cmd: Command, options: &[Arg]) -> Command {
+    let missing: Vec<_> = options
+        .iter()
+        .filter(|a| LISTS.contains(&a.get_id().as_str()))
+        .filter(|a| !cmd.get_arguments().any(|own| own.get_id() == a.get_id()))
+        .cloned()
+        .map(|a| a.hide(true))
+        .collect();
+    cmd.args(missing)
+        .mut_subcommands(|sub| parses_lists(sub, options))
+}
+
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, clap::Error> {
-    let mut matches = Cli::command()
-        .mut_subcommands(|sub| sub.defer(scoped_help))
-        .try_get_matches_from(args)?;
+    let mut matches = command().try_get_matches_from(args)?;
     let trailing = matches.index_of("name").is_some_and(|name| {
         ["rows", "keep", "exclude", "retain", "wheres"]
             .into_iter()
             .filter_map(|id| matches.index_of(id))
             .any(|option| option < name)
     });
+    let mut merged = LISTS.map(|id| {
+        matches
+            .remove_many::<String>(id)
+            .map(Iterator::collect::<Vec<_>>)
+    });
+    let mut limit = matches.remove_one::<usize>("row_limit");
+    let mut sort = matches.remove_one::<String>("row_sort");
+    let mut scope = &matches;
+    while let Some((_, next)) = scope.subcommand() {
+        for (list, id) in merged.iter_mut().zip(LISTS) {
+            if let Ok(Some(more)) = next.try_get_many::<String>(id) {
+                list.get_or_insert_default().extend(more.cloned());
+            }
+        }
+        if let Ok(Some(value)) = next.try_get_one::<usize>("row_limit") {
+            limit = Some(*value);
+        }
+        if let Ok(Some(value)) = next.try_get_one::<String>("row_sort") {
+            sort = Some(value.clone());
+        }
+        scope = next;
+    }
     let mut cli = Cli::from_arg_matches_mut(&mut matches)?;
+    [cli.keep, cli.exclude, cli.retain, cli.wheres] = merged;
+    cli.row_limit = limit;
+    cli.sort = sort;
     cli.trailing = trailing;
     Ok(cli)
 }
@@ -322,7 +442,7 @@ pub fn spelled_out(argv: &mut Vec<OsString>) -> Result<(), String> {
 /// The command being typed and the options that its help lists. View options
 /// parse everywhere, so the parser would suggest them for any command.
 fn typed(unknown: &str, argv: &[OsString]) -> (String, Vec<String>) {
-    let mut root = Cli::command().mut_subcommands(|sub| sub.defer(scoped_help));
+    let mut root = command();
     root.build();
     let mut cmd = &root;
     let mut name = "lyot".to_owned();
@@ -343,7 +463,7 @@ fn typed(unknown: &str, argv: &[OsString]) -> (String, Vec<String>) {
 
 /// What people and agents type from habit, the options that do the same here,
 /// and how. A guess only helps in a command that takes one of those options.
-const GUESSES: [(&[&str], &[&str], &str); 8] = [
+const GUESSES: [(&[&str], &[&str], &str); 7] = [
     (
         &["--select", "--fields", "--columns"],
         &["--keep"],
@@ -360,11 +480,6 @@ const GUESSES: [(&[&str], &[&str], &str); 8] = [
         &["-o", "--output", "-f"],
         &["--format"],
         "Use --format compact|table|lines|json.",
-    ),
-    (
-        &["--limit"],
-        &["--where"],
-        "Lyot does not limit rows; use --where, or pipe --format lines into head.",
     ),
     (
         &["--file"],

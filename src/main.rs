@@ -309,8 +309,33 @@ fn input_hint(opts: &Cli, path: Option<&Path>) -> engine::InputFormat {
         .unwrap_or(engine::InputFormat::Auto)
 }
 
-fn filtering(opts: &Cli) -> bool {
-    opts.selects() || opts.format.is_some() || opts.rules.is_some() || opts.input.is_some()
+/// Preserve the full source in the cache. Each time a parser sees just
+/// the inner document, show the removed status lines on stderr.
+fn document(input: &str, mixed: bool) -> Result<&str, String> {
+    if !mixed {
+        return Ok(input);
+    }
+    let span = engine::mixed_document(input)?;
+    for (side, lines) in [
+        ("before", &input[..span.start]),
+        ("after", &input[span.end..]),
+    ] {
+        for line in lines.lines().filter(|s| !s.trim().is_empty()) {
+            let mut safe = String::new();
+            for c in line.chars() {
+                if engine::unsafe_char(c) {
+                    safe.extend(c.escape_default());
+                } else {
+                    safe.push(c);
+                }
+            }
+            let _ = writeln!(
+                io::stderr().lock(),
+                "Note: --mixed removed {side} document: {safe}"
+            );
+        }
+    }
+    Ok(&input[span])
 }
 
 enum Positional {
@@ -319,13 +344,8 @@ enum Positional {
     File(String, std::path::PathBuf),
 }
 
-/// `lyot --keep name result` reads result as a source. Without a saved filter
-/// of that name it is almost surely a field, and dropping it in silence would
-/// hide it. With one it can be either, and only the input can tell, so this
-/// returns the input if it had to read it. If an existing file is named along
-/// with filter options, read that file directly instead of forcing shell
-/// redirection. Before the options, as in `lyot ci --keep name`, a word with
-/// piped stdin still labels the input.
+/// A saved filter takes precedence. Otherwise an existing file is
+/// always read regardless of argument order or piped input.
 fn check_positional(opts: &Cli, db: Option<&Store>) -> Result<Positional, String> {
     let Some(name) = opts.name.as_deref() else {
         return Ok(Positional::None);
@@ -345,28 +365,12 @@ fn check_positional(opts: &Cli, db: Option<&Store>) -> Result<Positional, String
             return Ok(Positional::Stdin(input));
         }
     }
-    if Path::new(name).is_file() {
-        if filtering(opts) {
-            if opts.trailing
-                || !valid_name(name)
-                || opts.source.is_some()
-                || io::stdin().is_terminal()
-            {
-                let path = Path::new(name);
-                return Ok(Positional::File(read_file(path)?, path.to_path_buf()));
-            }
-            return match read_input() {
-                Ok(input) => Ok(Positional::Stdin(input)),
-                Err(e) if e.starts_with(NO_INPUT) => {
-                    let path = Path::new(name);
-                    Ok(Positional::File(read_file(path)?, path.to_path_buf()))
-                }
-                Err(e) => Err(e),
-            };
-        }
-        if let Some(error) = is_file(opts, name) {
-            return Err(error);
-        }
+    let path = Path::new(name);
+    if path.is_file() {
+        return Ok(Positional::File(read_file(path)?, path.to_path_buf()));
+    }
+    if name.contains(['/', '\\']) {
+        return Err("No file has that name. Check the path.".into());
     }
     if opts.rules.is_some() {
         return Ok(Positional::None);
@@ -584,21 +588,25 @@ fn filter(
             name.and_then(|n| is_file(opts, n)).unwrap_or(e)
         })?,
     };
-    let hint = input_hint(opts, file_path);
+    let hint = opts
+        .input
+        .or_else(|| file_path.and_then(engine::InputFormat::from_extension))
+        .unwrap_or(profile.input_format);
+    let data = document(&input, profile.mixed)?;
     // Only history, --stats and --json show how large the input was.
     let render = if db.is_some() || opts.stats || opts.json {
         engine::guarded_as
     } else {
         engine::guarded_unmeasured_as
     };
-    let out = render(
-        &input,
+    let mut out = render(
+        data,
         profile,
         resolution.guard.as_ref().map(|g| &g.shape),
         hint,
     )
     .map_err(|e| {
-        let mut text = explain_drift_as(&input, profile, e, source, hint);
+        let mut text = explain_drift_as(data, profile, e, source, hint);
         if text.contains('\n') && resolution.version.is_some() {
             let _ = write!(
                 text,
@@ -610,6 +618,9 @@ fn filter(
         }
         text
     })?;
+    if data.len() != input.len() && out.input_tokens != 0 {
+        out.input_tokens = engine::tokens(&input, &profile.tokenizer)?;
+    }
     if resolution.guard.is_none()
         && resolution.inferred()
         && resolution.version.is_some()
@@ -629,7 +640,15 @@ fn filter(
             )
         })
         .transpose()?;
-    let kept = saving.map(|(db, name, before)| save(db, name, profile, before));
+    let kept = saving.map(|(db, name, before)| {
+        let mut saved = profile.clone();
+        saved.input_format = if hint == engine::InputFormat::Auto {
+            engine::InputFormat::from_label(out.input_format).unwrap_or(hint)
+        } else {
+            hint
+        };
+        save(db, name, &saved, before)
+    });
     let kept = kept.transpose()?;
     if let Some(kept) = kept.as_ref().filter(|_| !opts.json) {
         let _ = writeln!(io::stderr().lock(), "{}", kept.receipt(opts));
@@ -664,7 +683,7 @@ fn alternatives(opts: &Cli, input: &str, p: &Profile, full: bool) -> Result<Stri
     if full && !opts.json {
         return Err("Use --include-text together with --json.".into());
     }
-    let hint = input_hint(opts, None);
+    let hint = opts.input.unwrap_or(p.input_format);
     let alternatives =
         engine::benchmark_as(input, p, hint).map_err(|e| explain_as(input, p, e, hint))?;
     if opts.json {
@@ -813,11 +832,23 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         || opts.tokenizer.is_some()
         || opts.max_tokens.is_some();
     let measuring = matches!(&opts.command, Some(Action::Try { .. }));
+    if opts.mixed
+        && !matches!(
+            opts.command,
+            None | Some(Action::Run { .. } | Action::Try { .. })
+        )
+    {
+        return Err("Use --mixed on a filter, run or try.".into());
+    }
     let more = opts.keep.is_some()
         || opts.exclude.is_some()
         || opts.retain.is_some()
         || opts.wheres.is_some()
-        || overriding && !opts.selects();
+        || opts.queries()
+        || opts.max_tokens.is_some()
+        || opts.format.is_some()
+        || opts.rules.is_some()
+        || opts.tokenizer.is_some();
     if measuring && more {
         return Err("lyot try measures every field, so --rows is the only view option it takes. Use the others on the filter it suggests.".into());
     }
@@ -856,6 +887,9 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                     }
                     | Action::Diff { other: None, .. }
                     | Action::Show { .. }
+                    | Action::Profile {
+                        action: Edit::Update(_)
+                    }
                     | Action::Present { .. }
                     | Action::Schema {
                         action: schema::Command::Learn { .. }
@@ -880,9 +914,8 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 .into(),
         );
     }
-    let file_arg = opts.command.is_none()
-        && filtering(opts)
-        && opts.name.as_deref().is_some_and(|n| Path::new(n).is_file());
+    let file_arg =
+        opts.command.is_none() && opts.name.as_deref().is_some_and(|n| Path::new(n).is_file());
     if opts.name.is_some() && opts.source.is_some() && !file_arg {
         return Err("Name the source once, either as a positional name or --source.".into());
     }
@@ -970,7 +1003,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 None => read_input()?,
             };
             let hint = input_hint(opts, file);
-            let mut costs = engine::costs_as(&input, rows, hint)?;
+            let mut costs = engine::costs_as(document(&input, opts.mixed)?, rows, hint)?;
             if let Some(filter) = &mut costs.suggestion
                 && (opts.stateless || !Store::untouched(&workspace, "stdin"))
             {
@@ -1065,7 +1098,12 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             if resolution.blocked() {
                 return Err("Name the saved view with --source before benchmarking.".into());
             }
-            return alternatives(opts, &read_input()?, &resolution.profile, *include_text);
+            return alternatives(
+                opts,
+                document(&read_input()?, resolution.profile.mixed)?,
+                &resolution.profile,
+                *include_text,
+            );
         }
         Some(cmd) => cmd,
     };
@@ -1073,7 +1111,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
     match command {
         Action::Present {source, introduce} => agent::present(opts,db,source,*introduce),
         Action::More {id} => agent::more(db,id.as_deref(),machine),
-        Action::Schema{ action }=>schema::execute(db,action,input_hint(opts, None),machine),
+        Action::Schema{ action }=>schema::execute(db,action,opts.input,machine),
         Action::History { limit, since } => recent(opts, db, None, *limit, since.as_deref()),
         Action::Search {
             query,
@@ -1088,7 +1126,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 );
             }
             let saved = db.get(id, false)?;
-            let value = engine::extract_as(&saved.input, field, input_hint(opts, None))?;
+            let value = engine::extract_as(document(&saved.input, saved.profile.mixed)?, field, opts.input.unwrap_or_else(|| saved.parser()))?;
             db.lookup(id, field)?;
             Ok(value)
         }
@@ -1207,14 +1245,15 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         }
         Action::Replay { id, original } => {
             let s = db.get(id, false)?;
+            let data = document(&s.input, s.profile.mixed)?;
             if *original {
                 return view(opts, &s.entry.source, s.output, None, None);
             }
-            let hint = input_hint(opts, None);
+            let hint = opts.input.unwrap_or_else(|| s.parser());
             let snap=db.snapshot(&s.entry.source)?;
             let p=profiles::apply(opts,snap.profile.map(|n|n.profile).unwrap_or_default())?;
-            let out=engine::guarded_as(&s.input,&p,snap.guard.as_ref().map(|g|&g.shape),hint)
-                .map_err(|e|explain_drift_as(&s.input,&p,e,&s.entry.source,hint))?;
+            let out=engine::guarded_as(data,&p,snap.guard.as_ref().map(|g|&g.shape),hint)
+                .map_err(|e|explain_drift_as(data,&p,e,&s.entry.source,hint))?;
             view(opts, &s.entry.source,out, None, None)
         }
         Action::Diff { id, other } => {
@@ -1223,7 +1262,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 db.get(next, false)?.output
             } else {
                 let p = profiles::apply(opts, profiles::current(Some(db), &first.entry.source)?)?;
-                engine::guarded_as(&first.input, &p, None, input_hint(opts, None))?
+                engine::guarded_as(document(&first.input, first.profile.mixed)?, &p, None, opts.input.unwrap_or_else(|| first.parser()))?
             };
             if machine {
                 encoded(&json!({"before":first.output,"after":second}), true)
@@ -1239,8 +1278,9 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         }
         Action::Benchmark { id: Some(id), include_text } => {
             let s = db.get(id, false)?;
-            let p = profiles::apply(opts, profiles::current(Some(db), &s.entry.source)?)?;
-            alternatives(opts, &s.input, &p, *include_text)
+            let mut p = profiles::apply(opts, profiles::current(Some(db), &s.entry.source)?)?;
+            p.input_format = s.parser();
+            alternatives(opts, document(&s.input, s.profile.mixed)?, &p, *include_text)
         }
         Action::Profile {action:Edit::Changes{source}}=>encoded(&db.latest_changes(source)?,machine),
         Action::Profile {
@@ -1318,6 +1358,8 @@ fn fail(
         || message.starts_with(engine::HIDES);
     let (code, exit) = if quoting {
         ("E_INVALID", 2)
+    } else if message.starts_with("YAML expansion is too complex") {
+        ("E_LIMIT", 2)
     } else if lower.starts_with("schema drift detected") {
         ("E_DRIFT", 2)
     } else if lower.starts_with("update failed") {

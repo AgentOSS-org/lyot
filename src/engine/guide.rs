@@ -51,7 +51,8 @@ impl From<String> for Found {
 
 fn look(input: &str, p: &Profile, hint: super::format::InputFormat) -> Option<Found> {
     let norm = super::format::normalize(input, hint).ok()?;
-    let doc = Node::parse(&norm.json).ok()?;
+    let xml = norm.format == super::Detected::Xml;
+    let doc = Node::parse_rows(&norm.json, norm.format.label(), p).ok()?;
     let Some(target) = doc.at(&p.rows) else {
         return Some(rows(&doc, &p.rows).into());
     };
@@ -64,8 +65,8 @@ fn look(input: &str, p: &Profile, hint: super::format::InputFormat) -> Option<Fo
         Node::Object(_) => std::slice::from_ref(target),
         _ => return None,
     };
-    let selection = Selection::new(p, records);
-    let conditions = Condition::all(p, records);
+    let selection = Selection::new(p, records, xml);
+    let conditions = Condition::all(p, records, xml);
     let gone = |c: &&Column<'_>| c.optional && !c.seen(records);
     let needed = conditions.iter().filter(|c| !c.marked);
     let tested = needed.clone().map(|c| &c.column);
@@ -128,7 +129,7 @@ fn look(input: &str, p: &Profile, hint: super::format::InputFormat) -> Option<Fo
 }
 
 /// Name optional fields that nothing in this input has. A typo looks the same.
-pub(super) fn unseen(doc: &Node<'_>, p: &Profile) -> Vec<String> {
+pub(super) fn unseen(doc: &Node<'_>, p: &Profile, xml: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut note = |place: &str, key: &str, so: &str, like: &[Node<'_>]| {
         let mut text = format!("No {place} has {}, so {so}.", quote(key));
@@ -149,12 +150,12 @@ pub(super) fn unseen(doc: &Node<'_>, p: &Profile) -> Vec<String> {
     if records.is_empty() {
         return out;
     }
-    for column in Selection::new(p, records).columns {
+    for column in Selection::new(p, records, xml).columns {
         if column.optional && !column.seen(records) {
             note("record here", column.path, "it shows null", records);
         }
     }
-    for condition in Condition::all(p, records) {
+    for condition in Condition::all(p, records, xml) {
         let column = condition.column;
         if condition.marked && !column.seen(records) {
             let so = "the condition reads it as null";
