@@ -1,16 +1,11 @@
 //! Shareable PNG proof card for `lyot stats --save [FILE]`.
 //! Draws real local token savings with zero source names, paths, or payload values.
 use crate::{
-    moment::{Key, Kit, Next, Rgb, Scene, Sheet, in_home, mix},
+    moment::{Rgb, Sheet, in_home, mix},
     terminal, usage,
 };
 use lyot::store::{FormatTally, Recap, Tally};
 use std::path::Path;
-
-const KIT: Kit = Kit {
-    product: "lyot",
-    font: include_bytes!("../assets/card-font.bin"),
-};
 
 const PAPER: Rgb = [10, 35, 30];
 const CREAM: Rgb = [255, 251, 234];
@@ -23,10 +18,10 @@ pub(crate) fn save(
     force: bool,
     machine: bool,
 ) -> Result<String, String> {
-    let mut card = StatsCard {
+    let card = StatsCard {
         recap: recap.clone(),
     };
-    let path = KIT.save_as(&mut card, path, "lyot-stats", force)?;
+    let path = card.picture().save_as(path, "lyot-stats", force)?;
     if machine {
         let mut result = usage::summary(recap);
         result["image"] = serde_json::json!(path.to_string_lossy());
@@ -117,8 +112,8 @@ impl StatsCard {
     }
 }
 
-impl Scene for StatsCard {
-    fn draw(&mut self, _seconds: f32) -> Sheet {
+impl StatsCard {
+    fn picture(&self) -> Sheet {
         let mut sheet = Sheet::new(PAPER);
         sheet.bold(2, 1, "lyot", MINT);
         sheet.text(7, 1, env!("CARGO_PKG_VERSION"), QUIET);
@@ -183,26 +178,6 @@ impl Scene for StatsCard {
         sheet.bold(2, 19, "lyot.dev", MINT);
         sheet.agentoss(CREAM, QUIET, PAPER);
         sheet
-    }
-
-    fn press(&mut self, _key: Key) -> Next {
-        Next::Leave(0)
-    }
-
-    fn finish(&mut self) {}
-
-    fn is_finished(&self) -> bool {
-        true
-    }
-
-    fn note(&mut self, _text: String) {}
-
-    fn picture(&mut self) -> Sheet {
-        self.draw(0.0)
-    }
-
-    fn words(&self) -> String {
-        terminal::headline(self.recap.all, false)
     }
 }
 

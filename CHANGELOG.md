@@ -1,8 +1,17 @@
 # Changes
 
-## [Unreleased]
+## [0.3.0] - 2026-12-31
+
+### Before you update
+
+- Existing hooks keep their custom settings. Updates skip the wizard. Run `lyot setup` to review defaults or `lyot init --status` to check existing connections.
+- If a saved filter shares a name with a new command, use `lyot profile apply NAME` in scripts.
+- Teams using the old shared server should stay on 0.1.7. Both installers still accept that version and install both binaries.
 
 ### New
+
+- **Guided setup.** The first terminal install opens a two-step review. Check the token threshold, retention and workspace, then choose which agents to connect. No new agent is selected by default. Use `lyot setup --non-interactive --json` for automation.
+- **Signed updates.** `lyot update` checks the release signatures, download checksum and new binary version before replacing your copy. Package manager installs show the appropriate upgrade command.
 
 - **`lyot init` connects your coding agents.** It finds them, shows what Lyot can do for each and sets up the ones you choose. Hooks now work with OpenCode, GitHub Copilot, Codex, Cursor, Antigravity, Grok Build, Gemini CLI, Devin, Amp and Cline CLI as well as Claude Code. Goose, Aider, Cline in an editor and Windsurf get guidance only, and `lyot init --status` says so. Take it all out with `lyot init --remove`. [How each one works](docs/agent.md#connect-your-agents).
 - **`lyot doctor --hook` tests your hooks.** It starts each one on a sample and shows whether it works and how long it takes.
@@ -23,7 +32,7 @@
 - **`--exclude user.email?` no longer lets that field through.** It is refused, as without the `?`.
 - **`--where`, `--keep`, `--exclude` and `--retain` before and after `run` add up.** The ones before it were lost.
 - **`--save FILE` never replaces a picture or anything else** unless you add `--force`, and never follows a link.
-- **"Enable both" in `lyot setup` keeps your own `--min-tokens` and `--cache-hours`.**
+- **Setup preserves custom hook options** and flags environment variables that override your choices.
 - **Other hooks stay.** `lyot hook install` and `lyot hook uninstall` could remove hooks that shared a group with Lyot's, or that only had `lyot` in their command. Now they change Lyot's own entry and nothing else, keep a copy of the file, and put back the same bytes when you uninstall.
 - **Savings for very large Claude Code results are honest.** When Claude Code moves a result to a file, Claude sees only a short preview. Lyot now counts from that preview, not from the whole file.
 - **`lyot replay ID --original` shows the card as the agent saw it.** It had the ID `0000000000000000`, so the commands on it didn't work.

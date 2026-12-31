@@ -11,9 +11,11 @@ use lyot::{engine, store};
 mod profiles;
 mod runner;
 mod schema;
+mod setup;
 mod skill_install;
 mod stats_card;
 mod terminal;
+mod tui;
 mod update;
 mod usage;
 use args::{Action, Cli, Edit};
@@ -818,6 +820,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             None | Some(
                 Action::Run { .. }
                     | Action::Present { .. }
+                    | Action::Setup(_)
                     | Action::Init(_)
                     | Action::Hook {
                         action: hook::Command::Install(_)
@@ -826,7 +829,8 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         )
     {
         return Err(
-            "Use --cache-hours only on a filter, run, present, init, or hook install.".into(),
+            "Use --cache-hours only on a filter, run, present, setup, init, or hook install."
+                .into(),
         );
     }
     let overriding = opts.selects()
@@ -904,7 +908,13 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
     {
         return Err("Use --input only with commands that parse input data.".into());
     }
-    let workspace = lyot::compat::workspace(opts.workspace.clone())?;
+    if let Some(Action::Setup(options)) = &opts.command {
+        if opts.stateless {
+            return Err("Setup needs local storage. Omit --stateless.".into());
+        }
+        return setup::run(options, opts).map_err(|e| format!("Setup failed: {e}"));
+    }
+    let workspace = setup::workspace(opts.workspace.clone())?;
     if !valid_name(&workspace) {
         return Err("Invalid workspace. Choose 1 to 96 letters, digits, dots, underscores or hyphens, starting with a letter or digit.".into());
     }
@@ -996,21 +1006,8 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             return view(opts, "demo", inbox, None, None);
         }
         Some(Action::Discover(scan)) => return scan.run(machine),
-        Some(Action::Hello {
-            installed_at,
-            save,
-            force,
-        }) => {
-            // Empty when a person gets the card itself, which main then plays.
-            return hello::text(
-                *installed_at,
-                save.as_ref().map(|p| p.as_deref()),
-                *force,
-                machine,
-            );
-        }
-        Some(Action::Setup) => {
-            return hello::setup_text(machine);
+        Some(Action::Hello { save, force, .. }) => {
+            return hello::text(save.as_ref().map(|p| p.as_deref()), *force, machine);
         }
         Some(Action::Try { file }) => {
             // A bare - means stdin, as in other tools. A file with that name is ./-
@@ -1056,8 +1053,12 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 machine,
             );
         }
-        Some(Action::Update { check }) => {
-            let done = update::run(*check, terminal::attached() && !machine)?;
+        Some(Action::Update {
+            check,
+            version,
+            force,
+        }) => {
+            let done = update::run(*check, version.as_deref(), *force, !machine)?;
             return if machine {
                 encoded(&done, true)
             } else {
@@ -1370,6 +1371,8 @@ fn fail(
         ("E_LIMIT", 2)
     } else if lower.starts_with("schema drift detected") {
         ("E_DRIFT", 2)
+    } else if lower.starts_with("setup failed") {
+        ("E_SETUP", 1)
     } else if lower.starts_with("update failed") {
         ("E_UPDATE", 1)
     } else if message.starts_with(NO_FILTER)
@@ -1466,7 +1469,7 @@ fn shortcuts(opts: &mut Cli) -> Result<(), String> {
             {
                 return Err("Use lyot profile apply NAME with stdin and a stored profile.".into());
             }
-            let workspace = lyot::compat::workspace(opts.workspace.clone())?;
+            let workspace = setup::workspace(opts.workspace.clone())?;
             if Store::open(&workspace)?.profile(&source)?.is_none() {
                 return Err("Profile not found. Check lyot profile list.".into());
             }
@@ -1491,7 +1494,7 @@ fn shortcuts(opts: &mut Cli) -> Result<(), String> {
 /// `init`, `wrap` and `discover` were free names for a saved filter until 0.3.0. If somebody has one
 /// and pipes data in, the name still means that filter.
 fn saved_name(command: &Action, opts: &Cli) -> Result<Option<&'static str>, String> {
-    let workspace = || lyot::compat::workspace(opts.workspace.clone());
+    let workspace = || setup::workspace(opts.workspace.clone());
     let old = match command {
         Action::Init(args) if args.bare() => "init",
         Action::Wrap { argv, .. } if argv.is_empty() => "wrap",
@@ -1528,7 +1531,8 @@ fn main() -> ExitCode {
         return code;
     }
     if (argv.len() == 1 && io::stdin().is_terminal()) || (argv.len() == 2 && argv[1] == "hook") {
-        argv.push("--help".into());
+        let setup = argv.len() == 1 && setup::first_run();
+        argv.push(if setup { "setup" } else { "--help" }.into());
     }
     if argv.len() == 3 && argv[1] == "help" && argv[2] == "--all" {
         let _ = io::stdout().lock().write_all(args::reference().as_bytes());
@@ -1604,20 +1608,6 @@ fn main() -> ExitCode {
             };
         }
     };
-    if let Some(Action::Hello { installed_at, .. }) = opts.command
-        && text.is_empty()
-    {
-        return hello::play(installed_at).map_or_else(
-            |_| report("Unable to show the card. Try lyot demo.", false, None),
-            ExitCode::from,
-        );
-    }
-    if matches!(opts.command, Some(Action::Setup)) && text.is_empty() {
-        return hello::play_setup().map_or_else(
-            |_| report("Unable to open setup. Try lyot hook install.", false, None),
-            ExitCode::from,
-        );
-    }
     if !text.ends_with('\n')
         && !matches!(
             opts.command,

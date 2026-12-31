@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import shlex
 import shutil
 import subprocess
 import sys
@@ -131,7 +130,7 @@ def main(root):
 
     text = run("update", changed=True)
     assert text.startswith(f"Updated Lyot from {HERE} to 99.10.0."), text
-    assert "releases/tag/v99.10.0" in text
+    assert "What's new: https://lyot.dev/changelog" in text
     assert "99.10.0" in lyot.read_text() and not server.exists()
     assert json.loads((folder / RECEIPT).read_text())["version"] == "v99.10.0"
     install(legacy_server=True)
@@ -222,17 +221,22 @@ def main(root):
     install()
     release.publish("99.10.0", starts=False)
     text = run("update", code=1)
-    assert text == "E_UPDATE  Update failed: Lyot v99.10.0 does not start on this computer. Nothing changed.\n", text
+    assert text.endswith("E_UPDATE  Update failed: Lyot v99.10.0 does not start on this computer. Nothing changed.\n"), text
     print("PASS a release that does not start here is not put in place")
 
     install()
     release.publish("99.10.0", says="broken")
-    text = run("update", code=1, changed=True)
-    assert "does not start here" in text and f"--version {HERE}" in text, text
-    # The way back is a command to copy. A shell has to read the folder in it as one word.
-    back = shlex.split(text.split("Go back with: ")[1])
-    assert back[back.index("--bin-dir") + 1] == str(folder) and back[-2:] == ["--version", HERE], back
-    print("PASS a release that says the wrong version names the way back")
+    text = run("update", code=1)
+    assert "does not start" in text and "Nothing changed" in text, text
+    print("PASS a release that says the wrong version leaves both files intact")
+
+    release.publish(HERE)
+    assert json.loads(run("update", "--force", "--json", changed=True))["updated"]
+    install()
+    release.publish("0.2.0")
+    run("update", "--version", "v0.2.0", changed=True)
+    assert "0.2.0" in lyot.read_text()
+    print("PASS explicit pin and forced reinstall")
 
 
 if __name__ == "__main__":

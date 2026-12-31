@@ -482,11 +482,11 @@ fn growth_and_samples_are_labelled() {
 }
 
 #[test]
-fn help_fits_the_screen_and_preserves_installer_probe() {
+fn help_fits_a_short_terminal_and_links_to_all_commands() {
     let lab = Lab::new();
     let help = lab.ok(&["--help"], "");
-    assert!(help.lines().all(|l| l.chars().count() <= 80) && help.lines().count() < 24);
-    assert!(help.lines().any(|l| l.starts_with("  hello ")));
+    assert!(help.lines().all(|l| l.chars().count() <= 80) && help.lines().count() <= 18);
+    assert!(help.contains("Get Started:") && help.contains("Manage:") && help.contains("setup"));
     for name in ["init", "try", "stats", "discover", "replay"] {
         assert!(help.contains(name));
     }

@@ -42,25 +42,21 @@ fn input_formats() -> impl TypedValueParser<Value = lyot::engine::InputFormat> {
 }
 
 const ROOT_HELP: &str = "\
-Lyot filters structured data locally before your agent reads it.
+Lyot filters large tool results locally before your coding agent reads them.
+Usage: lyot [OPTIONS] [SOURCE|FILE]   or   lyot COMMAND [ARGS]
 
-Usage: lyot [OPTIONS] [SOURCE|FILE]
-       lyot [OPTIONS] <COMMAND> [ARGS]...
+Get Started:
+  setup          Review your settings and choose which agents to connect
+  discover       Find costly tool results in past sessions
+  try FILE       See what each field costs in tokens
+  demo           Try a sample build report
+  Filter a pipe  your-command | lyot --keep id,status --stats
 
-Start here
-  init      Connect an agent        lyot init -g --agent claude
-  try       Find costly fields      your-command | lyot try
-  stats     See net token savings   lyot stats --share
-  discover  Estimate past savings   lyot discover --days 7
-
-Filter and recover
-  your-command | lyot --keep id,status --stats
-  lyot --rows /items --where state=open --keep id report.json
-  lyot run --keep id -- PROGRAM ARGS
-  lyot replay ID --keep id      Also --path /0/id, --raw, --original, --info
-
-  hello     Interactive setup and hook settings. Try lyot demo offline.
-  --json    Machine output          --stateless    Skip local storage
+Manage:
+  init           Connect agents or check hooks with lyot init --status
+  stats          See how many tokens you saved
+  replay ID      Read a saved result again
+  update         Check for and install a signed release
 
 Use lyot help --all for all commands or lyot COMMAND --help for options.";
 
@@ -97,7 +93,7 @@ pub struct Cli {
         value_name = "SOURCE"
     )]
     pub source: Option<String>,
-    /// Separate data and profiles. Defaults to LYOT_WORKSPACE or default.
+    /// Separate data and profiles. Defaults to LYOT_WORKSPACE, your setup choice, or default.
     #[arg(long, global = true)]
     pub workspace: Option<String>,
     /// Do not read or write any database.
@@ -277,7 +273,6 @@ fn scoped_help(cmd: Command) -> Command {
                         | "hello"
                         | "init"
                         | "coverage"
-                        | "setup"
                         | "try"
                         | "hook"
                         | "hook-install"
@@ -307,7 +302,14 @@ fn scoped_help(cmd: Command) -> Command {
                 "stateless" => matches!(name, "run" | "resolve" | "benchmark"),
                 "cache_hours" => matches!(
                     name,
-                    "apply" | "run" | "present" | "hook-install" | "claude" | "init" | "wrap"
+                    "apply"
+                        | "run"
+                        | "present"
+                        | "hook-install"
+                        | "claude"
+                        | "init"
+                        | "setup"
+                        | "wrap"
                 ),
                 "stats" => matches!(name, "run" | "demo" | "replay" | "apply"),
                 _ => matches!(
@@ -777,12 +779,7 @@ Use --stateless on a filter to skip counting."
 you get both: the build report under report and the sample under output."
     )]
     Demo,
-    /// Interactive welcome tour, agent setup, and quickstart guide.
-    #[command(
-        after_help = "Keys: 1-4 toggle fields, s saves a PNG card, c copies summary text,
-Enter steps into interactive agent setup and quickstart, q exits.
-In a pipe or a small window it prints the text summary instead."
-    )]
+    /// Show the sample savings as text or save a picture.
     Hello {
         #[arg(long, value_name = "UNIX_MILLISECONDS", hide = true)]
         installed_at: Option<u64>,
@@ -793,13 +790,12 @@ In a pipe or a small window it prints the text summary instead."
         #[arg(long, requires = "save")]
         force: bool,
     },
-    /// Interactive setup to connect Lyot to Claude Code and coding agent skills.
+    /// Review local settings and choose which agents to connect.
     #[command(
-        after_help = "Opens an interactive checklist to toggle the Claude Code PostToolUse hook
-and install the short agent skill for Claude Code, Codex, Cursor, OpenCode,
-Gemini CLI, and Antigravity. In a pipe or with --json, prints current status."
+        after_help = "In a pipe, setup only reports settings unless you pass --non-interactive.
+Example: lyot setup --non-interactive --min-tokens 3000 --cache-hours 1 --workspace work --agent codex --json"
     )]
-    Setup,
+    Setup(crate::setup::Options),
     /// Learn, compare or repair a local input schema for a named profile.
     Schema {
         #[command(subcommand)]
@@ -816,6 +812,12 @@ To see what is new without installing it, use lyot update --check"
         /// Only report whether a newer version exists.
         #[arg(long)]
         check: bool,
+        /// Install this signed release, including a previous version.
+        #[arg(long, value_name = "TAG")]
+        version: Option<String>,
+        /// Reinstall even if this version is already in place.
+        #[arg(long, conflicts_with = "check")]
+        force: bool,
     },
 
     /// Host hook for authorized JSON. Return original bytes if the view costs as much.
@@ -1138,5 +1140,16 @@ mod tests {
         // What belongs to the wrapped program stays as typed.
         let run = Cli::try_parse_from(["lyot", "run", "--", "gh", "--format", "json"]);
         assert!(run.expect("run").format.is_none());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn short_help_links_to_a_complete_reference() {
+    assert!(ROOT_HELP.lines().count() <= 18);
+    let full = reference();
+    for cmd in Cli::command().get_subcommands() {
+        let description = cmd.get_about().map(ToString::to_string).unwrap_or_default();
+        assert!(full.contains(&format!("  {:14} {}", cmd.get_name(), description)));
     }
 }

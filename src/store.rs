@@ -276,10 +276,34 @@ impl Store {
     /// Check for a legacy command-name collision without opening a writable
     /// workspace, migrating a schema, expiring records or creating sidecars.
     pub fn has_profile_readonly(workspace: &str, name: &str) -> Result<bool> {
+        let Some(db) = Self::peek(workspace)? else {
+            return Ok(false);
+        };
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM revisions WHERE source=?1)",
+            [name],
+            |r| r.get(0),
+        )
+        .checked()
+    }
+
+    /// Setup must distinguish a new workspace from an inaccessible or corrupt one, without creating it.
+    pub fn workspace_runs(workspace: &str) -> Result<Option<usize>> {
+        let Some(db) = Self::peek(workspace)? else {
+            return Ok(None);
+        };
+        db.query_row("SELECT COUNT(*) FROM events", [], |r| r.get::<_, i64>(0))
+            .checked()?
+            .try_into()
+            .map(Some)
+            .map_err(|_| "Invalid workspace count.".into())
+    }
+
+    fn peek(workspace: &str) -> Result<Option<Connection>> {
         label(workspace)?;
         let home = files::home()?;
         if !files::probe(&home, workspace)? {
-            return Ok(false);
+            return Ok(None);
         }
         // A hook can leave committed revisions in the WAL. Use a real
         // read-only connection in that case, without the Store startup
@@ -304,11 +328,6 @@ impl Store {
         } else {
             readonly_snapshot(&path)?
         };
-        db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM revisions WHERE source=?1)",
-            [name],
-            |r| r.get(0),
-        )
-        .checked()
+        Ok(Some(db))
     }
 }

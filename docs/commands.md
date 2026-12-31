@@ -1,10 +1,24 @@
 # Command reference
 
-On macOS and Linux the installer puts `lyot` in `~/.local/bin`. If your shell can't find it, run `export PATH="$HOME/.local/bin:$PATH"` and add that line to your shell's startup file. On Windows, see [Use Lyot on Windows](client.md#use-lyot-on-windows). Commands below that read `examples/` need a source checkout. From an extracted archive use `./lyot`. With no arguments, Lyot shows help on a terminal and filters redirected or piped JSON. Append `--help` to a command, including nested commands such as `lyot profile update --help`. Shell scripts should check the exit code. The normal output is the selected text alone. `--stats` prints a summary to stderr. An opted-in cache run also prints its ID on stderr unless JSON mode is selected.
+On macOS and Linux the installer puts `lyot` in `~/.local/bin`. If your shell can't find it, run `export PATH="$HOME/.local/bin:$PATH"` and add that line to your shell's startup file. On Windows, see [Use Lyot on Windows](client.md#use-lyot-on-windows). Commands below that read `examples/` need a source checkout. From an extracted archive use `./lyot`. With no arguments on an interactive terminal, Lyot opens setup on first use and shows help once configured. Redirected and piped input still goes straight to the filter. Run `lyot help --all` for the full reference. Append `--help` to a command, including nested commands such as `lyot profile update --help`. Shell scripts should check the exit code. The normal output is the selected text alone. `--stats` prints a summary to stderr. An opted-in cache run also prints its ID on stderr unless JSON mode is selected.
 
 For [automatic agent views](agent.md), `lyot present SOURCE` handles one authorized JSON result on stdin. It emits no cache banner. Use `--json` for a private host receipt and `--introduce` for a savings-funded hint. Use `lyot more [ID]` on demand. The short skill is available with `lyot skill` and its reference with `lyot skill --full`. `lyot skill install` puts the short one where your agents look for it, `lyot skill status` shows whether each copy is current and `lyot skill uninstall` removes it. They take `--agent`, `--project` and `--json`, and the two that change files also take `--dry-run` and `--force`. Existing stdin sources called present or more can use `--source present` or `--source more`.
 
-Lyot is a single local binary (`lyot`) covering multi-format filtering (JSON, JSONL, YAML, XML, TOML, CSV, TSV), local profiles, schema guards, Claude Code hooks, and persistent token-savings stats.
+Lyot is a single local binary (`lyot`) covering multi-format filtering (JSON, JSONL, YAML, XML, TOML, CSV, TSV), local profiles, schema guards, hooks for coding agents and local token savings.
+
+## Set up Lyot
+
+Run `lyot setup` to review the token threshold, cache lifetime and workspace. Move with the arrow keys and press Enter to edit or confirm. On the second screen press Space to choose agents, Enter to finish or Esc to return to your settings. Run `lyot init --status` to inspect connections and `lyot init` for agent-specific setup.
+
+```sh
+lyot setup --json
+lyot setup --non-interactive --min-tokens 5000 --cache-hours 2 --workspace work --json
+lyot setup --non-interactive --agent claude,codex --json
+```
+
+The first command reports current settings without writing. The second saves defaults without connecting agents. The third explicitly connects two agents. The installer skips setup in CI, in a plain terminal, with `NO_COLOR=1` or when given `--no-run-demo`.
+
+Lyot saves defaults in `~/.config/lyot/config.toml` or under `$XDG_CONFIG_HOME/lyot`. It keeps explicit settings in existing hook commands. Check `LYOT_HOOK_MIN_TOKENS`, `LYOT_CACHE_HOURS` and `LYOT_WORKSPACE` if the effective values differ from your saved defaults. `CLAUDE_CONFIG_DIR` selects Claude Code’s settings folder.
 
 ## Filter your own JSON
 
@@ -261,7 +275,7 @@ lyot update --check
 lyot update
 ```
 
-`lyot update` works on copies that came from `install.sh` or `install.ps1`. It leaves any other copy alone and tells you how to update it. For its own copies it asks get.lyot.dev for the signed release list, verifies the signature with the keys built into your copy, and replaces `lyot` safely. It never installs an older version. If a download or a check fails, your copy stays as it was. Filters, usage stats, and history are not touched. Run `lyot skill install` again afterwards if you keep the skill in your agent's folder.
+`lyot update` works on copies that came from `install.sh` or `install.ps1`. It leaves any other copy alone and tells you how to update it. For its own copies it asks get.lyot.dev for the signed release list, verifies the signature with the keys built into your copy, and replaces `lyot` safely. It verifies both signed manifests, the SHA-256 digest and the executable version. Only an explicit pin such as `lyot update --version 0.1.7` can install an older version. If a download or a check fails, your copy stays as it was. Filters, usage stats, and history are not touched. Run `lyot skill install` again afterwards if you keep the skill in your agent's folder.
 
 These are the only `lyot` commands that contact get.lyot.dev, and nothing runs them for you. The request names the version being fetched and carries no data about you or your workspace. With `--json` you get `installed`, `latest`, `available` and `updated`. A failure exits 1 with `E_UPDATE`.
 

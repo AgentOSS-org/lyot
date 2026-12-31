@@ -228,27 +228,6 @@ fn each(
     }
 }
 
-/// Check whether Lyot's user-level Claude Code hook is currently installed.
-pub fn is_installed() -> Result<bool, String> {
-    let env = Env::real()?;
-    let harness = harnesses::by_id("claude").ok_or("Unknown agent.")?;
-    let look = harness.look(&env, &harness.place(&env, false), false)?;
-    Ok(look.state != State::Absent)
-}
-
-/// Install or uninstall the user-level Claude Code hook.
-pub fn set_enabled(enable: bool) -> Result<bool, String> {
-    let env = Env::real()?;
-    let harness = harnesses::by_id("claude").ok_or("Unknown agent.")?;
-    let path = harness.place(&env, false);
-    if enable {
-        harness.install(&env, &path, false, &Options::usual(), false)?;
-    } else {
-        harness.uninstall(&env, &path, false, false)?;
-    }
-    Ok(enable)
-}
-
 fn install(
     harness: &'static Harness,
     env: &Env,
@@ -552,6 +531,7 @@ impl Line {
 
     /// The options, or the usual one in place of any that makes no sense.
     fn guard(&self) -> Guard {
+        let saved = crate::setup::defaults();
         let pick = |name: &str, given: &Option<String>, fits: RangeInclusive<u32>, usual: u32| {
             let read = |text: &String| text.trim().parse().ok().filter(|n| fits.contains(n));
             let set = env::var(name).ok().as_ref().and_then(read);
@@ -562,7 +542,7 @@ impl Line {
             "LYOT_HOOK_MIN_TOKENS",
             &self.min_tokens,
             100..=1_000_000,
-            guard::MIN_TOKENS,
+            saved.min_tokens,
         );
         Guard {
             min_tokens: least as usize,
@@ -570,10 +550,10 @@ impl Line {
                 "LYOT_CACHE_HOURS",
                 &self.cache_hours,
                 0..=720,
-                guard::CACHE_HOURS,
+                saved.cache_hours,
             ),
             // One that makes no sense fails later, when nothing depends on it.
-            workspace: lyot::compat::workspace(self.workspace.clone()).unwrap_or_default(),
+            workspace: crate::setup::workspace(self.workspace.clone()).unwrap_or_default(),
             named: self.workspace.is_some(),
         }
     }

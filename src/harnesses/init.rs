@@ -29,7 +29,7 @@ pub fn names() -> PossibleValuesParser {
     PossibleValuesParser::new(known.into_iter().chain([PossibleValue::new("all")]))
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 pub struct Init {
     /// Set up your own settings, for every project. This is the default.
     #[arg(short, long)]
@@ -223,6 +223,18 @@ fn still_read(harness: &Harness, env: &Env, project: bool, leaving: &[&'static H
                 other.detected(env).is_some()
             }
     })
+}
+
+/// Same user-scoped registration as lyot init --agent ID, without prompts or stdout.
+pub fn connect(harness: &'static Harness, env: &Env, options: &Options) -> Row {
+    change(
+        harness,
+        env,
+        &harness.place(env, false),
+        &Init::default(),
+        options,
+        &[harness],
+    )
 }
 
 fn change(

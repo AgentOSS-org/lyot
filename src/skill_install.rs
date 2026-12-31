@@ -1,9 +1,6 @@
 //! `lyot skill install`, `uninstall` and `status`. Copies the built-in guide to the folders where
 //! agents look for skills. Nothing is downloaded.
-use crate::harnesses::{
-    self, Harness,
-    env::{Env, home},
-};
+use crate::harnesses::env::home;
 use clap::{Args, Subcommand, ValueEnum};
 use lyot::engine;
 use rand::{RngCore, rngs::OsRng};
@@ -423,40 +420,6 @@ pub fn summary(guide: &str) -> Result<Summary, String> {
     } else {
         Ok(Summary::Absent)
     }
-}
-
-/// The agents whose folders are in this home. Changes nothing.
-pub fn detected_agents() -> Vec<&'static str> {
-    Env::real().map_or_else(
-        |_| Vec::new(),
-        |env| {
-            let here = |h: &&Harness| (h.traces)(&env).iter().any(|path| path.exists());
-            harnesses::ALL
-                .into_iter()
-                .filter(here)
-                .map(|h| h.name)
-                .collect()
-        },
-    )
-}
-
-/// Install or uninstall user-level agent skills safely (never overwrites user edits).
-pub fn set_enabled(enable: bool, guide: &str) -> Result<Summary, String> {
-    let change = Change {
-        place: Place {
-            agent: Vec::new(),
-            project: false,
-        },
-        dry_run: false,
-        force: false,
-    };
-    let cmd = if enable {
-        Command::Install(change)
-    } else {
-        Command::Uninstall(change)
-    };
-    execute(&cmd, guide, true)?;
-    summary(guide)
 }
 
 pub fn execute(command: &Command, guide: &str, machine: bool) -> Result<String, String> {

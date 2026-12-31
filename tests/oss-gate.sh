@@ -39,7 +39,7 @@ integration_checks() {
     python3 -IB tests/installer.py
     tests/install-lifecycle.sh
     python3 -IB tests/installer_network.py
-    python3 -IB tests/install-moment.py --bins "$target/release"
+    python3 -IB tests/install-tui.py --bins "$target/release"
     python3 -IB tests/hello.py "$bin"
     python3 -IB tests/update.py "$bin"
 }

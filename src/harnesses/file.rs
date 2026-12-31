@@ -133,6 +133,13 @@ impl Config {
         let _ = fs::remove_file(self.backup());
     }
 
+    /// Lyot owns this private file, even if an earlier copy had broader permissions.
+    pub fn write_private(&self, text: &str) -> Result<(), String> {
+        self.check()?;
+        swap(&self.real, text, Some(0o600))
+            .map_err(|_| format!("Unable to write {}.", self.path.display()))
+    }
+
     /// Put this text in the file in one step, or remove the file.
     pub fn write(&self, text: Option<&str>) -> Result<(), String> {
         self.check()?;

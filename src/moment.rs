@@ -1,18 +1,10 @@
-//! First-run card kit with exclusive local image export.
-#![allow(dead_code, reason = "every product draws with a part of the kit")]
-
-use std::fmt::Write as _;
-use std::io::{self, IsTerminal, Write};
+//! Static PNG export shared by lyot stats --save and lyot hello --save.
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
-
 pub(crate) type Rgb = [u8; 3];
 
 pub(crate) const COLS: usize = 76;
 pub(crate) const ROWS: usize = 21;
-const FRAME: Duration = Duration::from_millis(40);
-const FRAME_AT_REST: Duration = Duration::from_millis(80);
-const LEAVE_AFTER: Duration = Duration::from_secs(90);
 // why: the font of the picture holds ASCII and these, in this order
 const LETTERS: &str = "·→←×✓─│●…▸↵–▲▼";
 
@@ -27,24 +19,12 @@ pub(crate) struct Sheet {
     cells: Vec<Cell>,
 }
 
-// why: positions come from sine and cosine, and everything is cut to the card before it is used
-#[expect(clippy::cast_possible_truncation, reason = "the value is clamped")]
-pub(crate) fn whole(v: f32) -> i32 {
-    v.round().clamp(-9_999.0, 9_999.0) as i32
-}
-
 #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub(crate) fn mix(a: Rgb, b: Rgb, share: f32) -> Rgb {
     let s = share.clamp(0.0, 1.0);
     std::array::from_fn(|i| {
         (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * s).round() as u8
     })
-}
-
-// why: a movement that ends softly reads as finished, so nobody waits for more
-pub(crate) fn ease(now: f32, begin: f32, long: f32) -> f32 {
-    let t = ((now - begin) / long).clamp(0.0, 1.0);
-    1.0 - (1.0 - t).powi(3)
 }
 
 impl Sheet {
@@ -110,52 +90,6 @@ impl Sheet {
         self.cells[i] = Cell::Halves(above, below);
     }
 
-    // why: `far` is the distance from a shape in dots, so one line of math gives every shape smooth edges
-    pub fn shape(
-        &mut self,
-        (left, top, right, bottom): (i32, i32, i32, i32),
-        ink: Rgb,
-        share: f32,
-        far: impl Fn(f32, f32) -> f32,
-    ) {
-        for y in top..=bottom {
-            for x in left..=right {
-                #[expect(clippy::cast_precision_loss)]
-                let cover = (0.5 - far(x as f32, y as f32)).clamp(0.0, 1.0);
-                if cover > 0.0 {
-                    self.dot(x, y, ink, cover * share);
-                }
-            }
-        }
-    }
-
-    pub fn disc(&mut self, x: f32, y: f32, r: f32, ink: Rgb, share: f32) {
-        let room = around(x, y, r + 1.0);
-        self.shape(room, ink, share, |px, py| length(px - x, py - y) - r);
-    }
-
-    pub fn ring(&mut self, x: f32, y: f32, r: f32, wide: f32, ink: Rgb) {
-        let room = around(x, y, r + wide + 1.0);
-        self.shape(room, ink, 1.0, |px, py| {
-            (length(px - x, py - y) - r).abs() - wide / 2.0
-        });
-    }
-
-    pub fn line(&mut self, from: (f32, f32), to: (f32, f32), wide: f32, ink: Rgb, share: f32) {
-        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-        let long = (dx * dx + dy * dy).max(0.001);
-        let room = (
-            whole(from.0.min(to.0) - wide - 1.0),
-            whole(from.1.min(to.1) - wide - 1.0),
-            whole(from.0.max(to.0) + wide + 1.0),
-            whole(from.1.max(to.1) + wide + 1.0),
-        );
-        self.shape(room, ink, share, |x, y| {
-            let t = (((x - from.0) * dx + (y - from.1) * dy) / long).clamp(0.0, 1.0);
-            length(x - from.0 - t * dx, y - from.1 - t * dy) - wide / 2.0
-        });
-    }
-
     pub fn block(&mut self, x: i32, y: i32, wide: i32, high: i32, ink: Rgb) {
         for y in y..y + high {
             for x in x..x + wide {
@@ -210,51 +144,6 @@ impl Sheet {
         self.block(x + 2, y + 4, 3, 3, PIN);
         self.block(x + 6, y + 4, 1, 3, BORDER);
         self.right(65, 19, "Powered by AgentOSS", quiet);
-    }
-
-    fn ansi(&self, depth: Depth, before: Option<&Self>) -> String {
-        let mut out = String::new();
-        for row in 0..ROWS {
-            let line = row * COLS..(row + 1) * COLS;
-            let old = before.map(|b| &b.cells[line.clone()]);
-            let mut next = usize::MAX;
-            let (mut last_weight, mut last_ink, mut last_paper) = (None, None, None);
-            for (x, cell) in self.cells[line].iter().enumerate() {
-                if old.is_some_and(|old| old[x] == *cell) {
-                    continue;
-                }
-                if next == usize::MAX {
-                    let _ = write!(out, "\x1b[{}A", ROWS - row);
-                }
-                if next != x {
-                    let _ = write!(out, "\x1b[{}G", x + 2);
-                }
-                next = x + 1;
-                let (ch, ink, paper, is_bold) = match *cell {
-                    Cell::Glyph(ch, ink, paper, is_bold) => (ch, ink, paper, is_bold),
-                    Cell::Halves(above, below) if above == below => (' ', above, below, false),
-                    Cell::Halves(above, below) => ('▀', above, below, false),
-                };
-                // why: over SSH the colours are most of the traffic, so only a new one is sent
-                if ch != ' ' && last_weight != Some(is_bold) {
-                    out.push_str(if is_bold { "\x1b[1m" } else { "\x1b[22m" });
-                    last_weight = Some(is_bold);
-                }
-                if ch != ' ' && last_ink != Some(ink) {
-                    let _ = write!(out, "\x1b[38;{}m", depth.colour(ink));
-                    last_ink = Some(ink);
-                }
-                if last_paper != Some(paper) {
-                    let _ = write!(out, "\x1b[48;{}m", depth.colour(paper));
-                    last_paper = Some(paper);
-                }
-                out.push(ch);
-            }
-            if next != usize::MAX {
-                let _ = write!(out, "\x1b[0m\r\x1b[{}B", ROWS - row);
-            }
-        }
-        out
     }
 
     pub fn png(&self, font: &[u8]) -> io::Result<Vec<u8>> {
@@ -320,15 +209,6 @@ fn printable(ch: char) -> char {
     }
 }
 
-/// `f32::hypot` would call a function that glibc has only since 2.35, and Lyot runs on 2.34.
-pub fn length(x: f32, y: f32) -> f32 {
-    (x * x + y * y).sqrt()
-}
-
-fn around(x: f32, y: f32, r: f32) -> (i32, i32, i32, i32) {
-    (whole(x - r), whole(y - r), whole(x + r), whole(y + r))
-}
-
 fn checksum(data: &[u8]) -> u32 {
     !data.iter().fold(u32::MAX, |sum, byte| {
         (0..8).fold(sum ^ u32::from(*byte), |sum, _| {
@@ -337,227 +217,12 @@ fn checksum(data: &[u8]) -> u32 {
     })
 }
 
-fn base64(data: &[u8]) -> String {
-    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for three in data.chunks(3) {
-        let bits = (0..3).fold(0_usize, |bits, i| {
-            bits << 8 | usize::from(three.get(i).copied().unwrap_or(0))
-        });
-        for i in 0..4 {
-            out.push(if i <= three.len() {
-                char::from(SIGNS[bits >> (18 - 6 * i) & 63])
-            } else {
-                '='
-            });
-        }
-    }
-    out
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Depth {
-    Full,
-    Indexed,
-}
-
-impl Depth {
-    fn colour(self, [r, g, b]: Rgb) -> String {
-        if self == Self::Full {
-            return format!("2;{r};{g};{b}");
-        }
-        let near = |v: u8| match v {
-            0..=47 => 0_u8,
-            48..=114 => 1,
-            _ => (v - 35) / 40,
-        };
-        let step = |i: u8| if i == 0 { 0 } else { 55 + 40 * i };
-        let grey = u8::try_from((u16::from(r) + u16::from(g) + u16::from(b)) / 3).unwrap_or(0);
-        let shade = grey.saturating_sub(3) / 10;
-        let far = |[x, y, z]: Rgb| {
-            u32::from(x.abs_diff(r)).pow(2)
-                + u32::from(y.abs_diff(g)).pow(2)
-                + u32::from(z.abs_diff(b)).pow(2)
-        };
-        let (x, y, z) = (near(r), near(g), near(b));
-        let is_grey = shade < 24 && far([8 + 10 * shade; 3]) < far([step(x), step(y), step(z)]);
-        format!(
-            "5;{}",
-            if is_grey {
-                232 + shade
-            } else {
-                16 + 36 * x + 6 * y + z
-            }
-        )
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Key {
-    Char(char),
-    Left,
-    Right,
-    Enter,
-    Back,
-    Stop,
-}
-
-pub(crate) enum Next {
-    Stay,
-    // why: the installer reads this number to know whether to start the product
-    Leave(u8),
-}
-
-pub(crate) trait Scene {
-    fn draw(&mut self, seconds: f32) -> Sheet;
-    fn press(&mut self, key: Key) -> Next;
-    fn is_typing(&self) -> bool {
-        false
-    }
-    // why: a key that skips the show must land on the finished card
-    fn finish(&mut self);
-    fn is_finished(&self) -> bool;
-    fn note(&mut self, text: String);
-    fn words(&self) -> String;
-    // why: somebody who sees the picture has no keys to press, so the address stands in their place
-    fn picture(&mut self) -> Sheet;
-}
-
-pub(crate) struct Kit {
-    pub product: &'static str,
-    pub font: &'static [u8],
-}
-
-pub(crate) fn can_play() -> bool {
-    depth_here().is_some() && window().is_some_and(|(cols, rows)| cols > COLS + 1 && rows > ROWS)
-}
-
-fn depth_here() -> Option<Depth> {
-    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-    let is_terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
-    if !is_terminal || set("NO_COLOR").is_some() || set("CI").is_some() {
-        return None;
-    }
-    if cfg!(windows) {
-        return set("WT_SESSION").map(|_| Depth::Full);
-    }
-    let term = set("TERM")?;
-    let locale = ["LC_ALL", "LC_CTYPE", "LANG"].into_iter().find_map(set);
-    let has_symbols = locale.map_or(cfg!(target_os = "macos"), |l| {
-        let l = l.to_ascii_lowercase();
-        l.contains("utf-8") || l.contains("utf8")
-    });
-    if !has_symbols || term == "dumb" || term == "linux" {
-        return None;
-    }
-    let is_full = set("COLORTERM").is_some_and(|c| c == "truecolor" || c == "24bit");
-    Some(if is_full { Depth::Full } else { Depth::Indexed })
-}
-
-// why: every way out, an error too, gives the person their cursor and their letters back
-struct Curtain;
-
-impl Drop for Curtain {
-    fn drop(&mut self) {
-        let mut out = io::stdout();
-        let _ = out.write_all(b"\x1b[0m\x1b[?7h\x1b[?25h");
-        let _ = out.flush();
-    }
-}
-
-impl Kit {
-    pub fn play(&self, scene: &mut dyn Scene) -> io::Result<u8> {
-        let Some(depth) = depth_here().filter(|_| can_play()) else {
-            println!("{}", scene.words());
-            return Ok(0);
-        };
-        let mut keys = Keys::open()?;
-        let _curtain = Curtain;
-        let size = window();
-        let mut out = io::stdout();
-        out.write_all(format!("\x1b[?25l\x1b[?7l{}", "\r\n".repeat(ROWS + 1)).as_bytes())?;
-        let mut before: Option<Sheet> = None;
-        let mut has_copied = false;
-        let began = Instant::now();
-        let mut last_key = began;
-        let code = loop {
-            let frame = Instant::now();
-            let sheet = scene.draw(began.elapsed().as_secs_f32());
-            let change = sheet.ansi(depth, before.as_ref());
-            if !change.is_empty() {
-                out.write_all(format!("\x1b[?2026h{change}\x1b[?2026l").as_bytes())?;
-                out.flush()?;
-            }
-            before = Some(sheet);
-            if window() != size {
-                break 0;
-            }
-            let is_resting = scene.is_finished() && last_key.elapsed() > Duration::from_secs(4);
-            let long = if is_resting { FRAME_AT_REST } else { FRAME };
-            if let Some(key) = keys.next(long.saturating_sub(frame.elapsed())) {
-                last_key = Instant::now();
-                // why: a key ends the show early, and a key that the card names does its work at once
-                if key != Key::Stop && !scene.is_typing() && !scene.is_finished() {
-                    scene.finish();
-                    if !matches!(key, Key::Char('s' | 'c')) {
-                        continue;
-                    }
-                    scene.draw(began.elapsed().as_secs_f32());
-                }
-                match key {
-                    Key::Stop => break 130,
-                    Key::Char('s') if !scene.is_typing() => {
-                        let said = match self.save(&scene.picture()) {
-                            Ok(path) => format!("Saved {}", in_home(&path)),
-                            Err(e) => format!("Could not save it: {e}"),
-                        };
-                        scene.note(said);
-                    }
-                    Key::Char('c') if !scene.is_typing() => {
-                        let words = base64(scene.words().as_bytes());
-                        out.write_all(format!("\x1b]52;c;{words}\x07").as_bytes())?;
-                        has_copied = true;
-                        scene.note("Copied. Text also stays below this card.".into());
-                    }
-                    _ => {
-                        if let Next::Leave(code) = scene.press(key) {
-                            break code;
-                        }
-                    }
-                }
-            } else if last_key.elapsed() > LEAVE_AFTER {
-                break 0;
-            }
-        };
-        out.write_all(b"\r\n")?;
-        if has_copied {
-            println!("{}\r\n", scene.words().replace('\n', "\r\n"));
-        }
-        Ok(code)
-    }
-
-    fn save(&self, sheet: &Sheet) -> io::Result<PathBuf> {
-        let home = std::env::home_dir().ok_or_else(|| io::Error::other("no home folder"))?;
-        let folder = ["Pictures", "Downloads"]
-            .into_iter()
-            .map(|name| home.join(name))
-            .find(|folder| folder.is_dir())
-            .unwrap_or(home);
-        let png = sheet.png(self.font)?;
-        numbered(&folder, &format!("{}-card", self.product), &png)
-    }
-
-    pub fn save_as(
-        &self,
-        scene: &mut dyn Scene,
-        path: Option<&Path>,
-        stem: &str,
-        force: bool,
-    ) -> Result<PathBuf, String> {
-        scene.finish();
-        scene.draw(f32::from(u16::MAX));
+impl Sheet {
+    pub fn save_as(&self, path: Option<&Path>, stem: &str, force: bool) -> Result<PathBuf, String> {
         let failed = "Unable to save the card. Check the folder and its permissions.";
-        let png = scene.picture().png(self.font).map_err(|_| failed)?;
+        let png = self
+            .png(include_bytes!("../assets/card-font.bin"))
+            .map_err(|_| failed)?;
         let Some(path) = path else {
             return numbered(Path::new(""), stem, &png).map_err(|_| failed.into());
         };
@@ -633,183 +298,26 @@ pub(crate) fn in_home(path: &Path) -> String {
     }
 }
 
-// why: a started tenth counts, so the card never claims to be faster than it was
-fn tenths_since(start: u64) -> Option<u64> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?;
-    let took = now.as_millis().checked_sub(u128::from(start))?;
-    u64::try_from(took.div_ceil(100))
-        .ok()
-        .filter(|tenths| *tenths < 36_000)
-}
-
-pub(crate) fn installed_in(start: Option<u64>) -> String {
-    match start.and_then(tenths_since) {
-        Some(tenths) => format!("installed in {}.{} seconds", tenths / 10, tenths % 10),
-        None => String::new(),
-    }
-}
-
-#[cfg(unix)]
-fn window() -> Option<(usize, usize)> {
-    let size = rustix::termios::tcgetwinsize(io::stdout()).ok()?;
-    (size.ws_col > 0).then(|| (usize::from(size.ws_col), usize::from(size.ws_row)))
-}
-
-#[cfg(windows)]
-fn window() -> Option<(usize, usize)> {
-    Some((COLS + 4, ROWS + 4))
-}
-
-#[cfg(unix)]
-struct Keys {
-    before: rustix::termios::Termios,
-    typed: Vec<u8>,
-}
-
-#[cfg(unix)]
-impl Drop for Keys {
-    fn drop(&mut self) {
-        use rustix::termios::{OptionalActions, tcsetattr};
-        let _ = tcsetattr(io::stdin(), OptionalActions::Flush, &self.before);
-    }
-}
-
-#[cfg(unix)]
-impl Keys {
-    fn open() -> io::Result<Self> {
-        use rustix::termios::{
-            LocalModes, OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr,
-        };
-        let before = tcgetattr(io::stdin())?;
-        let mut now = before.clone();
-        now.local_modes
-            .remove(LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG | LocalModes::IEXTEN);
-        now.special_codes[SpecialCodeIndex::VMIN] = 0;
-        now.special_codes[SpecialCodeIndex::VTIME] = 0;
-        tcsetattr(io::stdin(), OptionalActions::Now, &now)?;
-        Ok(Self {
-            before,
-            typed: Vec::new(),
-        })
-    }
-
-    fn next(&mut self, wait: Duration) -> Option<Key> {
-        let mut bytes = [0; 64];
-        if let Ok(n) = rustix::io::read(io::stdin(), &mut bytes) {
-            self.typed.extend(&bytes[..n]);
-        }
-        while !self.typed.is_empty() {
-            let (key, used) = key_of(&self.typed);
-            self.typed.drain(..used);
-            if key.is_some() {
-                return key;
-            }
-        }
-        std::thread::sleep(wait);
-        None
-    }
-}
-
-#[cfg(windows)]
-struct Keys(std::sync::mpsc::Receiver<Key>);
-
-// why: reading single keys on Windows needs unsafe calls, so there a letter counts after Enter
-#[cfg(windows)]
-impl Keys {
-    fn open() -> io::Result<Self> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            while io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {
-                let typed = line.trim();
-                let keys = typed.chars().map(Key::Char);
-                let end = (typed.chars().count() != 1).then_some(Key::Enter);
-                for key in keys.chain(end) {
-                    if tx.send(key).is_err() {
-                        return;
-                    }
-                }
-                line.clear();
-            }
-        });
-        Ok(Self(rx))
-    }
-
-    fn next(&mut self, wait: Duration) -> Option<Key> {
-        self.0.recv_timeout(wait).ok()
-    }
-}
-
-#[cfg(any(unix, test))]
-fn key_of(bytes: &[u8]) -> (Option<Key>, usize) {
-    match bytes {
-        [0x1b, b'[' | b'O', rest @ ..] => {
-            let end = rest.iter().position(|b| matches!(b, 0x40..=0x7e));
-            let key = match end.map(|end| rest[end]) {
-                Some(b'C') => Some(Key::Right),
-                Some(b'D') => Some(Key::Left),
-                _ => None,
-            };
-            (key, end.map_or(bytes.len(), |end| end + 3))
-        }
-        [3 | 4, ..] => (Some(Key::Stop), 1),
-        [b'\r' | b'\n', ..] => (Some(Key::Enter), 1),
-        [8 | 0x7f, ..] => (Some(Key::Back), 1),
-        [byte @ 0x20..=0x7e, ..] => (Some(Key::Char(char::from(*byte))), 1),
-        _ => (None, 1),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn keys_text_and_checksums_are_right() {
-        for (bytes, key, used) in [
-            (&b"\x1b[C"[..], Some(Key::Right), 3),
-            (b"\x1bODs", Some(Key::Left), 3),
-            (b"\x1b[1;5Cs", Some(Key::Right), 6),
-            (b"\x1b[3~s", None, 4),
-            (b"\x1b[", None, 2),
-            (b"\x1b", None, 1),
-            (b"\x03", Some(Key::Stop), 1),
-            (b"Nova\r", Some(Key::Char('N')), 1),
-            (b"\xc3\xb6", None, 1),
-        ] {
-            assert_eq!(key_of(bytes), (key, used), "{bytes:?}");
-        }
-        assert_eq!(base64(b"a"), "YQ==");
-        assert_eq!(base64(b"AgentOSS"), "QWdlbnRPU1M=");
+    fn png_checksums_are_right() {
         assert_eq!(checksum(b"IEND"), 0xAE42_6082);
     }
 
     #[test]
-    fn colours_find_their_nearest_number() {
-        assert_eq!(Depth::Indexed.colour([255, 255, 255]), "5;231");
-        assert_eq!(Depth::Indexed.colour([0, 0, 0]), "5;16");
-        assert_eq!(Depth::Indexed.colour([232, 84, 34]), "5;166");
-        assert_eq!(Depth::Full.colour([1, 2, 3]), "2;1;2;3");
+    fn colours_interpolate_and_clamp() {
+        assert_eq!(mix([0; 3], [200; 3], 0.5), [100; 3]);
+        assert_eq!(mix([0; 3], [200; 3], 2.0), [200; 3]);
     }
 
     #[test]
-    fn only_what_changed_is_sent() {
-        let before = Sheet::new([0; 3]);
-        assert_eq!(before.ansi(Depth::Full, Some(&before)), "");
-        let mut now = before.clone();
-        now.text(3, 2, "ab", [9; 3]);
-        let sent = now.ansi(Depth::Full, Some(&before));
-        assert_eq!(
-            sent,
-            "\x1b[19A\x1b[5G\x1b[22m\x1b[38;2;9;9;9m\x1b[48;2;0;0;0mab\x1b[0m\r\x1b[19B"
-        );
-        let mut named = before.clone();
-        named.text(3, 2, "a\n\x1b]0;b\u{7}é漢↵", [9; 3]);
-        let sent = named.ansi(Depth::Full, Some(&before));
-        assert!(sent.contains("ma??]0;b?é?↵\x1b[0m"), "{sent:?}");
-        now.text(75, 0, "xyz", [1; 3]);
-        now.dot(-1, -1, [1; 3], 1.0);
+    fn labels_stay_inside_the_image() {
+        let mut sheet = Sheet::new([0; 3]);
+        sheet.text(75, 0, "xyz", [9; 3]);
+        sheet.dot(-1, -1, [9; 3], 1.0);
+        assert!(sheet.labels().contains('x') && !sheet.labels().contains('y'));
     }
 }
