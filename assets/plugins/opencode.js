@@ -20,9 +20,12 @@ export default {
   // OpenCode 2.x
   async setup(ctx) {
     const cwd = typeof ctx.location?.directory === "string" ? ctx.location.directory : process.cwd()
-    await ctx.tool.hook("execute.before", (event) => before(cwd, event.tool, event.input))
+    // With codemode set, a script of the agent called the tool. It needs the data, and only what the
+    // script returns reaches the agent. That comes as a result of its own.
+    await ctx.tool.hook("execute.before", (event) => event.codemode ? undefined : before(cwd, event.tool, event.input))
     await ctx.tool.hook("execute.after", async (event) => {
       const { result } = event
+      if (event.codemode) return
       if (event.status !== "completed" || result?.content?.length !== 1 || result.content[0]?.type !== "text") return
       const text = await after(cwd, event.tool, event.input, result.content[0].text, result.metadata)
       if (text === undefined) return

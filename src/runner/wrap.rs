@@ -7,7 +7,10 @@
 use super::{platform, reader};
 use crate::{
     engine,
-    harnesses::guard::{Guard, Response, Seen, USUAL_CUT, source},
+    harnesses::{
+        guard::{Guard, Response, Seen, USUAL_CUT, source},
+        spare,
+    },
     store::KEPT_IN_HOOK,
 };
 use std::{
@@ -187,6 +190,7 @@ fn shortened(argv: &[OsString], held: &[u8], guard: &Guard) -> Option<String> {
         text,
         seen: Seen::AtMost(USUAL_CUT),
         file: None,
+        spare: Some(spare::keep),
     };
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));

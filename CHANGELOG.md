@@ -1,5 +1,24 @@
 # Changes
 
+## [Unreleased]
+
+### New
+
+- **`lyot init` connects your coding agents.** It finds them, shows what Lyot can do for each and sets up the ones you choose. Hooks now work with OpenCode, GitHub Copilot, Codex, Cursor, Antigravity, Grok Build, Gemini CLI, Devin, Amp and Cline CLI as well as Claude Code. Goose, Aider, Cline in an editor and Windsurf get guidance only, and `lyot init --status` says so. Take it all out with `lyot init --remove`. [How each one works](docs/agent.md#connect-your-agents).
+- **`lyot doctor --hook` tests your hooks.** It starts each one on a sample and shows whether it works and how long it takes.
+- **`lyot wrap -- COMMAND` never gets in the way.** It shortens large structured output and changes nothing else: same exit code, same stderr, same bytes for everything small or plain. Agents that can't change a result after a command use it. If one of your permission rules could be about the command, Lyot doesn't touch it.
+- **`lyot profile apply NAME`** uses a saved filter on stdin, also if its name is now a command. If you have a filter called `init` or `wrap`, piped data still reaches it, with a note.
+
+### Fixed
+
+- **Other hooks stay.** `lyot hook install` and `lyot hook uninstall` could remove hooks that shared a group with Lyot's, or that only had `lyot` in their command. Now they change Lyot's own entry and nothing else, keep a copy of the file, and put back the same bytes when you uninstall.
+- **Savings for very large Claude Code results are honest.** When Claude Code moves a result to a file, Claude sees only a short preview. Lyot now counts from that preview, not from the whole file.
+- **`lyot replay ID --original` shows the card as the agent saw it.** It had the ID `0000000000000000`, so the commands on it didn't work.
+- **A hook can no longer block a tool call.** It exits 0 even with a wrong workspace, an unknown option or a damaged database.
+- **`CLAUDE_CONFIG_DIR` works**, for the hook and the skill. So do settings folders that are links.
+- **`lyot hook install --dry-run --json` shows what is there now** in `state`, and what would be there in `planned`.
+- **Hooks are faster when many run at once.** They no longer wait for the disk each time. With 20 at once on a busy disk, version 0.2.0 gave up on many results, and now each gets its card.
+
 ## [0.2.0] - 2026-12-31
 
 Lyot now filters XML, YAML, TOML, CSV, TSV and JSONL the same way it filters JSON, and one command protects Claude Code from large tool responses.

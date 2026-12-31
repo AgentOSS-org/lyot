@@ -6,7 +6,7 @@ use crate::{
     store::{self, KEPT_IN_HOOK, Store},
 };
 use serde_json::{Map, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const MIN_TOKENS: u32 = 2500;
 pub const CACHE_HOURS: u32 = 1;
@@ -39,6 +39,8 @@ pub struct Response<'a> {
     pub seen: Seen,
     /// Where the agent itself has the whole result.
     pub file: Option<&'a Path>,
+    /// Where the result could go if Lyot cannot use its own storage.
+    pub spare: Option<fn(&str) -> Option<PathBuf>>,
 }
 
 #[derive(Clone, Debug)]
@@ -83,11 +85,11 @@ impl Guard {
             ),
             Seen::Preview(text) => (
                 count(text)?,
-                Some("the agent had put the result in a file and would have shown this much"),
+                Some("the agent puts a longer result in a file and shows this much"),
             ),
             Seen::Notice(text) => (
                 count(text)?,
-                Some("the agent had put the result in a file and would have shown a notice"),
+                Some("the agent had put the result in a file and shown a notice"),
             ),
         };
         let done = |text: String| -> Result<Output, Pass> {
@@ -128,8 +130,17 @@ impl Guard {
                 return Ok(out.text);
             }
         }
-        let path = result.file.ok_or("Unable to keep the original.")?;
-        let out = done(card::draw(&costs, text, Kept::File(path)))?;
+        let spare = match (result.file, result.spare) {
+            (None, Some(keep)) => keep(text),
+            _ => None,
+        };
+        let path = result.file.or(spare.as_deref());
+        let path = path.ok_or("Unable to keep the original.")?;
+        let out = done(card::draw(&costs, text, Kept::File(path))).inspect_err(|_| {
+            if let Some(path) = &spare {
+                let _ = std::fs::remove_file(path);
+            }
+        })?;
         if let Ok(db) = db
             && let Ok(id) = store::run_id()
         {
@@ -147,6 +158,7 @@ impl Guard {
             text: body,
             seen,
             file: None,
+            spare: None,
         })?;
         Ok(format!("{lead}{card}"))
     }

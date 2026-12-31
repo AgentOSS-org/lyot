@@ -11,6 +11,7 @@ pub mod plugin;
 pub mod policy;
 pub mod sample;
 pub mod shell;
+pub mod spare;
 
 mod antigravity;
 mod claude;

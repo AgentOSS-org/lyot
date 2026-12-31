@@ -52,7 +52,7 @@ pub static HARNESS: Harness = Harness {
     },
     answer,
     rules: None,
-    evidence: "observed in live sessions of Claude Code 2.1",
+    evidence: "run in Claude Code 2.1 with a stub model",
     limits: "Read and WebFetch are not covered",
     next: "Start a new Claude Code session.",
 };
@@ -209,6 +209,7 @@ fn shell(call: &Call<'_>, response: &Value) -> Result<Value, Pass> {
         text: &printed.text,
         seen: printed.seen.clone(),
         file: printed.file.as_deref(),
+        spare: None,
     })?;
     Ok(printed.with(card))
 }
@@ -257,6 +258,7 @@ fn oversized(call: &Call<'_>, notice: &str, path: &Path) -> Result<Value, Pass> 
                 text,
                 seen,
                 file: None,
+                spare: None,
             };
             call.guard.card(&response).map(Value::from)
         }
@@ -267,6 +269,7 @@ fn oversized(call: &Call<'_>, notice: &str, path: &Path) -> Result<Value, Pass> 
                 text: &saved,
                 seen,
                 file: Some(path),
+                spare: None,
             };
             call.guard.card(&response).map(Value::from)
         }

@@ -603,3 +603,27 @@ fn what_init_prints_fits_a_terminal() {
     }
     assert!(!shown.contains(records(1).as_str()));
 }
+
+/// The docs show the table that the program has.
+#[test]
+fn the_docs_list_the_same_agents() {
+    let docs = include_str!("../docs/agent.md");
+    let rows: Vec<Vec<&str>> = docs
+        .lines()
+        .skip_while(|line| !line.starts_with("| Agent |"))
+        .skip(2)
+        .take_while(|line| line.starts_with('|'))
+        .map(|line| line.trim_matches('|').split('|').map(str::trim).collect())
+        .collect();
+    let coverage = Lab::new().json(&["hook", "coverage"]);
+    let table: Vec<Vec<String>> = coverage["harnesses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| {
+            let part = |key: &str| one[key].as_str().unwrap().to_owned();
+            vec![part("name"), part("mode"), format!("`{}`", part("agent"))]
+        })
+        .collect();
+    assert_eq!(rows, table);
+}

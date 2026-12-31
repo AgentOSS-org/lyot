@@ -50,8 +50,8 @@ pub static HARNESS: Harness = Harness {
     skill: super::shared_skill,
     answer,
     rules: Some(policy::codex),
-    evidence: "vendor docs and source, tested with sample events",
-    limits: "commands that a rule names stay as they are, hosted tools such as web search have no hook, and a sandbox that Lyot cannot write from gets the original",
+    evidence: "run in Codex 0.180 with a stub model",
+    limits: "commands that a rule names stay as they are, hosted tools such as web search have no hook, and commands in the read-only sandbox get the original",
     next: "Open Codex, run /hooks and trust Lyot's two hooks. Until then they do not run.",
 };
 

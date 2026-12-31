@@ -83,6 +83,8 @@ const tests = {
       done(data, {}, { result: { content: [{ type: "text", text: data }, image] } }),
       done(data, {}, { result: { content: [image] } }),
       done(data, {}, { result: undefined }),
+      // A script called the tool, and would get a card in place of its data.
+      done(data, {}, { codemode: true }),
     ]) {
       const before = structuredClone(event)
       await hooks["execute.after"](event)
@@ -118,6 +120,9 @@ const tests = {
       return event.input.command
     }
     for (const text of ["ls", "gh pr create", `${command} > out`, ""]) assert.equal(await both(text), text)
+    const inside = { tool: "bash", input: { command }, codemode: true }
+    await hooks["execute.before"](inside)
+    assert.equal(inside.input.command, command)
     const changed = await both(command)
     if (windows) return assert.equal(changed, command)
     assert.ok(changed.endsWith(` -- ${command}`) && changed.includes(" wrap"), changed)

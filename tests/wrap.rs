@@ -160,7 +160,9 @@ fn without_a_place_for_the_original_nothing_changes() {
         ("LYOT_WORKSPACE", "../x"),
         ("LYOT_DISABLED", "1"),
     ] {
-        let out = send(wrap(&lab, &[]).env(name, value), "");
+        let mut command = wrap(&lab, &[]);
+        command.env(name, value).env("TMPDIR", "/dev/null/no");
+        let out = send(&mut command, "");
         assert_eq!(text(&out), data, "{name}={value}");
         assert_eq!(err(&out), "");
         assert!(out.status.success());
@@ -171,6 +173,35 @@ fn without_a_place_for_the_original_nothing_changes() {
         "",
     );
     assert_eq!(text(&out), data);
+}
+
+/// As in the sandbox of Codex, which lets a command write temporary files and nothing else.
+#[test]
+fn a_sandbox_gets_a_card_that_works_in_there() {
+    use std::os::unix::fs::PermissionsExt;
+    let lab = Lab::new();
+    let data = records(60);
+    let script = printing(&lab, &data, "");
+    lab.program("tool", &script);
+    let sealed = |command: &mut Command| {
+        command
+            .env("LYOT_HOME", "/dev/null/no")
+            .env("TMPDIR", &lab.work);
+        text(&send(command, ""))
+    };
+    let card = sealed(&mut wrap(&lab, &[]));
+    assert!(card.contains("60 records at /runs"), "{card}");
+    let line = card.lines().find(|l| l.contains("--stateless")).unwrap();
+    let words: Vec<&str> = line.split_whitespace().skip(1).collect();
+    let kept = std::path::Path::new(words.last().unwrap());
+    assert!(kept.starts_with(&lab.work), "{card}");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), data);
+    let mode = std::fs::metadata(kept).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // The command on the card works in there too.
+    let fields = sealed(&mut lab.lyot(&words));
+    assert!(fields.contains("job-59"), "{fields}");
+    assert!(!fields.contains("retry limit"), "{fields}");
 }
 
 #[test]

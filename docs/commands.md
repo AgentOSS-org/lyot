@@ -112,9 +112,33 @@ For a simple stdin filter use `lyot [SOURCE] [OPTIONS]`. Place Lyot options befo
 
 The view options are `--format`, `--tokenizer`, `--max-tokens`, `--rules`, `--rows`, `--keep` (alias `--include`), `--where`, `--exclude` and `--retain`. A profile update starts from the current profile unless you provide `--rules`. `--clear-where` removes saved conditions. Inspect existing rules before editing.
 
-## Claude Code hook
+## Hooks for coding agents
+
+`lyot init` finds the coding agents on your computer and connects Lyot to them. [Use Lyot with your coding agent](agent.md#connect-your-agents) lists them all and says what each can do.
+
+| Task | Command |
+| --- | --- |
+| Choose from what is here | `lyot init` |
+| Set up everything that is here | `lyot init --all` |
+| Set up some agents, or one project | `lyot init --agent codex,cursor`, `lyot init --project --agent claude` |
+| See what is set up | `lyot init --status`, with `--json` for scripts |
+| See what would change | `--dry-run` with `init`, `hook install` or `hook uninstall`. With `--json`, `state` is what is there now and `planned` what would be there after. |
+| Test the hooks on a sample | `lyot doctor --hook`. It exits 1 if one does not work. |
+| Take Lyot out | `lyot init --remove`, or with `--agent` |
+
+`lyot hook install`, `status` and `uninstall` do the same for hooks without the skill. They mean Claude Code unless you add `--agent`. `lyot hook run AGENT pre|post` is what the agents call. It always exits 0.
+
+If you saved a filter called `init` or `wrap` with an older version, piped data still reaches it, with a note on stderr. Write `lyot profile apply init` to use it without the note.
+
+### Claude Code
 
 Run `lyot hook install` once to add a native `PostToolUse` hook to `~/.claude/settings.json` (add `--project` for `.claude/settings.local.json`). When a tool returns structured output of `2,500` tokens or more, Lyot caches the raw output locally for one hour and hands Claude a field-cost summary so it can pull only what it needs via `lyot replay ID --keep ...`, `lyot show ID /ptr`, or `lyot raw ID`. Use `lyot hook status` to inspect it and `lyot hook uninstall` to remove it.
+
+### lyot wrap
+
+`lyot wrap -- PROGRAM ARGS` runs a command as if Lyot was not there. Hooks put it in front of commands for agents that can't change a result afterward. If the command succeeds and prints 2,500 tokens or more of structured data, you get the card and Lyot keeps the original for an hour. In every other case you get the same bytes. The exit code and stderr are always those of the command. A command that doesn't exist gives 127, as in a shell.
+
+Use `lyot run` when you want a filter and an error if it doesn't fit. Use `lyot wrap` when nothing may break. Change the limits with `--min-tokens` and `--cache-hours`.
 
 ## Scope and settings
 
