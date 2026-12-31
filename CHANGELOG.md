@@ -2,38 +2,21 @@
 
 ## [0.2.0] - 2026-12-31
 
-**Multi-format structured data support (JSON, JSONL, YAML, XML, TOML, CSV, TSV).**
+Lyot now filters XML, YAML, TOML, CSV, TSV and JSONL the same way it filters JSON, and one command protects Claude Code from large tool responses.
 
-- `lyot try`, filtering (`--rows`, `--keep`, `--where`, `--retain`, `--exclude`), schema guards, `show`, `replay`, and the Claude Code hook now handle XML, YAML, TOML, CSV, TSV, and JSONL alongside JSON with one unified syntax.
-- Auto-detects format from stdin or file extensions (`Cargo.lock`, `.toml`, `.yaml`/`.yml`, `.xml`/`.svg`/`.plist`/`.csproj`, `.csv`, `.tsv`, `.jsonl`/`.ndjson`), or force any parser explicitly with `--input FORMAT`.
-- XML attributes use `@name` (e.g. `--rows /testcase --keep '@name,@time,failure.@message?'`), mixed-content text uses `#text`, repeated sibling tags fold to arrays, and custom/external XML entities (XXE and entity bombs) are never expanded.
-- YAML supports multi-document `---` streams, anchors, and `<<` merge keys while bounding alias expansion to stop billion-laughs payloads cleanly.
-- Token counts in `lyot try` and `--stats` measure the raw original format and keep exact `fields + unlisted + outside == input_tokens` accounting.
+### Before you update
 
-**One-command Claude Code protection.** `lyot hook install` adds a native Rust `PostToolUse` hook to `~/.claude/settings.json` (or `.claude/settings.local.json` with `--project`), with no Node.js or route configuration required. Large structured tool responses (`>= 2,500` tokens by default) are cached locally for an hour and replaced in context with a compact field-cost card so Claude can pull only the fields it needs via `lyot replay <id> --keep ...`, `lyot show`, or `lyot raw` without re-running the command.
+- **The team server is gone.** This release removes `lyot-server`, `lyot team`, the web console and the Docker image. Fresh installs and later updates remove `lyot-server` from the install folder; running `lyot update` from 0.1.x replaces `lyot-server` with a small notice binary that exits 1 so existing 0.1.x updaters succeed cleanly. If you only filter on your own computer, there is nothing to do.
+- **If your team uses the server, stay on 0.1.7.** Don't update the server or its clients, and set `LYOT_VERSION=v0.1.7` for the Compose file. If you already updated, go back with `curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --version 0.1.7` (or `& ([scriptblock]::Create((irm https://get.lyot.dev/install.ps1))) -Version 0.1.7` in PowerShell). Your filters and history still open there.
 
-**Persistent token-savings proof (`lyot stats` & `lyot stats --save`).**
+### New
 
-- Every recorded filter and Claude Code hook interception tracks input, output, and saved tokens across **today**, **last 7 days**, **all time**, and **format** (`JSON`, `JSONL`, `YAML`, `XML`, `TOML`, `CSV`, `TSV`). Counters live in SQLite and survive history rotation and `lyot clear --yes`.
-- `lyot stats --save [FILE]` renders a shareable `1200×630` PNG proof card (default `lyot-stats.png`) showing only aggregate token savings and format breakdown, never source names, file paths, or data values.
-- `lyot --json stats` now includes `saved_tokens`, `reduction`, `all_time`, `today`, `last_7_days`, and `by_format`.
-- `lyot usage` is now a top-level command beside `lyot stats` for per-source breakdown and `--trend SOURCE --days 7|30|90`.
-
-**Focused single-binary CLI.**
-
-- Removed `lyot-server`, `lyot team`, the embedded web console, and the Docker server image so `lyot` ships as one lean, zero-daemon, zero-telemetry Rust binary. Existing local `v0.1.x` workspace databases open and migrate automatically without losing profiles, guards, or usage counters, and upgrading with the installer cleanly removes any old `lyot-server` binary.
-
-**Guided first-install TUI, `lyot setup`, and utility-grouped CLI help.**
-
-- First-time interactive installs now open a 3-step native TUI (`lyot hello`): live token-reduction card (`8,826 → 30` with `1-4` field toggles), interactive agent setup (auto-detects Claude Code, Codex, OpenCode, Cursor, Gemini/Antigravity and lets you toggle the Claude Code hook and agent skills live), and a 4-command quickstart. Also runs on interactive Windows first installs via `install.ps1`.
-- Added `lyot setup` to jump directly into the interactive agent setup checklist anytime (or print plain/JSON status in pipes and CI).
-- Grouped `lyot --help` by utility (**Start & Setup**, **Filter & Inspect**, **Track Savings**, **Agents & Maintenance**, **Filter Options**, **Output & Storage Options**) and kept secondary commands out of top-level clutter.
-
-**Cleaner CLI.**
-
-- `lyot --help` now focuses on the core commands in logical order and removes leftover inbox/mailbox copy.
-- Pass structured files directly when filtering (`lyot --keep id,name runs.json`, `lyot --keep id,status report.csv`), with no `<` redirection needed on Unix or PowerShell.
-- `lyot profile list` prints a compact one-line-per-profile table on a terminal (`--json` and pipes keep JSON).
+- **Seven formats, one syntax.** `lyot try`, filters, schema guards, `show` and `replay` read JSON, JSONL, YAML, XML, TOML, CSV and TSV. Lyot recognizes the format by itself, or you name it with `--input FORMAT`. XML attributes are written `@name` and mixed text `#text`. External XML entities (XXE) are disabled and YAML alias expansion is bounded.
+- **Protect Claude Code with one command.** `lyot hook install` adds a native Rust `PostToolUse` hook that replaces structured tool responses of 2,500 tokens or more with a short field-cost card. Claude then asks for only the fields it needs (`lyot replay`, `lyot show`, `lyot raw`), without running the command again. The full response stays on your computer for an hour.
+- **See what you saved.** `lyot stats` shows today, the last 7 days, all time and each format, surviving `lyot clear --yes`. `lyot stats --save` makes a `1200x630` PNG proof card to share, with aggregate totals only and never your source names, file paths or data. `lyot usage` is now a top-level command beside `lyot stats`.
+- **A guided first install.** Interactive installs on macOS, Linux and Windows open a 3-step setup TUI: see the savings (`8,826 -> 30`), toggle the Claude Code hook and agent skills live, and learn four commands. Open the agent step again at any time with `lyot setup`.
+- **Files without `<`.** Name the file instead: `lyot --keep id,status report.csv`.
+- **Shorter help.** `lyot --help` groups commands by what they do, and `lyot profile list` prints one line for each profile on a terminal.
 
 ## [0.1.7] - 2026-12-30
 

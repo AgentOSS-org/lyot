@@ -36,10 +36,11 @@ SYSTEM = "pc-windows-msvc.zip" if WINDOWS else "apple-darwin.tar.gz" if MAC else
 ARCHIVE = f"lyot-{MACHINE}-{SYSTEM}"
 SCRIPT = "install.ps1" if WINDOWS else "install.sh"
 BINS = ("lyot.exe",) if WINDOWS else ("lyot",)
+LEGACY_SERVER = "lyot-server.exe" if WINDOWS else "lyot-server"
 RECEIPT = ".lyot-install.json"
 # Windows does not delete the file of a program that runs. It can only be moved aside.
 KEEPS_RUNNING = WINDOWS
-OLD, NEW = "v0.0.1", "v0.0.2"
+OLD, NEW = "v0.2.0", "v0.2.1"
 CHECKS = (ROOT / "examples/checks.json").read_bytes()
 # A new window reads the PATH again, and so does each command here.
 WINDOW = ("$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + "
@@ -157,6 +158,26 @@ done
         source, count = re.subn(r"(?m)^(" + name + r")(?:@'\n[^']*\n'@|'[^']*')$", lambda m: m[1] + pin, source)
         assert count == 1
         self.write(self.site / SCRIPT, source)
+        # Strict 0.1.7-style installer that requires both lyot and lyot-server in the archive,
+        # matching the embedded installer inside released 0.1.4-0.1.7 binaries during `lyot update`.
+        if WINDOWS:
+            v017 = source.replace(
+                '$want = if (Test-Older $Tag "v0.2.0") { $Bins } else { @($Bins[0]) }',
+                '$want = $Bins',
+            ).replace(
+                'if ($seen -notcontains "lyot.exe") { Stop-Install "archive must contain lyot.exe" }',
+                'if ($seen.Count -ne $Bins.Count) { Stop-Install "archive must contain lyot.exe and lyot-server.exe" }',
+            )
+        else:
+            v017 = source.replace(
+                'older "$version" v0.2.0 || continue',
+                ':',
+            ).replace(
+                '[ -e "$stage/lyot" ] || die "archive must contain lyot"',
+                '[ -e "$stage/lyot" ] && [ -e "$stage/lyot-server" ] || die "archive must contain lyot and lyot-server"',
+            )
+        assert v017 != source
+        self.write(self.site / ("v017-" + SCRIPT), v017)
 
     @staticmethod
     def write(path, text):
@@ -507,6 +528,66 @@ def purge(pc, shell, uninstall, refused):
         shutil.rmtree(pc.home / folder, ignore_errors=True)
 
 
+def compat_v017(pc, shell):
+    """Verify the 0.2.0 archive works with 0.1.4-0.1.7 `lyot update` and `--version 0.1.7` rollback."""
+    print(f"--- {shell} (0.1.7 update + rollback compatibility)", flush=True)
+    uninstall, ver_flag = ("-Uninstall", "-Version") if WINDOWS else ("--uninstall", "--version")
+
+    # 1. Verify the built archive itself contains both lyot and the executable lyot-server notice stub.
+    with tempfile.TemporaryDirectory(prefix="lyot-stub-") as ext:
+        ext = Path(ext)
+        if WINDOWS:
+            with zipfile.ZipFile(pc.archive) as zf:
+                names = {PurePosixPath(i.filename).name: i for i in zf.infolist() if not i.is_dir()}
+                check(BINS[0] in names and LEGACY_SERVER in names and names[LEGACY_SERVER].file_size > 0,
+                      "archive contains lyot.exe and non-empty lyot-server.exe", sorted(names))
+                stub = ext / LEGACY_SERVER
+                stub.write_bytes(zf.read(names[LEGACY_SERVER]))
+        else:
+            with tarfile.open(pc.archive) as tf:
+                members = {PurePosixPath(m.name).name: m for m in tf.getmembers() if m.isfile()}
+                check(BINS[0] in members and LEGACY_SERVER in members and members[LEGACY_SERVER].size > 0
+                      and bool(members[LEGACY_SERVER].mode & 0o111),
+                      "archive contains executable lyot and lyot-server", sorted(members))
+                stub = ext / LEGACY_SERVER
+                stub.write_bytes(tf.extractfile(members[LEGACY_SERVER]).read())
+                stub.chmod(0o755)
+        ran = subprocess.run([stub], env=pc.env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        out = ran.stdout + ran.stderr
+        check(ran.returncode == 1 and "0.2.0" in out and "0.1.7" in out,
+              "lyot-server stub prints 0.2.0 removal notice and exits 1", f"code={ran.returncode}\n{out}")
+
+    # 2. Simulate 0.1.7 installed, then updated to 0.2.0 by 0.1.7's embedded strict two-binary installer.
+    pc.publish("v0.1.7")
+    text = pc.install(shell, ver_flag, "0.1.7")
+    server = pc.bin / LEGACY_SERVER
+    check(pc.bins()[0].is_file() and server.is_file(),
+          "--version 0.1.7 installs both lyot and lyot-server", text)
+    receipt = json.loads((pc.bin / RECEIPT).read_bytes())
+    check(receipt["version"] == "v0.1.7" and set(receipt["hashes"]) == {BINS[0], LEGACY_SERVER},
+          "0.1.7 receipt records both binaries", receipt)
+
+    pc.publish(OLD)
+    text = pc.install(shell, ver_flag, OLD[1:], script="v017-" + SCRIPT)
+    check(f"Installed verified Lyot {OLD} in {pc.bin}\n" in text and pc.bins()[0].is_file() and server.is_file(),
+          "0.1.7 embedded installer succeeds updating to 0.2.0 archive", text)
+    ran = subprocess.run([server], env=pc.env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    check(ran.returncode == 1 and "removed in Lyot 0.2.0" in (ran.stdout + ran.stderr),
+          "updated lyot-server stub reports removal cleanly", ran.stdout + ran.stderr)
+
+    # 3. Next update via 0.2.0's installer removes the stub cleanly.
+    pc.publish(NEW)
+    text = pc.install(shell)
+    check(f"Installed verified Lyot {NEW} in {pc.bin}\n" in text and pc.bins()[0].is_file() and not server.exists(),
+          "0.2.0+ installer removes lyot-server stub on next update", text)
+    receipt = json.loads((pc.bin / RECEIPT).read_bytes())
+    check(receipt["version"] == NEW and set(receipt["hashes"]) == {BINS[0]},
+          "0.2.1 receipt records lyot only", receipt)
+
+    text = pc.install(shell, uninstall)
+    check("Lyot uninstalled." in text and not pc.bins()[0].exists(), "cleaned up compat test", text)
+
+
 def inside_powershell_7(pc):
     """An agent that runs in PowerShell 7 and starts Windows PowerShell hands on the module folders of version 7."""
     print("--- powershell, started by a program inside pwsh", flush=True)
@@ -535,9 +616,11 @@ def main():
         try:
             pc = Computer(Path(tmp).resolve(), Path(given[0]).resolve())
             path = UserPath() if WINDOWS else None
-            for shell in ("powershell", "pwsh") if WINDOWS else ("sh", "bash", "zsh"):
-                if shutil.which(shell):
-                    journey(pc, shell, path, "--offline" not in sys.argv)
+            shells = [s for s in (("powershell", "pwsh") if WINDOWS else ("sh", "bash", "zsh")) if shutil.which(s)]
+            for shell in shells:
+                journey(pc, shell, path, "--offline" not in sys.argv)
+            if shells:
+                compat_v017(pc, shells[0])
             if WINDOWS and shutil.which("pwsh"):
                 inside_powershell_7(pc)
         finally:

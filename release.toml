@@ -23,10 +23,10 @@ leads = false
 [artifacts]
 macos_targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 windows_targets = ["x86_64-pc-windows-msvc"]
-macos_bins = ["lyot"]
-windows_bins = ["lyot.exe"]
+macos_bins = ["lyot", "lyot-server"]
+windows_bins = ["lyot.exe", "lyot-server.exe"]
 linux_targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
-linux_bins = ["lyot"]
+linux_bins = ["lyot", "lyot-server"]
 cargo_packages = ["lyot"]
 demo_cmd = "lyot demo"
 

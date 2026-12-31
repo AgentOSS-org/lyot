@@ -272,7 +272,12 @@ unpack() {
         esac
         case "$name" in
             "" | . | .. | */*) die "unsafe archive member" ;;
-            lyot | lyot-server) ;;
+            lyot) ;;
+            lyot-server)
+                # 0.2.0+ archives keep a small lyot-server notice stub so 0.1.x `lyot update` works;
+                # skip it on 0.2.0+ installs while still installing the real server on --version 0.1.x.
+                older "$version" v0.2.0 || continue
+                ;;
             *) continue ;;
         esac
         case "$seen" in *" $name "*) die "duplicate or invalid binary" ;; esac
