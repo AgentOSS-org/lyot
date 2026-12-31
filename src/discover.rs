@@ -240,9 +240,12 @@ impl Scan {
     }
 
     fn matches(&self, cwd: Option<&str>) -> bool {
-        self.project
-            .as_ref()
-            .is_none_or(|project| cwd.is_some_and(|path| Path::new(path) == project))
+        self.project.as_ref().is_none_or(|project| {
+            cwd.is_some_and(|path| {
+                Path::new(path) == project
+                    || cfg!(windows) && project.to_str().is_some_and(|p| folder(p) == folder(path))
+            })
+        })
     }
 
     fn result(&mut self, agent: &str, id: &Value, output: &Value, valid: bool) {
@@ -486,7 +489,11 @@ impl Scan {
             ))?;
             let mut rows = stmt.query(rusqlite::params![
                 MAX_LINE,
-                self.project.as_ref().and_then(|p| p.to_str())
+                // On Windows one folder has many spellings, which only the check below knows.
+                self.project
+                    .as_ref()
+                    .filter(|_| !cfg!(windows))
+                    .and_then(|p| p.to_str())
             ])?;
             while let Some(row) = rows.next()? {
                 let cwd: String = row.get(1)?;
@@ -604,6 +611,17 @@ impl Scan {
     }
 }
 
+/// One spelling for a folder on Windows. Agents write `C:\x`, `c:/x` and `/c:/x` for the same one.
+fn folder(path: &str) -> String {
+    let path = path.replace("%3A", ":").replace('/', "\\");
+    let path = lyot::os::usual(&path);
+    let path = match path.strip_prefix('\\') {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest,
+        _ => &path,
+    };
+    path.trim_end_matches('\\').to_lowercase()
+}
+
 // Do not follow links in transcript trees. In particular a link to a named
 // pipe must never cause discovery to block on an unrelated writer.
 fn plain(path: &Path) -> bool {
@@ -624,4 +642,25 @@ fn content(value: &Value) -> Option<Cow<'_, str>> {
         text.push_str(block.as_str().or_else(|| block["text"].as_str())?);
     }
     Some(Cow::Owned(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::folder;
+
+    #[test]
+    fn a_folder_on_windows_has_one_spelling() {
+        for path in [
+            r"C:\Code\App",
+            r"c:\code\app\",
+            r"\\?\C:\Code\App",
+            "C:/Code/App",
+            "/c:/Code/App",
+            "/c%3A/Code/App",
+        ] {
+            assert_eq!(folder(path), r"c:\code\app", "{path}");
+        }
+        assert_eq!(folder(r"\\?\UNC\host\share\x"), folder("//host/share/x"));
+        assert_ne!(folder(r"C:\Code\App"), folder(r"C:\Code\App2"));
+    }
 }

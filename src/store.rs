@@ -254,6 +254,11 @@ pub fn readonly_snapshot(path: &Path) -> Result<Connection> {
 fn open_readonly(path: &Path, option: &str) -> Result<Connection> {
     use rusqlite::{OpenFlags as F, config::DbConfig};
     let path = path.to_str().ok_or("Invalid snapshot path.")?;
+    let path = if cfg!(windows) {
+        crate::os::usual(path)
+    } else {
+        path.to_owned()
+    };
     let escaped = path
         .replace('%', "%25")
         .replace('?', "%3f")
