@@ -16,6 +16,8 @@ AI tools are welcome, but never list one as an author or co-author. GitHub refus
 
 Branch from `develop` and open a pull request back into `develop`. The release owner promotes a verified revision to `main` separately. Start from a clean source checkout. Use Rust 1.100.1 with cargo, rustfmt, Clippy and a C toolchain for SQLite. Use Node 26 and Python 3.11+ for integration tests. Obtain dependencies on an isolated machine without production secrets.
 
+Add a line for users under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md), in the same pull request as the change. If nobody can notice the change, add the label `no-changelog` to the pull request instead. CI asks for one of the two.
+
 ```sh
 cargo fetch --locked
 tests/gates.sh
