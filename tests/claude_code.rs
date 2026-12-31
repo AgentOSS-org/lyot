@@ -1,4 +1,5 @@
-//! Runs the Claude Code hook against this build. Needs Node, and says so when there is none.
+//! Runs the Claude Code hook and the plugins of other agents against this build. Needs Node, and
+//! says so when there is none.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use std::process::Command;
 
@@ -27,6 +28,11 @@ fn node(script: &str) {
 #[test]
 fn hook_checks() {
     node("tests/claude_code.mjs");
+}
+
+#[test]
+fn plugins_in_stub_hosts() {
+    node("tests/plugins.mjs");
 }
 
 #[test]

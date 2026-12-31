@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod agent;
 mod args;
+mod harnesses;
 mod hello;
 mod hook;
 mod moment;
@@ -797,14 +798,15 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             None | Some(
                 Action::Run { .. }
                     | Action::Present { .. }
+                    | Action::Init(_)
                     | Action::Hook {
-                        action: hook::Command::Install(_) | hook::Command::Claude(_)
+                        action: hook::Command::Install(_)
                     }
             )
         )
     {
         return Err(
-            "Use --cache-hours only on a filter, run, present, or hook install/claude.".into(),
+            "Use --cache-hours only on a filter, run, present, init, or hook install.".into(),
         );
     }
     let overriding = opts.selects()
@@ -896,7 +898,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                     | Action::Demo
                     | Action::Hello { .. }
                     | Action::Try { .. }
-                    | Action::Doctor
+                    | Action::Doctor { .. }
                     | Action::Skill { .. }
             )
         )
@@ -908,7 +910,15 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
     }
     match &opts.command {
         Some(Action::Hook { action }) => {
-            return hook::execute(action, opts.cache_hours, &workspace, machine);
+            return hook::execute(action, opts.cache_hours, machine);
+        }
+        Some(Action::Init(_) | Action::Doctor { hook: true }) => {
+            return Err("This command does not take options of a filter. Check its --help.".into());
+        }
+        Some(Action::Wrap { .. }) => {
+            return Err(
+                "Supply a program and its arguments after --, as in lyot wrap -- gh api x.".into(),
+            );
         }
         Some(Action::Skill {
             action: Some(action),
@@ -986,7 +996,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 terminal::costs(&costs, file.is_some(), person, person && terminal::styled())
             };
         }
-        Some(Action::Doctor) => {
+        Some(Action::Doctor { .. }) => {
             let o = engine::render(INBOX, &Profile::default())?;
             if !o.text.contains("The build passed on Linux.")
                 || !o.text.contains("Check the docs before merging.")
@@ -1362,8 +1372,84 @@ fn fail(
     }
     ExitCode::from(exit)
 }
+/// A text, and whether all of it went well.
+type Answer = Result<(String, bool), String>;
+/// `lyot init` and `lyot doctor --hook` print what they found even if a part of it failed.
+fn agents(opts: &Cli) -> Option<Answer> {
+    use harnesses::{doctor, env::Env, init};
+    let work: Box<dyn Fn(&Env) -> Answer> = match &opts.command {
+        Some(Action::Init(args)) => {
+            Box::new(|env| init::execute(args, env, opts.cache_hours, opts.json))
+        }
+        Some(Action::Doctor { hook: true }) => Box::new(|env| doctor::execute(env, opts.json)),
+        _ => return None,
+    };
+    // `execute` says which options do not go with these.
+    let others = opts.selects()
+        || opts.stateless
+        || opts.save.is_some()
+        || opts.source.is_some()
+        || opts.name.is_some()
+        || opts.format.is_some()
+        || opts.input.is_some()
+        || opts.rules.is_some()
+        || opts.tokenizer.is_some()
+        || opts.max_tokens.is_some();
+    if others || opts.cache_hours.is_some_and(|h| h > 720) {
+        return None;
+    }
+    Some(Env::real().and_then(|env| work(&env)))
+}
+/// `init` and `wrap` were free names for a saved filter until 0.3.0. If somebody has one and pipes
+/// data in, the name still means that filter.
+fn saved_name(mut opts: Cli) -> Cli {
+    let old = match &opts.command {
+        Some(Action::Profile {
+            action: Edit::Apply { source },
+        }) => {
+            opts.name = Some(source.clone());
+            opts.command = None;
+            return opts;
+        }
+        Some(Action::Init(args)) if args.bare() => "init",
+        Some(Action::Wrap { argv, .. }) if argv.is_empty() => "wrap",
+        _ => return opts,
+    };
+    let known = || {
+        lyot::compat::workspace(opts.workspace.clone())
+            .is_ok_and(|workspace| !Store::untouched(&workspace, old))
+    };
+    if piped() && known() {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "Note: lyot {old} is a command of its own now. This used your saved filter called {old}. To keep doing that, write lyot profile apply {old}."
+        );
+        opts.command = None;
+        opts.name = Some(old.into());
+    }
+    opts
+}
+/// Whether somebody sends data, and not only no terminal.
+fn piped() -> bool {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{FileType, fstat};
+        fstat(io::stdin()).is_ok_and(|stat| {
+            matches!(
+                FileType::from_raw_mode(stat.st_mode),
+                FileType::Fifo | FileType::RegularFile | FileType::Socket
+            )
+        })
+    }
+    #[cfg(not(unix))]
+    !io::stdin().is_terminal()
+}
 fn main() -> ExitCode {
     let mut argv = env::args_os().collect::<Vec<_>>();
+    // Nothing may fail before this.
+    if let Some(code) = hook::intercept(&argv) {
+        return code;
+    }
     if (argv.len() == 1 && io::stdin().is_terminal()) || (argv.len() == 2 && argv[1] == "hook") {
         argv.push("--help".into());
     }
@@ -1386,7 +1472,21 @@ fn main() -> ExitCode {
             return report(&message, machine, hint.as_deref());
         }
     };
+    let opts = saved_name(opts);
     let mut child = None;
+    if let Some(done) = agents(&opts) {
+        return match done {
+            Ok((text, ok)) => {
+                let _ = writeln!(io::stdout().lock(), "{text}");
+                if ok {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                }
+            }
+            Err(e) => report(&e, opts.json, None),
+        };
+    }
     let mut text = match execute(&opts, &mut child) {
         Ok(s) => s,
         Err(e) => {
@@ -1436,13 +1536,6 @@ fn main() -> ExitCode {
         );
     }
     if !text.ends_with('\n')
-        && !(text.is_empty()
-            && matches!(
-                opts.command,
-                Some(Action::Hook {
-                    action: hook::Command::Claude(_)
-                })
-            ))
         && !matches!(
             opts.command,
             Some(Action::Raw { .. } | Action::Present { .. })

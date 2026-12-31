@@ -38,6 +38,7 @@ impl Lab {
             .env("HOME", &self.home)
             .env("USERPROFILE", &self.home)
             .env("LYOT_HOME", self.home.join("lyot-data"))
+            .env_remove("CLAUDE_CONFIG_DIR")
             .output()
             .unwrap()
     }
