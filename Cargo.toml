@@ -1,7 +1,7 @@
 [package]
 default-run = "lyot"
 name = "lyot"
-version = "0.1.7"
+version = "0.2.0"
 edition = "2024"
 description = "Filter large JSON, JSONL, YAML, XML, TOML, and CSV before coding agents read it"
 license = "Apache-2.0"
@@ -65,7 +65,7 @@ signal-hook = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 # Exactly this version, so that an older lyot never gets a newer lyot-windows. Raise both together.
-lyot-windows = { path = "crates/lyot-windows", version = "=0.1.7" }
+lyot-windows = { path = "crates/lyot-windows", version = "=0.2.0" }
 
 [dev-dependencies]
 fancy-regex = "0.22.0"

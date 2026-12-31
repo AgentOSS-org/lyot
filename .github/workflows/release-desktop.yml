@@ -67,11 +67,11 @@ jobs:
       - name: Check that a new computer has everything it needs
         run: |
           py="$(command -v python3 || command -v python)"
-          "$py" scripts/check_binary.py "target/${{ matrix.target }}/release/lyot${{ matrix.exe }}"
+          "$py" scripts/check_binary.py "target/${{ matrix.target }}/release/lyot${{ matrix.exe }}" "target/${{ matrix.target }}/release/lyot-server${{ matrix.exe }}"
       - name: Package
         run: |
           mkdir -p dist/stage
-          cp target/${{ matrix.target }}/release/lyot${{ matrix.exe }} LICENSE NOTICE THIRD_PARTY_LICENSES dist/stage/
+          cp "target/${{ matrix.target }}/release/lyot${{ matrix.exe }}" "target/${{ matrix.target }}/release/lyot-server${{ matrix.exe }}" LICENSE NOTICE THIRD_PARTY_LICENSES dist/stage/
           if [ "${{ runner.os }}" = Windows ]; then
             (cd dist/stage && 7z a -tzip -bso0 "../${{ matrix.archive }}" .)
           else

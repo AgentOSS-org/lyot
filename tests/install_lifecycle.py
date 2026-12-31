@@ -512,6 +512,22 @@ case "$blocks" in "$(((most + 511) / 512))" | "$(((most + 511) / 1024))" | "$(((
         assert (dest / "lyot").read_bytes() == program(b"fixture", "lyot")
         assert not (dest / "lyot-server").exists()
 
+    # Rollback to 0.1.7 installs both binaries; upgrading to 0.2.0+ skips the archive stub and removes lyot-server.
+    publish(names=("lyot", "lyot-server"), payload=b"legacy017", tag="v0.1.7")
+    run("roll back to 0.1.7 installs both binaries", "--version", "0.1.7")
+    assert (dest / "lyot").read_bytes() == program(b"legacy017", "lyot")
+    assert (dest / "lyot-server").read_bytes() == program(b"legacy017", "lyot-server")
+    now = json.loads((dest / RECEIPT).read_text())
+    assert now["version"] == "v0.1.7" and set(now["hashes"]) == {"lyot", "lyot-server"}, now
+    publish(names=("lyot", "lyot-server"), payload=b"v020stub", tag="v0.2.0")
+    run("upgrade from 0.1.7 to 0.2.0 skips stub and removes lyot-server")
+    assert (dest / "lyot").read_bytes() == program(b"v020stub", "lyot")
+    assert not (dest / "lyot-server").exists()
+    now = json.loads((dest / RECEIPT).read_text())
+    assert now["version"] == "v0.2.0" and set(now["hashes"]) == {"lyot"}, now
+    publish(payload=b"fixture")
+    run("return to fixture tag")
+
     # Stop the replacement at each of its five renames, before and after it. Either nothing changed,
     # or the next run finishes it.
     move, count, real = root / "mv", root / "renames", shutil.which("mv", path=path)

@@ -149,8 +149,9 @@ function Save-Archive($Index, [string]$Tag) {
 }
 
 # Never uses archive-controlled paths on disk.
-function Expand-Bins([string]$Path, [string]$Stage) {
+function Expand-Bins([string]$Path, [string]$Stage, [string]$Tag) {
   Add-Type -AssemblyName System.IO.Compression
+  $want = if (Test-Older $Tag "v0.2.0") { $Bins } else { @($Bins[0]) }
   $file = [System.IO.File]::OpenRead($Path)
   try {
     $zip = New-Object System.IO.Compression.ZipArchive $file
@@ -158,7 +159,7 @@ function Expand-Bins([string]$Path, [string]$Stage) {
     foreach ($entry in $zip.Entries) {
       $name = $entry.FullName -replace '^\./', ''
       if ($name -match '[\\/:]' -or $name -in @("", ".", "..")) { Stop-Install "unsafe archive member" }
-      if ($Bins -notcontains $name) { continue }
+      if ($want -notcontains $name) { continue }
       if ($seen -contains $name -or $entry.Length -eq 0) { Stop-Install "duplicate or invalid binary" }
       $seen += $name
       $from = $entry.Open()
@@ -329,7 +330,7 @@ function Update-Lyot([string]$Tag, [string]$ArchivePath) {
     $changed = @()
     try {
       if ($Tag) {
-        Expand-Bins $ArchivePath $stage
+        Expand-Bins $ArchivePath $stage $Tag
         # Its signature was checked. Whether it runs here is known only now, and the
         # programs that work are still in place. Windows may also refuse to start it at all.
         $options = @{
