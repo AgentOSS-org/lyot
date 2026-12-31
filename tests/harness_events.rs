@@ -2,7 +2,7 @@
 //! do not use the samples of `lyot doctor --hook`, so a mistake there shows up here.
 #![allow(clippy::unwrap_used)]
 mod lab;
-use lab::{Lab, answer, err, records, run_id, send, text};
+use lab::{Lab, answer, err, records, run_id, send};
 use serde_json::{Value, json};
 use std::fs;
 
@@ -97,6 +97,7 @@ fn after(data: &str) -> Vec<(&'static str, Value, &'static str)> {
     ]
 }
 
+#[cfg(unix)]
 /// A shell command before it runs: the agent, the event, and where the answer has the new command.
 fn before(command: &str) -> Vec<(&'static str, Value, &'static str)> {
     vec![
@@ -464,7 +465,7 @@ fn every_rewritten_command_runs_and_shows_a_card() {
         let out = send(lab.command("/bin/sh").args(["-c", command]), "");
         assert!(out.status.success());
         assert_eq!(err(&out), "asked for api repos/o/r/actions/runs\n");
-        let shown = text(&out);
+        let shown = lab::text(&out);
         assert!(shown.contains("60 records at /runs"), "{agent}: {shown}");
         assert_eq!(lab.ok(&["raw", &run_id(&shown)]), data, "{agent}");
         agents.push(agent);
