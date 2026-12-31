@@ -15,12 +15,12 @@ mod tokens;
 
 pub use costs::{Costs, Field, costs, costs_as, costs_at, shorten};
 use document::Node;
-pub use format::{Detected, InputFormat, looks_structured_for_hook};
+pub use format::{Detected, InputFormat, looks_structured_for_hook, mixed_document};
 pub use guide::{absent, absent_as, guide, guide_as, nearest, shell};
 pub use profile::{NO_CONDITION, NO_SLASH, Profile, unsafe_char, validate};
 use rows::Records;
 use schema::Schema;
-pub use select::{bare, compares};
+pub use select::bare;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fmt::Write, io};
 use tokens::Tokenizer;
@@ -50,8 +50,18 @@ const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const OVERSIZE: &str =
     "Rendered view exceeds 4 MiB. Choose fewer fields with --keep, or a smaller input page.";
 
+type FormatLabel = &'static str;
+
 fn default_input_format() -> &'static str {
-    "JSON"
+    "AUTO" // v0.2 payloads predate parser persistence.
+}
+
+fn read_input_format<'de, D: serde::Deserializer<'de>>(de: D) -> Result<&'static str, D::Error> {
+    let label = String::deserialize(de)?;
+    ["JSON", "JSONL", "YAML", "XML", "TOML", "CSV", "TSV", "AUTO"]
+        .into_iter()
+        .find(|candidate| *candidate == label)
+        .ok_or_else(|| serde::de::Error::custom("unknown cached input format"))
 }
 
 /// Exact token counts refer to input and text as UTF-8, with no tool envelope.
@@ -60,8 +70,11 @@ pub struct Output {
     pub text: String,
     pub format: String,
     /// Detected or explicit source data format (JSON, JSONL, YAML, XML, TOML, CSV, TSV).
-    #[serde(skip, default = "default_input_format")]
-    pub input_format: &'static str,
+    #[serde(
+        deserialize_with = "read_input_format",
+        default = "default_input_format"
+    )]
+    pub input_format: FormatLabel,
     pub input_tokens: usize,
     pub output_tokens: usize,
     pub fields: Vec<String>,
@@ -143,7 +156,7 @@ pub fn guarded(
     profile: &Profile,
     baseline: Option<&contract::Shape>,
 ) -> Result<Output, String> {
-    guarded_as(input, profile, baseline, InputFormat::Auto)
+    guarded_as(input, profile, baseline, profile.input_format)
 }
 
 pub fn guarded_as(
@@ -167,7 +180,7 @@ pub fn guarded_unmeasured(
     profile: &Profile,
     baseline: Option<&contract::Shape>,
 ) -> Result<Output, String> {
-    guarded_unmeasured_as(input, profile, baseline, InputFormat::Auto)
+    guarded_unmeasured_as(input, profile, baseline, profile.input_format)
 }
 
 pub fn guarded_unmeasured_as(
@@ -213,7 +226,12 @@ fn hides(paths: &BTreeSet<String>, p: &Profile) -> String {
     let mut fixes = Vec::new();
     if !top.is_empty() {
         // The option replaces a saved list, so repeat what is on it.
-        let mut keys = p.retain.clone();
+        let mut keys: Vec<_> = p
+            .retain
+            .iter()
+            .filter(|k| !top.iter().any(|name| bare(k) == name))
+            .cloned()
+            .collect();
         keys.extend(top);
         let keys = guide::shell(&keys.join(","));
         fixes.push(format!(
@@ -238,7 +256,7 @@ fn verify_shape(
     named: bool,
 ) -> Result<(), String> {
     if let Some(known) = baseline {
-        let shape = contract::Shape::of(&request.doc)?;
+        let shape = contract::Shape::of(&request.doc, request.input_format)?;
         let drift = known.diff(&shape);
         if drift.count != 0 {
             let names = if named {
@@ -276,7 +294,7 @@ pub fn present(
     baseline: Option<&contract::Shape>,
     introduce: bool,
 ) -> Result<(Output, bool), String> {
-    present_as(input, profile, baseline, introduce, InputFormat::Auto)
+    present_as(input, profile, baseline, introduce, profile.input_format)
 }
 
 pub fn present_as(
@@ -287,6 +305,11 @@ pub fn present_as(
     hint: InputFormat,
 ) -> Result<(Output, bool), String> {
     const NOTICE: &str = "\n[Lyot may hide fields. Use `lyot more` to inspect or tune.]";
+    let hint = if hint == InputFormat::Auto {
+        profile.input_format
+    } else {
+        hint
+    };
     let norm = format::normalize(input, hint)?;
     let request = Request::parse_parts(input, &norm.json, norm.format.label(), profile)?;
     verify_shape(&request, baseline, false)?;
@@ -331,7 +354,7 @@ pub fn present_as(
 
 /// Refuse to infer a row contract from an empty result set.
 pub fn learn_shape(input: &str, p: &Profile) -> Result<contract::Shape, String> {
-    learn_shape_as(input, p, InputFormat::Auto)
+    learn_shape_as(input, p, p.input_format)
 }
 
 pub fn learn_shape_as(
@@ -341,17 +364,17 @@ pub fn learn_shape_as(
 ) -> Result<contract::Shape, String> {
     check_size(input)?;
     let norm = format::normalize(input, hint)?;
-    let doc = Node::parse(&norm.json)?;
+    let doc = Node::parse_rows(&norm.json, norm.format.label(), p)?;
     if matches!(doc.at(&p.rows),Some(Node::Array(rows)) if rows.is_empty()) {
         return Err("Cannot learn from empty rows. Use a trusted sample with records.".into());
     }
-    contract::Shape::of(&doc)
+    contract::Shape::of(&doc, norm.format.label())
 }
 
 /// Preview the same omission checks without requiring the proposed shape
 /// to match the currently pinned baseline.
 pub fn preview_guarded(input: &str, p: &Profile) -> Result<Output, String> {
-    preview_guarded_as(input, p, InputFormat::Auto)
+    preview_guarded_as(input, p, p.input_format)
 }
 
 pub fn preview_guarded_as(input: &str, p: &Profile, hint: InputFormat) -> Result<Output, String> {
@@ -362,7 +385,7 @@ pub fn preview_guarded_as(input: &str, p: &Profile, hint: InputFormat) -> Result
 /// Measure valid representations of the same selection. Strict field rules and
 /// token limits stay in effect. Never retry a failed projection with broader rules.
 pub fn benchmark(input: &str, profile: &Profile) -> Result<Vec<Output>, String> {
-    benchmark_as(input, profile, InputFormat::Auto)
+    benchmark_as(input, profile, profile.input_format)
 }
 
 pub fn benchmark_as(
@@ -377,7 +400,11 @@ pub fn benchmark_as(
         return Ok(views);
     }
     for name in ["compact", "table", "lines", "chat"] {
-        if views.iter().any(|item| item.format == name) || (name == "chat" && profile.projected()) {
+        if profile.keys
+            || profile.count
+            || views.iter().any(|item| item.format == name)
+            || (name == "chat" && profile.projected())
+        {
             continue;
         }
         let candidate = Profile {
@@ -420,7 +447,7 @@ impl<'a> Request<'a> {
         validate(p)?;
         check_size(raw)?;
         check_size(json)?;
-        let doc = Node::parse(json)?;
+        let doc = Node::parse_rows(json, input_format, p)?;
         let tokenizer = Tokenizer::named(&p.tokenizer);
         let input_tokens = if measured {
             Some(tokenizer.count(raw)?)
@@ -460,24 +487,33 @@ impl<'a> Request<'a> {
             }
         }
         let projected = if format != "chat" && p.projected() {
-            Some(Records::collect(&self.doc, p)?)
+            Some(Records::collect(&self.doc, p, self.input_format)?)
         } else {
             None
         };
         let mut text = match format {
+            _ if p.count || p.keys => {
+                format = "compact";
+                let records = projected.as_ref().ok_or("Select rows with --rows.")?;
+                if p.count {
+                    records.total.to_string()
+                } else {
+                    records.keys()?
+                }
+            }
             "chat" => match chat {
                 Some(view) => view,
                 None => chat::render(&self.doc, p)?,
             },
             "lines" => match &projected {
                 Some(r) => r.lines()?,
-                None => Records::collect(&self.doc, p)?.lines()?,
+                None => Records::collect(&self.doc, p, self.input_format)?.lines()?,
             },
             "table" => match &projected {
                 Some(r) => r.table()?,
                 None => match Records::envelope(&self.doc, p) {
                     Some(view) => view,
-                    None => Records::collect(&self.doc, p)?.table()?,
+                    None => Records::collect(&self.doc, p, self.input_format)?.table()?,
                 },
             },
             _ => match &projected {
@@ -491,7 +527,9 @@ impl<'a> Request<'a> {
             let table = match &projected {
                 Some(rows) => rows.table().ok(),
                 None if matches!(&self.doc,Node::Array(list) if list.len()>=2) => {
-                    Records::collect(&self.doc, p).and_then(|r| r.table()).ok()
+                    Records::collect(&self.doc, p, self.input_format)
+                        .and_then(|r| r.table())
+                        .ok()
                 }
                 None => Records::envelope(&self.doc, p),
             };
@@ -515,7 +553,13 @@ impl<'a> Request<'a> {
                 "Token budget exceeded. The view needs {output_tokens} tokens and the limit is {limit}. Raise the limit or select fewer fields."
             ));
         }
-        let schema = Schema::inspect(&self.doc, p, format == "chat");
+        let schema = Schema::inspect(
+            &self.doc,
+            p,
+            format == "chat",
+            self.input_format == "XML",
+            projected.as_ref(),
+        );
         if guarded && !schema.hidden.is_empty() {
             return Err(hides(&schema.hidden, p));
         }
@@ -539,10 +583,19 @@ impl<'a> Request<'a> {
             if let Some((some, all)) = records.matched {
                 warnings.push(format!("{some} of {all} records match."));
             }
+            if let Some(limit) = p.limit
+                && !p.count
+            {
+                warnings.push(format!(
+                    "Showing {} of {} matched records.",
+                    limit.min(records.total),
+                    records.total
+                ));
+            }
             if records.joined {
                 warnings.push("Hint: repeat --where for multiple conditions.".into());
             }
-            warnings.extend(guide::unseen(&self.doc, p));
+            warnings.extend(guide::unseen(&self.doc, p, self.input_format == "XML"));
         }
         notes.extend_from_slice(&warnings);
         if schema.limited {

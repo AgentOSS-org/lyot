@@ -1,19 +1,25 @@
 //! `lyot update`. The only client command that contacts get.lyot.dev, and only when someone runs it.
-//!
-//! The installer that shipped with this build does the work. It carries the release keys, so an
-//! update never runs a script it has just downloaded.
+//! Verify both signed manifests before inspecting the archive. No downloaded script is executed.
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
 use serde::Serialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
-
-#[cfg(not(windows))]
-const INSTALLER: &str = include_str!("../install/install.sh");
+#[cfg(unix)]
+use unix::install;
 #[cfg(windows)]
-const INSTALLER: &str = include_str!("../install/install.ps1");
+use windows::install;
+
+const ALLOWED_SIGNERS_CONTENT: &str = r#"release@agentoss.org namespaces="agentoss-release" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBMrdSYLBZWaQgO4WOl00abt04bTMEe2we2Z8uOQH/rYv/XVSTiK42z2TlhLn3ZYpcekBecAFqTJuVkOJ5JvOvLU=
+release@agentoss.org namespaces="agentoss-release" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPgbvJxlLB1rXyDaTJ2s2CBWQrOzMBv7tqCkdUP9Eo9whoEuFv6HIR+iTS2xruaj7oGCwD0fZz81Mxs/HSFnjiM="#;
 const RECEIPT: &str = ".lyot-install.json";
 const HERE: &str = env!("CARGO_PKG_VERSION");
 const NPM: &str = "npm install -g @agentoss/lyot@latest";
@@ -24,7 +30,7 @@ const PIP: &str = "pip install -U lyot";
 const BREW: &str = "brew upgrade lyot";
 const SCOOP: &str = "scoop update lyot";
 const CARGO: &str = "cargo install --locked lyot";
-const NOTES: &str = "https://github.com/AgentOSS-org/lyot/releases/tag/v";
+const NOTES: &str = "https://lyot.dev/changelog";
 
 #[derive(Debug, Serialize)]
 pub struct Report {
@@ -49,72 +55,181 @@ fn rank(version: &str) -> Option<([u64; 3], bool)> {
     parts.next().is_none().then_some((rank, !trial))
 }
 
-/// The installer that puts this version in this folder, or only prints the newest version.
-#[cfg(not(windows))]
-fn prepare(script: &str, install: Option<(&Path, &str)>) -> Command {
-    let mut command = Command::new("sh");
-    command.args(["-c", script, "install.sh"]);
-    match install {
-        Some((dir, version)) => {
-            command
-                .arg("--bin-dir")
-                .arg(dir)
-                .args(["--version", version, "--no-run-demo"])
+fn digest(file: &Path) -> Result<String, String> {
+    let mut hasher = Sha256::new();
+    let mut input = fs::File::open(file).map_err(|_| "cannot open a file to check its digest")?;
+    use std::{fmt::Write as _, io::Read};
+    let mut buf = [0; 65536];
+    loop {
+        let n = input
+            .read(&mut buf)
+            .map_err(|_| "cannot check file digest")?;
+        if n == 0 {
+            break;
         }
-        None => command.arg("--print-latest"),
-    };
-    command
-}
-
-/// The script and its values travel in variables. So nothing has to be quoted, no file is left
-/// behind, and a policy against script files does not matter.
-#[cfg(windows)]
-fn prepare(script: &str, install: Option<(&Path, &str)>) -> Command {
-    use std::os::windows::process::CommandExt;
-    // A console of its own that nobody sees. The change to UTF-8 stays in there.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let windows = env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
-    let mut command = Command::new(windows.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
-    let options = if let Some((dir, version)) = install {
-        command
-            .env("LYOT_INSTALL_DIR", dir)
-            .env("LYOT_INSTALL_VERSION", version);
-        "-BinDir $env:LYOT_INSTALL_DIR -Version $env:LYOT_INSTALL_VERSION -NoRunDemo"
-    } else {
-        "-PrintLatest"
-    };
-    command
-        .env("LYOT_INSTALLER", script)
-        // From PowerShell 7 this names modules that Windows PowerShell cannot load.
-        .env_remove("PSModulePath")
-        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
-        .arg(format!(
-            "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; \
-             & ([scriptblock]::Create($env:LYOT_INSTALLER)) {options}"
-        ))
-        .creation_flags(CREATE_NO_WINDOW);
-    command
-}
-
-fn installer(script: &str, install: Option<(&Path, &str)>) -> Result<String, String> {
-    let out = prepare(script, install)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|_| {
-            let shell = if cfg!(windows) { "PowerShell" } else { "sh" };
-            format!("Update failed: cannot start {shell}. Nothing changed.")
-        })?;
-    if out.status.success() {
-        return String::from_utf8(out.stdout)
-            .map_err(|_| "Update failed: unreadable installer output.".into());
+        hasher.update(&buf[..n]);
     }
-    let errors = String::from_utf8_lossy(&out.stderr);
-    let reason = errors
-        .lines()
-        .rev()
-        .find_map(|l| l.strip_prefix("error: "))
-        .unwrap_or("the installer stopped early.");
-    Err(format!("Update failed: {reason}"))
+    let mut hex = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+fn archive() -> Result<String, String> {
+    let target = match (env::consts::OS, env::consts::ARCH) {
+        ("linux", arch @ ("x86_64" | "aarch64")) => format!("{arch}-unknown-linux-gnu.tar.gz"),
+        ("macos", arch @ ("x86_64" | "aarch64")) => format!("{arch}-apple-darwin.tar.gz"),
+        ("windows", "x86_64") => "x86_64-pc-windows-msvc.zip".into(),
+        _ => return Err("no signed build for this platform".into()),
+    };
+    Ok(format!("lyot-{target}"))
+}
+
+fn fetch(work: &Path, files: &[(&str, u64)]) -> Result<(), String> {
+    let mut curl = Command::new("curl");
+    curl.args(["-q", "--fail-early"]);
+    for (i, (name, limit)) in files.iter().enumerate() {
+        if i != 0 {
+            curl.arg("--next");
+        }
+        curl.args([
+            "-fsS",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "1800",
+            "--speed-time",
+            "30",
+            "--speed-limit",
+            "100",
+            "--max-filesize",
+        ])
+        .arg(limit.to_string())
+        .arg("-o")
+        .arg(work.join(name.rsplit('/').next().unwrap_or(name)))
+        .arg(format!("https://get.lyot.dev/{name}"));
+    }
+    let result = curl
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !result.is_ok_and(|s| s.success()) {
+        return Err(format!(
+            "cannot download {} from get.lyot.dev. Check your connection and curl.",
+            files[0].0
+        ));
+    }
+    for (name, limit) in files {
+        if !work
+            .join(name.rsplit('/').next().unwrap_or(name))
+            .metadata()
+            .is_ok_and(|m| m.len() <= *limit)
+        {
+            return Err("download size mismatch".into());
+        }
+    }
+    Ok(())
+}
+
+fn verified(work: &Path, name: &str) -> Result<String, String> {
+    let path = work.join(name);
+    let data = fs::File::open(&path).map_err(|_| "cannot read the signed list")?;
+    let status = Command::new("ssh-keygen")
+        .args(["-Y", "verify", "-f"])
+        .arg(work.join("signers"))
+        .args(["-I", "release@agentoss.org", "-n", "agentoss-release", "-s"])
+        .arg(work.join(format!("{name}.sig")))
+        .stdin(data)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|_| "install OpenSSH ssh-keygen to verify releases.")?;
+    if !status.success() {
+        return Err(format!(
+            "the signature on {name} is not valid. Nothing changed."
+        ));
+    }
+    fs::read_to_string(path).map_err(|_| "cannot read the signed list".into())
+}
+
+const SMALL: u64 = 4 * 1024 * 1024;
+fn index(work: &Path) -> Result<Value, String> {
+    fs::write(work.join("signers"), format!("{ALLOWED_SIGNERS_CONTENT}\n"))
+        .map_err(|_| "cannot prepare release keys")?;
+    fetch(
+        work,
+        &[("releases.json", SMALL), ("releases.json.sig", SMALL)],
+    )?;
+    let index: Value = serde_json::from_str(&verified(work, "releases.json")?)
+        .map_err(|_| "invalid release index")?;
+    if index["schema"] != 1
+        || index["slug"] != "lyot"
+        || index["domain"] != "lyot.dev"
+        || index["download_host"] != "get.lyot.dev"
+    {
+        return Err("wrong release index".into());
+    }
+    Ok(index)
+}
+
+fn artifact<'a>(index: &'a Value, version: &str, name: &str) -> Result<&'a Value, String> {
+    let tag = format!("v{version}");
+    let mut releases = index["releases"]
+        .as_array()
+        .ok_or("invalid releases")?
+        .iter()
+        .filter(|r| r["version"] == tag);
+    let release = releases
+        .next()
+        .ok_or_else(|| format!("there is no Lyot {tag} in the release list."))?;
+    if releases.next().is_some() {
+        return Err("duplicate release".into());
+    }
+    let mut files = release["artifacts"]
+        .as_array()
+        .ok_or("invalid artifacts")?
+        .iter()
+        .filter(|f| f["name"] == name);
+    let file = files.next().ok_or("archive not available on this system")?;
+    if files.next().is_some() || file["path"] != format!("{tag}/{name}") {
+        return Err("wrong archive path".into());
+    }
+    Ok(file)
+}
+
+fn download(work: &Path, version: &str, name: &str, file: &Value) -> Result<PathBuf, String> {
+    let size = file["bytes"]
+        .as_u64()
+        .filter(|n| (1..=268435456).contains(n))
+        .ok_or("wrong archive size")?;
+    let sums = format!("v{version}/SHA256SUMS");
+    fetch(
+        work,
+        &[
+            (&sums, SMALL),
+            (&format!("{sums}.sig"), SMALL),
+            (&format!("v{version}/{name}"), size + SMALL),
+        ],
+    )?;
+    let sums = verified(work, "SHA256SUMS")?;
+    let mut hashes = sums.lines().filter_map(|line| {
+        let (hash, path) = line.split_once(' ')?;
+        (path.strip_prefix([' ', '*'])? == name).then_some(hash)
+    });
+    let expected = hashes.next().ok_or("no signed digest for this archive")?;
+    if hashes.next().is_some() || file["sha256"] != expected {
+        return Err("signed digests disagree".into());
+    }
+    let archive = work.join(name);
+    if !archive.metadata().is_ok_and(|m| m.len() == size) || digest(&archive)? != expected {
+        return Err("archive SHA-256 or size mismatch".into());
+    }
+    Ok(archive)
 }
 
 /// The folder of this program, also when a package manager put a link to it on the PATH.
@@ -128,12 +243,6 @@ fn folder() -> Option<PathBuf> {
     exe.parent().map(Path::to_owned)
 }
 
-/// A folder as a person has to type it in a shell, so that one such as Zoë's programs arrives whole.
-fn quoted(dir: &Path) -> String {
-    let inside = if cfg!(windows) { "''" } else { r#"'"'"'"# };
-    format!("'{}'", dir.display().to_string().replace('\'', inside))
-}
-
 /// What updates a copy in this folder. A package manager keeps its own record of the files, so
 /// look for one first.
 fn command(dir: &Path) -> Option<&'static str> {
@@ -142,6 +251,17 @@ fn command(dir: &Path) -> Option<&'static str> {
         .any(|part| part.as_os_str() == "node_modules")
     {
         return Some(NPM);
+    }
+    if dir == Path::new("/usr/bin") {
+        return Some(if Path::new("/usr/bin/apt").exists() {
+            "sudo apt install --only-upgrade lyot"
+        } else if Path::new("/usr/bin/dnf").exists() {
+            "sudo dnf upgrade lyot"
+        } else if Path::new("/usr/bin/pacman").exists() {
+            "sudo pacman -Syu lyot"
+        } else {
+            "your system package manager"
+        });
     }
     let home = dir.parent()?;
     // As in /opt/homebrew/Cellar/lyot/0.1.7/bin. Homebrew links to it from its own bin folder.
@@ -177,9 +297,6 @@ fn command(dir: &Path) -> Option<&'static str> {
     if packaged(home) {
         return Some(PIP);
     }
-    if dir.join(RECEIPT).is_file() {
-        return Some("lyot update");
-    }
     // cargo install and cargo binstall list what they installed. A copy built from a checkout
     // is listed too, but with its folder in place of the registry.
     if fs::read_to_string(home.join(".crates.toml")).is_ok_and(|list| {
@@ -189,9 +306,10 @@ fn command(dir: &Path) -> Option<&'static str> {
         return Some(CARGO);
     }
     #[cfg(windows)]
-    return copied(dir, |name| env::var_os(name).map(PathBuf::from));
-    #[cfg(not(windows))]
-    None
+    if let Some(cmd) = copied(dir, |name| env::var_os(name).map(PathBuf::from)) {
+        return Some(cmd);
+    }
+    dir.join(RECEIPT).is_file().then_some("lyot update")
 }
 
 /// On Windows, uv and pipx put a copy of the program in .local\bin and keep their note elsewhere.
@@ -241,7 +359,12 @@ fn packaged(home: &Path) -> bool {
         })
 }
 
-pub fn run(check: bool, progress: bool) -> Result<Report, String> {
+pub fn run(
+    check: bool,
+    requested: Option<&str>,
+    force: bool,
+    progress: bool,
+) -> Result<Report, String> {
     let dir = folder();
     let command = dir.as_deref().and_then(command);
     // Only a copy that the installer manages is ever replaced.
@@ -257,55 +380,48 @@ pub fn run(check: bool, progress: bool) -> Result<Report, String> {
             "Update failed: this copy did not come from Lyot's installer, so it was left alone.\n{hint}"
         ));
     }
-    let tag = installer(INSTALLER, None)?;
-    let latest = tag.trim().trim_start_matches('v').to_owned();
-    let newer = rank(&latest).ok_or("Update failed: the release list has no usable version.")?
-        > rank(HERE).ok_or("Update failed: this build has no release version.")?;
-    let mut report = Report {
-        installed: HERE.into(),
-        latest,
-        available: newer,
-        updated: false,
-        command,
-    };
-    let Some(dir) = dir.filter(|_| newer && !check) else {
-        return Ok(report);
-    };
-    if progress {
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "Downloading Lyot {} from get.lyot.dev",
-            report.latest
-        );
-    }
-    installer(INSTALLER, Some((&dir, &report.latest)))?;
-    let starts = Command::new(dir.join(format!("lyot{}", env::consts::EXE_SUFFIX)))
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .is_ok_and(|o| {
-            String::from_utf8_lossy(&o.stdout).trim() == format!("lyot {}", report.latest)
-        });
-    if !starts {
-        let dir = quoted(&dir);
-        let back = if cfg!(windows) {
-            format!(
-                "& ([scriptblock]::Create((irm https://get.lyot.dev/install.ps1))) -BinDir {dir} -Version {HERE}"
-            )
-        } else {
-            format!(
-                "curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --bin-dir {dir} --version {HERE}"
-            )
+    let attempt = || -> Result<Report, String> {
+        let work = tempfile::tempdir().map_err(|_| "cannot create a temporary folder")?;
+        let index = index(work.path())?;
+        let latest = requested.unwrap_or(index["latest"].as_str().ok_or("invalid release tag")?);
+        let latest = latest.strip_prefix('v').unwrap_or(latest);
+        if !latest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+            || latest.ends_with('-')
+        {
+            return Err("invalid release tag".into());
+        }
+        let order = rank(latest).ok_or("invalid release tag")?;
+        let newer = order > rank(HERE).ok_or("invalid local version")?;
+        let name = archive()?;
+        let file = artifact(&index, latest, &name)?;
+        let mut report = Report {
+            installed: HERE.into(),
+            latest: latest.into(),
+            available: newer,
+            updated: false,
+            command,
         };
-        return Err(format!(
-            "Update failed: Lyot {} is in place but does not start here.\nGo back with: {back}",
-            report.latest
-        ));
-    }
-    report.installed.clone_from(&report.latest);
-    report.available = false;
-    report.updated = true;
-    Ok(report)
+        let explicit = requested.is_some() && latest != HERE;
+        if check || !(newer || explicit || (force && latest == HERE)) {
+            return Ok(report);
+        }
+        let dir = dir.as_deref().ok_or("cannot locate installed copy")?;
+        if progress {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "What's new: {NOTES}\nDownloading Lyot {latest} from get.lyot.dev"
+            );
+        }
+        let path = download(work.path(), latest, &name, file)?;
+        install(dir, &path, latest, requested.is_some())?;
+        report.installed.clone_from(&report.latest);
+        report.available = false;
+        report.updated = true;
+        Ok(report)
+    };
+    attempt().map_err(|e| format!("Update failed: {e}"))
 }
 
 pub fn describe(r: &Report) -> String {
@@ -315,12 +431,12 @@ pub fn describe(r: &Report) -> String {
     if r.updated {
         format!(
             "Updated Lyot from {HERE} to {latest}. Your filters and history are unchanged.\n\
-             What's new: {NOTES}{latest}"
+             What's new: {NOTES}"
         )
     } else if r.available {
         format!(
             "Lyot {latest} is available. You have {installed}.\n\
-             What's new: {NOTES}{latest}\n\
+             What's new: {NOTES}\n\
              {}",
             r.command.map_or_else(
                 || "Install it the way you installed this copy.".into(),
@@ -336,47 +452,48 @@ pub fn describe(r: &Report) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{BREW, CARGO, PIP, PIPX, SCOOP, UV, UVX, command, copied, installer, quoted, rank};
+    use super::{
+        ALLOWED_SIGNERS_CONTENT, BREW, CARGO, PIP, PIPX, SCOOP, UV, UVX, command, copied, rank,
+    };
     use std::{fs, path::Path};
 
-    /// Stands in for the installer. Answers with what it was given.
-    const ECHO: &str = if cfg!(windows) {
-        r#"param([string]$BinDir, [string]$Version, [switch]$NoRunDemo, [switch]$PrintLatest)
-if ($PrintLatest) { Write-Output "v1.2.3"; return }
-[Console]::Error.WriteLine("error: $BinDir|$Version|$NoRunDemo")
-exit 1"#
-    } else {
-        r#"if [ "$1" = --print-latest ]; then echo v1.2.3; exit; fi
-echo "error: $2|$4|$([ "$5" = --no-run-demo ] && echo True)" >&2
-exit 1"#
-    };
-
     #[test]
-    fn the_installer_gets_its_values_unchanged() {
-        assert_eq!(installer(ECHO, None).unwrap().trim(), "v1.2.3");
-        let odd = Path::new("/tmp/Zo\u{eb}'s $HOME; `x` %PATH% & y");
+    fn the_installers_and_updater_trust_the_same_keys() {
+        let sh = include_str!("../install/install.sh");
+        let keys = sh
+            .split_once("ALLOWED_SIGNERS_CONTENT='")
+            .unwrap()
+            .1
+            .split_once('\'')
+            .unwrap()
+            .0;
+        assert_eq!(keys.as_bytes(), ALLOWED_SIGNERS_CONTENT.as_bytes());
+        let ps = include_str!("../install/install.ps1").replace("\r\n", "\n");
         assert_eq!(
-            installer(ECHO, Some((odd, "9.9.9"))).unwrap_err(),
-            format!("Update failed: {}|9.9.9|True", odd.display())
+            ps.split_once("$AllowedSigners = @'\n")
+                .unwrap()
+                .1
+                .split_once("\n'@")
+                .unwrap()
+                .0,
+            keys
         );
     }
 
     #[test]
-    fn a_folder_is_quoted_as_its_shell_reads_it() {
-        let plain = Path::new("/home/zoe/my bin");
-        assert_eq!(quoted(plain), "'/home/zoe/my bin'");
-        let odd = quoted(Path::new("/home/zoe/Zo\u{eb}'s $HOME `x`"));
-        if cfg!(windows) {
-            assert_eq!(odd, "'/home/zoe/Zo\u{eb}''s $HOME `x`'");
-        } else {
-            assert_eq!(odd, "'/home/zoe/Zo\u{eb}'\"'\"'s $HOME `x`'");
-        }
+    fn system_copies_have_an_upgrade_hint() {
+        assert_ne!(command(Path::new("/usr/bin")), Some("lyot update"));
+        assert!(command(Path::new("/usr/bin")).is_some());
     }
 
     #[test]
     fn the_windows_installer_fits_in_a_variable() {
         let script = include_str!("../install/install.ps1");
         assert!(script.is_ascii() && script.len() < 32_000);
+        let (_, body) = script.split_once("# BEGIN INSTALLER DOWNLOAD").unwrap();
+        let (download, catch) = body.split_once("# END INSTALLER DOWNLOAD").unwrap();
+        assert!(download.contains("Save-Archive $index $tag"));
+        assert!(catch.trim_start().starts_with("} catch {"));
     }
 
     #[test]

@@ -1,8 +1,7 @@
-"""Check the card of lyot hello: its keys, its picture, and plain text wherever it cannot play.
+"""Check setup, the plain hello command and explicit sample image export.
 
     python3 -IB tests/hello.py path/to/lyot
 """
-import base64
 import fcntl
 import json
 import os
@@ -33,7 +32,7 @@ class Hello(unittest.TestCase):
         return subprocess.run([BIN, "hello", *args], env=self.env | env, stdin=subprocess.DEVNULL,
                               capture_output=True, check=True, timeout=30).stdout.decode()
 
-    def play(self, *steps, size=(24, 80), **env):
+    def play(self, *steps, size=(24, 80), command="setup", **env):
         """Press keys, each after some text is on the screen. Returns the exit code and all output."""
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
@@ -41,7 +40,7 @@ class Hello(unittest.TestCase):
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
         before = termios.tcgetattr(slave)
         got, at, end = b"", 0, time.monotonic() + 30
-        with subprocess.Popen([BIN, "hello"], env=self.env | env, stdin=slave, stdout=slave, stderr=slave) as child:
+        with subprocess.Popen([BIN, command], env=self.env | env, stdin=slave, stdout=slave, stderr=slave) as child:
             try:
                 for text, keys in steps:
                     while text not in self.plain(got[at:]):
@@ -73,90 +72,143 @@ class Hello(unittest.TestCase):
     def test_plain_text_where_nobody_can_play(self):
         text = self.pipe()
         self.assertIn(WORDS, text)
-        self.assertTrue(text.endswith("lyot.dev · Powered by AgentOSS\n"), text)
+        self.assertIn("lyot setup", text)
         self.assertNotIn("\x1b", text)
         for size, env in (((24, 80), {"NO_COLOR": "1"}), ((24, 80), {"CI": "true"}), ((24, 80), {"TERM": "dumb"}),
                           ((24, 80), {"LANG": "C"}), ((24, 77), {}), ((21, 80), {})):
-            code, got = self.play(size=size, **env)
+            code, got = self.play(size=size, command="hello", **env)
             self.assertEqual(code, 0)
             self.assertNotIn(b"\x1b", got, (size, env))
             self.assertIn(WORDS, got.decode())
         self.assertEqual(list(self.home.iterdir()), [], "it wrote a file")
 
-    def test_every_way_out(self):
-        for key, code in ((b"q", 0), (b"\x03", 130)):
-            ended, got = self.play(("save image", key))
-            self.assertEqual(ended, code, key)
-            self.assertTrue(got.rstrip().endswith(b"\x1b[?25h"), got[-80:])
-        # Enter steps through Card -> Setup -> How to use -> finish without writing any file.
-        ended, got = self.play(
-            ("save image", b"\r"),
-            ("Connect Lyot to your coding agents", b"\r"),
-            ("save tokens right away", b"\r"),
-        )
-        self.assertEqual(ended, 0)
-        self.assertTrue(got.rstrip().endswith(b"\x1b[?25h"), got[-80:])
-        # Ctrl+C also works while the show still runs.
-        self.assertEqual(self.play(("lyot", b"\x03"))[0], 130)
-        self.assertEqual(list(self.home.iterdir()), [], "it wrote a file")
-
-    def test_guided_setup_toggles_hook_and_skills_live(self):
-        """Pressing Enter opens interactive setup; 1 and 2 toggle hook & skills cleanly."""
-        (self.home / ".claude").mkdir()
-        (self.home / ".codex").mkdir()
-        ended, got = self.play(
-            ("save image", b"\r"),
-            ("Found here: Claude Code, Codex", b"1"),
-            ("Claude Code hook enabled", b"2"),
-            ("Agent skills installed", b"\r"),
-            ("Claude Code hook active", b"\r"),
-        )
-        self.assertEqual(ended, 0)
+    def test_all_agents_are_opt_in(self):
+        for folder in [".claude", ".codex"]:
+            (self.home / folder).mkdir()
+        code, raw = self.play(("Continue with these settings", b"\r"), ("[ ] Claude Code", b"\r"))
+        self.assertEqual(code, 0)
+        self.assertIn("[ ] Codex", self.plain(raw))
+        self.assertEqual(list((self.home / ".claude").iterdir()), [])
+        self.assertEqual(list((self.home / ".codex").iterdir()), [])
+        self.assertLessEqual(len(raw.split(b"\x1b[?1049l")[1].splitlines()), 6)
+        code, raw = self.play(("Keep current settings", b"\r"), ("[ ] Claude Code", b" "),
+                              ("[x] Claude Code", b"\r"))
+        self.assertEqual(code, 0)
         self.assertTrue((self.home / ".claude/settings.json").is_file())
         self.assertTrue((self.home / ".claude/skills/lyot/SKILL.md").is_file())
-        self.assertTrue((self.home / ".agents/skills/lyot/SKILL.md").is_file())
-        hook_status = json.loads(subprocess.run(
-            [BIN, "hook", "status", "--json"], env=self.env, capture_output=True, text=True, check=True
-        ).stdout)
-        self.assertEqual(hook_status["state"], "installed")
-        skill_status = json.loads(subprocess.run(
-            [BIN, "skill", "status", "--json"], env=self.env, capture_output=True, text=True, check=True
-        ).stdout)
-        self.assertTrue(all(t["state"] == "installed" for t in skill_status["targets"]))
-        # Non-interactive `lyot setup` and `--json` stay plain and report current state.
-        plain = subprocess.run(
-            [BIN, "setup"], env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True
-        ).stdout
-        self.assertNotIn("\x1b", plain)
-        self.assertIn("Claude Code hook: installed", plain)
-        self.assertIn("Agent skills:     installed", plain)
-        machine = json.loads(subprocess.run(
-            [BIN, "setup", "--json"], env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True
-        ).stdout)
-        self.assertEqual(machine["claude_hook"], "installed")
-        self.assertEqual(machine["agent_skills"], "installed")
-        self.assertEqual(machine["detected_agents"], ["Claude Code", "Codex"])
+        self.assertEqual(list((self.home / ".codex").iterdir()), [])
+        self.assertIn("Connected: Claude Code", self.plain(raw))
 
-    def test_fields_answer_at_once(self):
-        """The first key only ends the show. After that, 3 adds a column to the result."""
-        _, got = self.play(("lyot", b" "), ("save image", b"3"), ('"run"', b"c"), ("Copied", b"q"))
-        copied = base64.b64decode(re.search(rb"\x1b\]52;c;([^\x07]*)\x07", got)[1]).decode()
-        self.assertIn("8,826 → 41 tokens", copied)
-        self.assertIn("8,826 → 41 tokens", self.plain(got).split("Copied")[-1])
-        # The last field stays, because a result without fields says nothing.
-        _, got = self.play(("save image", b"1"), ("[[\"Payment", b"2"), ("", b"c"), ("Copied", b"q"))
-        self.assertNotIn("8,826 → 30", base64.b64decode(re.search(rb"52;c;([^\x07]*)", got)[1]).decode())
+    def test_edit_and_cancel(self):
+        code, raw = self.play(("Continue with these settings", b"j\r"), ("Ctrl+U clear", b"\x1512\r"),
+                              ("Enter a number from 100", b"00\r"), ("1200", b"\x1b"))
+        self.assertEqual(code, 0)
+        self.assertIn("Setup cancelled", self.plain(raw))
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_plain_automation_and_custom_hooks(self):
+        folder = self.home / ".claude"
+        folder.mkdir()
+        settings = folder / "settings.json"
+        cmd = "lyot hook claude --min-tokens 8000 --cache-hours 0"
+        original = json.dumps({"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":cmd}]}]}})
+        settings.write_text(original)
+        def setup(*args, **more):
+            done = subprocess.run([BIN, "setup", *args, "--json"], env=self.env | more, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, check=True, timeout=5)
+            self.assertNotIn("\x1b", done.stdout + done.stderr)
+            return json.loads(done.stdout)
+
+        plan = setup()
+        self.assertEqual(plan["settings"], dict(min_tokens=8000, cache_hours=0, workspace="default"))
+        self.assertFalse(plan["applied"])
+        saved = setup("--non-interactive", "--min-tokens", "2800", "--cache-hours", "4",
+                      "--workspace", "work", "--agent", "codex", LYOT_HOOK_MIN_TOKENS="5100")
+        self.assertEqual(saved["effective"]["min_tokens"], 5100)
+        self.assertEqual(saved["settings"]["min_tokens"], 2800)
+        self.assertEqual(setup()["settings"], saved["settings"])
+        self.assertEqual(settings.read_text(), original)
+        self.assertIn("Codex", saved["connected"])
+        self.assertEqual((self.home / ".config/lyot/config.toml").stat().st_mode & 0o777, 0o600)
+        self.assertTrue((self.home / ".local/share/lyot/work.sqlite3").exists())
+        subprocess.run([BIN, "stats"], env=self.env, capture_output=True, check=True)
+        self.assertFalse((self.home / ".local/share/lyot/default.sqlite3").exists())
+
+    def test_actual_hook_respects_setup_and_explicit_values(self):
+        data = json.dumps([dict(n=i, job="build", state="completed") for i in range(85)])
+        event = json.dumps(dict(hook_event_name="PostToolUse", tool_name="Bash",
+                                tool_input={"command": "gh api x"},
+                                tool_response=dict(stdout=data, stderr="", interrupted=False, isImage=False)))
+
+        def hook(*args, **overrides):
+            return subprocess.run([BIN, "hook", "claude", *args], env=self.env | overrides, input=event,
+                                  text=True, capture_output=True, check=True, timeout=5).stdout.strip()
+
+        self.assertFalse(hook())
+        subprocess.run([BIN, "setup", "--non-interactive", "--min-tokens", "300", "--cache-hours", "2",
+                        "--workspace", "work", "--json"], env=self.env, stdin=subprocess.DEVNULL,
+                       capture_output=True, check=True, timeout=5)
+        self.assertIn("lyot replay", hook())
+        self.assertFalse(hook("--min-tokens", "50000"))
+        self.assertFalse(hook(LYOT_HOOK_MIN_TOKENS="50000"))
+        self.assertIn("lyot replay", hook("--min-tokens", "50000", LYOT_HOOK_MIN_TOKENS="300"))
+        self.assertFalse(hook(LYOT_CACHE_HOURS="0"))
+        self.assertTrue((self.home / ".local/share/lyot/work.sqlite3").is_file())
+
+    def test_invalid_settings_and_override(self):
+        for args in [["--workspace", "../bad"], ["--min-tokens", "0"], ["--cache-hours", "721"]]:
+            done = subprocess.run([BIN, "setup", "--non-interactive", "--json", *args], env=self.env,
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn(args[0], json.loads(done.stderr)["error"]["message"])
+        self.assertEqual(list(self.home.iterdir()), [])
+        code, _ = self.play(("! overridden by LYOT_HOOK_MIN_TOKENS", b"\x03"), LYOT_HOOK_MIN_TOKENS="6000")
+        self.assertEqual(code, 0)
+
+    def test_partial_connection_is_remembered(self):
+        for folder in [".claude", ".codex"]:
+            (self.home / folder).mkdir()
+        broken = self.home / ".codex/hooks.json"
+        broken.write_text("unreadable JSON")
+        code, raw = self.play(("Continue with these settings", b"\r"),
+                              ("[ ] Claude Code", b" \x1b[B \r"),
+                              ("By hand: lyot init --agent codex", b"\x1b"),
+                              ("Keep current settings", b"\r"),
+                              ("✓  Claude Code", b"\r"), PATH=str(self.home))
+        self.assertEqual(code, 0)
+        self.assertIn("Connected: Claude Code", self.plain(raw.split(b"\x1b[?1049l")[-1]))
+        self.assertEqual(broken.read_text(), "unreadable JSON")
+
+    def test_setup_never_waits_in_a_plain_terminal(self):
+        for env in ({"CI": "1"}, {"NO_COLOR": "1"}, {"TERM": "dumb"}):
+            code, raw = self.play(**env)
+            self.assertEqual(code, 0)
+            self.assertNotIn(b"\x1b", raw)
+            self.assertIn(b"lyot setup --non-interactive", raw)
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_unrecognized_settings_stay_untouched(self):
+        config = self.home / ".config/lyot/config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text("future_option = true\n")
+        run = subprocess.run([BIN, "setup", "--non-interactive", "--json"], env=self.env,
+                             stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("left alone", json.loads(run.stderr)["error"]["message"])
+        self.assertEqual(config.read_text(), "future_option = true\n")
 
     def test_picture(self):
-        (self.home / "Pictures").mkdir()
-        # The second note differs only at its end, and only what changed is sent.
-        self.play(("save image", b"s"), ("Saved ~/Pictures/lyot-card.png", b"s"), ("-2.p", b"q"))
-        for name in ("lyot-card.png", "lyot-card-2.png"):
-            self.picture(self.home / "Pictures" / name)
         mine = self.home / "mine.png"
-        self.assertEqual(self.pipe("--save", str(mine)), "Saved ~/mine.png\n")
+        self.assertEqual(self.pipe("--save", str(mine)), "Saved ~/mine.png (SAMPLE)\n")
         self.picture(mine)
-        said = json.loads(self.pipe("--save", str(mine), "--json"))
+        # What is there stays, unless somebody asks to replace it.
+        mine.write_bytes(b"notes")
+        again = subprocess.run([BIN, "hello", "--save", mine], env=self.env, capture_output=True, text=True)
+        self.assertEqual((again.returncode, again.stdout), (2, ""))
+        self.assertIn("--force", again.stderr)
+        self.assertEqual(mine.read_bytes(), b"notes")
+        said = json.loads(self.pipe("--save", str(mine), "--force", "--json"))
+        self.picture(mine)
         self.assertEqual(said["image"], str(mine))
         self.assertIn(WORDS, said["text"])
         self.assertIsNone(json.loads(self.pipe("--json"))["image"])

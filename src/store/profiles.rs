@@ -186,6 +186,7 @@ impl Store {
         note: Option<Value>,
     ) -> Result<Named> {
         label(source)?;
+        self.durable()?;
         self.write(|tx| {
             let previous = current(tx, source)?.map_or(0, |n| n.version);
             if expected.is_some_and(|v| v != previous) {
@@ -204,6 +205,7 @@ impl Store {
 
     pub fn undo_with(&self, source: &str, note: Option<Value>) -> Result<Named> {
         label(source)?;
+        self.durable()?;
         self.write(|tx| {
             let no_history = "Previous profile version not found. Select a version or reset.";
             let (latest, cursor): (i64, Option<i64>) = tx

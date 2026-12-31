@@ -222,6 +222,7 @@ impl Store {
         note: Value,
     ) -> Result<Value> {
         label(source)?;
+        self.durable()?;
         self.write(|tx| append(tx, source, stamp, shape, profile, note))
     }
     pub fn restore_guard(
@@ -232,6 +233,7 @@ impl Store {
         mut note: Value,
     ) -> Result<Value> {
         label(source)?;
+        self.durable()?;
         self.write(|tx| {
             compare(tx, source, stamp)?;
             if to >= stamp.guard {
@@ -250,6 +252,7 @@ impl Store {
 
     pub fn forget_guards(&self, source: &str, expected: i64) -> Result<()> {
         label(source)?;
+        self.durable()?;
         self.write(|tx| {
             if expected <= 0
                 || tx

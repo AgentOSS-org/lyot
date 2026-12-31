@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 mod agent;
 mod args;
+mod discover;
+mod harnesses;
 mod hello;
 mod hook;
 mod moment;
@@ -9,9 +11,11 @@ use lyot::{engine, store};
 mod profiles;
 mod runner;
 mod schema;
+mod setup;
 mod skill_install;
 mod stats_card;
 mod terminal;
+mod tui;
 mod update;
 mod usage;
 use args::{Action, Cli, Edit};
@@ -309,8 +313,33 @@ fn input_hint(opts: &Cli, path: Option<&Path>) -> engine::InputFormat {
         .unwrap_or(engine::InputFormat::Auto)
 }
 
-fn filtering(opts: &Cli) -> bool {
-    opts.selects() || opts.format.is_some() || opts.rules.is_some() || opts.input.is_some()
+/// Preserve the full source in the cache. Each time a parser sees just
+/// the inner document, show the removed status lines on stderr.
+fn document(input: &str, mixed: bool) -> Result<&str, String> {
+    if !mixed {
+        return Ok(input);
+    }
+    let span = engine::mixed_document(input)?;
+    for (side, lines) in [
+        ("before", &input[..span.start]),
+        ("after", &input[span.end..]),
+    ] {
+        for line in lines.lines().filter(|s| !s.trim().is_empty()) {
+            let mut safe = String::new();
+            for c in line.chars() {
+                if engine::unsafe_char(c) {
+                    safe.extend(c.escape_default());
+                } else {
+                    safe.push(c);
+                }
+            }
+            let _ = writeln!(
+                io::stderr().lock(),
+                "Note: --mixed removed {side} document: {safe}"
+            );
+        }
+    }
+    Ok(&input[span])
 }
 
 enum Positional {
@@ -319,13 +348,8 @@ enum Positional {
     File(String, std::path::PathBuf),
 }
 
-/// `lyot --keep name result` reads result as a source. Without a saved filter
-/// of that name it is almost surely a field, and dropping it in silence would
-/// hide it. With one it can be either, and only the input can tell, so this
-/// returns the input if it had to read it. If an existing file is named along
-/// with filter options, read that file directly instead of forcing shell
-/// redirection. Before the options, as in `lyot ci --keep name`, a word with
-/// piped stdin still labels the input.
+/// A saved filter takes precedence. Otherwise an existing file is
+/// always read regardless of argument order or piped input.
 fn check_positional(opts: &Cli, db: Option<&Store>) -> Result<Positional, String> {
     let Some(name) = opts.name.as_deref() else {
         return Ok(Positional::None);
@@ -345,28 +369,12 @@ fn check_positional(opts: &Cli, db: Option<&Store>) -> Result<Positional, String
             return Ok(Positional::Stdin(input));
         }
     }
-    if Path::new(name).is_file() {
-        if filtering(opts) {
-            if opts.trailing
-                || !valid_name(name)
-                || opts.source.is_some()
-                || io::stdin().is_terminal()
-            {
-                let path = Path::new(name);
-                return Ok(Positional::File(read_file(path)?, path.to_path_buf()));
-            }
-            return match read_input() {
-                Ok(input) => Ok(Positional::Stdin(input)),
-                Err(e) if e.starts_with(NO_INPUT) => {
-                    let path = Path::new(name);
-                    Ok(Positional::File(read_file(path)?, path.to_path_buf()))
-                }
-                Err(e) => Err(e),
-            };
-        }
-        if let Some(error) = is_file(opts, name) {
-            return Err(error);
-        }
+    let path = Path::new(name);
+    if path.is_file() {
+        return Ok(Positional::File(read_file(path)?, path.to_path_buf()));
+    }
+    if name.contains(['/', '\\']) {
+        return Err("No file has that name. Check the path.".into());
     }
     if opts.rules.is_some() {
         return Ok(Positional::None);
@@ -584,21 +592,25 @@ fn filter(
             name.and_then(|n| is_file(opts, n)).unwrap_or(e)
         })?,
     };
-    let hint = input_hint(opts, file_path);
+    let hint = opts
+        .input
+        .or_else(|| file_path.and_then(engine::InputFormat::from_extension))
+        .unwrap_or(profile.input_format);
+    let data = document(&input, profile.mixed)?;
     // Only history, --stats and --json show how large the input was.
     let render = if db.is_some() || opts.stats || opts.json {
         engine::guarded_as
     } else {
         engine::guarded_unmeasured_as
     };
-    let out = render(
-        &input,
+    let mut out = render(
+        data,
         profile,
         resolution.guard.as_ref().map(|g| &g.shape),
         hint,
     )
     .map_err(|e| {
-        let mut text = explain_drift_as(&input, profile, e, source, hint);
+        let mut text = explain_drift_as(data, profile, e, source, hint);
         if text.contains('\n') && resolution.version.is_some() {
             let _ = write!(
                 text,
@@ -610,6 +622,9 @@ fn filter(
         }
         text
     })?;
+    if data.len() != input.len() && out.input_tokens != 0 {
+        out.input_tokens = engine::tokens(&input, &profile.tokenizer)?;
+    }
     if resolution.guard.is_none()
         && resolution.inferred()
         && resolution.version.is_some()
@@ -629,7 +644,15 @@ fn filter(
             )
         })
         .transpose()?;
-    let kept = saving.map(|(db, name, before)| save(db, name, profile, before));
+    let kept = saving.map(|(db, name, before)| {
+        let mut saved = profile.clone();
+        saved.input_format = if hint == engine::InputFormat::Auto {
+            engine::InputFormat::from_label(out.input_format).unwrap_or(hint)
+        } else {
+            hint
+        };
+        save(db, name, &saved, before)
+    });
     let kept = kept.transpose()?;
     if let Some(kept) = kept.as_ref().filter(|_| !opts.json) {
         let _ = writeln!(io::stderr().lock(), "{}", kept.receipt(opts));
@@ -664,7 +687,7 @@ fn alternatives(opts: &Cli, input: &str, p: &Profile, full: bool) -> Result<Stri
     if full && !opts.json {
         return Err("Use --include-text together with --json.".into());
     }
-    let hint = input_hint(opts, None);
+    let hint = opts.input.unwrap_or(p.input_format);
     let alternatives =
         engine::benchmark_as(input, p, hint).map_err(|e| explain_as(input, p, e, hint))?;
     if opts.json {
@@ -797,14 +820,17 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             None | Some(
                 Action::Run { .. }
                     | Action::Present { .. }
+                    | Action::Setup(_)
+                    | Action::Init(_)
                     | Action::Hook {
-                        action: hook::Command::Install(_) | hook::Command::Claude(_)
+                        action: hook::Command::Install(_)
                     }
             )
         )
     {
         return Err(
-            "Use --cache-hours only on a filter, run, present, or hook install/claude.".into(),
+            "Use --cache-hours only on a filter, run, present, setup, init, or hook install."
+                .into(),
         );
     }
     let overriding = opts.selects()
@@ -813,11 +839,23 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         || opts.tokenizer.is_some()
         || opts.max_tokens.is_some();
     let measuring = matches!(&opts.command, Some(Action::Try { .. }));
+    if opts.mixed
+        && !matches!(
+            opts.command,
+            None | Some(Action::Run { .. } | Action::Try { .. })
+        )
+    {
+        return Err("Use --mixed on a filter, run or try.".into());
+    }
     let more = opts.keep.is_some()
         || opts.exclude.is_some()
         || opts.retain.is_some()
         || opts.wheres.is_some()
-        || overriding && !opts.selects();
+        || opts.queries()
+        || opts.max_tokens.is_some()
+        || opts.format.is_some()
+        || opts.rules.is_some()
+        || opts.tokenizer.is_some();
     if measuring && more {
         return Err("lyot try measures every field, so --rows is the only view option it takes. Use the others on the filter it suggests.".into());
     }
@@ -856,6 +894,9 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                     }
                     | Action::Diff { other: None, .. }
                     | Action::Show { .. }
+                    | Action::Profile {
+                        action: Edit::Update(_)
+                    }
                     | Action::Present { .. }
                     | Action::Schema {
                         action: schema::Command::Learn { .. }
@@ -867,7 +908,13 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
     {
         return Err("Use --input only with commands that parse input data.".into());
     }
-    let workspace = lyot::compat::workspace(opts.workspace.clone())?;
+    if let Some(Action::Setup(options)) = &opts.command {
+        if opts.stateless {
+            return Err("Setup needs local storage. Omit --stateless.".into());
+        }
+        return setup::run(options, opts).map_err(|e| format!("Setup failed: {e}"));
+    }
+    let workspace = setup::workspace(opts.workspace.clone())?;
     if !valid_name(&workspace) {
         return Err("Invalid workspace. Choose 1 to 96 letters, digits, dots, underscores or hyphens, starting with a letter or digit.".into());
     }
@@ -880,9 +927,8 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 .into(),
         );
     }
-    let file_arg = opts.command.is_none()
-        && filtering(opts)
-        && opts.name.as_deref().is_some_and(|n| Path::new(n).is_file());
+    let file_arg =
+        opts.command.is_none() && opts.name.as_deref().is_some_and(|n| Path::new(n).is_file());
     if opts.name.is_some() && opts.source.is_some() && !file_arg {
         return Err("Name the source once, either as a positional name or --source.".into());
     }
@@ -896,7 +942,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                     | Action::Demo
                     | Action::Hello { .. }
                     | Action::Try { .. }
-                    | Action::Doctor
+                    | Action::Doctor { .. }
                     | Action::Skill { .. }
             )
         )
@@ -908,7 +954,15 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
     }
     match &opts.command {
         Some(Action::Hook { action }) => {
-            return hook::execute(action, opts.cache_hours, &workspace, machine);
+            return hook::execute(action, opts.cache_hours, machine);
+        }
+        Some(Action::Init(_) | Action::Doctor { hook: true }) => {
+            return Err("This command does not take options of a filter. Check its --help.".into());
+        }
+        Some(Action::Wrap { .. }) => {
+            return Err(
+                "Supply a program and its arguments after --, as in lyot wrap -- gh api x.".into(),
+            );
         }
         Some(Action::Skill {
             action: Some(action),
@@ -946,14 +1000,14 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                     true,
                 );
             }
+            if !machine {
+                let _ = writeln!(io::stderr().lock(), "SAMPLE · inbox");
+            }
             return view(opts, "demo", inbox, None, None);
         }
-        Some(Action::Hello { installed_at, save }) => {
-            // Empty when a person gets the card itself, which main then plays.
-            return hello::text(*installed_at, save.as_deref(), machine);
-        }
-        Some(Action::Setup) => {
-            return hello::setup_text(machine);
+        Some(Action::Discover(scan)) => return scan.run(machine),
+        Some(Action::Hello { save, force, .. }) => {
+            return hello::text(save.as_ref().map(|p| p.as_deref()), *force, machine);
         }
         Some(Action::Try { file }) => {
             // A bare - means stdin, as in other tools. A file with that name is ./-
@@ -970,7 +1024,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 None => read_input()?,
             };
             let hint = input_hint(opts, file);
-            let mut costs = engine::costs_as(&input, rows, hint)?;
+            let mut costs = engine::costs_as(document(&input, opts.mixed)?, rows, hint)?;
             if let Some(filter) = &mut costs.suggestion
                 && (opts.stateless || !Store::untouched(&workspace, "stdin"))
             {
@@ -986,7 +1040,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 terminal::costs(&costs, file.is_some(), person, person && terminal::styled())
             };
         }
-        Some(Action::Doctor) => {
+        Some(Action::Doctor { .. }) => {
             let o = engine::render(INBOX, &Profile::default())?;
             if !o.text.contains("The build passed on Linux.")
                 || !o.text.contains("Check the docs before merging.")
@@ -999,8 +1053,12 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 machine,
             );
         }
-        Some(Action::Update { check }) => {
-            let done = update::run(*check, terminal::attached() && !machine)?;
+        Some(Action::Update {
+            check,
+            version,
+            force,
+        }) => {
+            let done = update::run(*check, version.as_deref(), *force, !machine)?;
             return if machine {
                 encoded(&done, true)
             } else {
@@ -1065,7 +1123,12 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             if resolution.blocked() {
                 return Err("Name the saved view with --source before benchmarking.".into());
             }
-            return alternatives(opts, &read_input()?, &resolution.profile, *include_text);
+            return alternatives(
+                opts,
+                document(&read_input()?, resolution.profile.mixed)?,
+                &resolution.profile,
+                *include_text,
+            );
         }
         Some(cmd) => cmd,
     };
@@ -1073,7 +1136,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
     match command {
         Action::Present {source, introduce} => agent::present(opts,db,source,*introduce),
         Action::More {id} => agent::more(db,id.as_deref(),machine),
-        Action::Schema{ action }=>schema::execute(db,action,input_hint(opts, None),machine),
+        Action::Schema{ action }=>schema::execute(db,action,opts.input,machine),
         Action::History { limit, since } => recent(opts, db, None, *limit, since.as_deref()),
         Action::Search {
             query,
@@ -1088,8 +1151,10 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 );
             }
             let saved = db.get(id, false)?;
-            let value = engine::extract_as(&saved.input, field, input_hint(opts, None))?;
+            let value = engine::extract_as(document(&saved.input, saved.profile.mixed)?, field, opts.input.unwrap_or_else(|| saved.parser()))?;
+            let tokens = engine::tokens(&value, &saved.profile.tokenizer)?;
             db.lookup(id, field)?;
+            db.record_recovery(&saved.entry.source, tokens)?;
             Ok(value)
         }
         Action::Suggest => {
@@ -1125,35 +1190,8 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             encoded(&json!({"cleared":true}), machine)
         }
         Action::Usage(o) => o.local(db,&workspace,machine),
-        Action::ResetUsage {yes} => {
-            if !yes {return Err("This removes local lifetime token counters. Pass --yes to confirm. History and profiles remain.".into());}
-            db.reset_usage()?;
-            encoded(&json!({"local_usage_cleared":true}),machine)
-        }
-        Action::Stats { save: Some(path) } => stats_card::save(&db.recap()?, path, machine),
-        Action::Stats { save: None } if terminal::attached() && !machine => {
-            Ok(terminal::stats(&db.recap()?, db.stats()?, terminal::styled()))
-        }
-        Action::Stats { save: None } => {
-            let recap = db.recap()?;
-            let retained = db.stats()?;
-            encoded(
-                &json!({
-                    "runs": recap.all.calls,
-                    "input_tokens": recap.all.input,
-                    "output_tokens": recap.all.output,
-                    "cached": retained.cached,
-                    "retained_runs": retained.runs,
-                    "saved_tokens": recap.all.saved(),
-                    "reduction": usage::reduction(recap.all.input, recap.all.output),
-                    "all_time": recap.all,
-                    "today": recap.today,
-                    "last_7_days": recap.week,
-                    "by_format": recap.formats,
-                }),
-                machine,
-            )
-        }
+        Action::ResetUsage { yes } => usage::reset(db, *yes, machine),
+        Action::Stats(options) => options.local(db, machine),
         Action::Sources => {
             let mut map = BTreeMap::<String, (usize, usize, usize, usize)>::new();
             for e in db.list(None, None, 500)? {
@@ -1192,6 +1230,13 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         }
         Action::Raw { id } => {
             let s = db.get(id, true)?;
+            // A hook run counts from what the agent would have read, which can be a part.
+            let tokens = if s.entry.format == "hook" {
+                engine::tokens(&s.input, &s.profile.tokenizer)?
+            } else {
+                s.entry.input_tokens
+            };
+            db.record_recovery(&s.entry.source, tokens)?;
             if machine {
                 encoded(&json!({"entry":s.entry,"input":s.input}), true)
             } else {
@@ -1205,16 +1250,19 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 machine,
             )
         }
-        Action::Replay { id, original } => {
+        Action::Replay { id, original, .. } => {
             let s = db.get(id, false)?;
+            let data = document(&s.input, s.profile.mixed)?;
             if *original {
+                db.record_recovery(&s.entry.source, s.output.output_tokens)?;
                 return view(opts, &s.entry.source, s.output, None, None);
             }
-            let hint = input_hint(opts, None);
+            let hint = opts.input.unwrap_or_else(|| s.parser());
             let snap=db.snapshot(&s.entry.source)?;
             let p=profiles::apply(opts,snap.profile.map(|n|n.profile).unwrap_or_default())?;
-            let out=engine::guarded_as(&s.input,&p,snap.guard.as_ref().map(|g|&g.shape),hint)
-                .map_err(|e|explain_drift_as(&s.input,&p,e,&s.entry.source,hint))?;
+            let out=engine::guarded_as(data,&p,snap.guard.as_ref().map(|g|&g.shape),hint)
+                .map_err(|e|explain_drift_as(data,&p,e,&s.entry.source,hint))?;
+            db.record_recovery(&s.entry.source, out.output_tokens)?;
             view(opts, &s.entry.source,out, None, None)
         }
         Action::Diff { id, other } => {
@@ -1223,7 +1271,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 db.get(next, false)?.output
             } else {
                 let p = profiles::apply(opts, profiles::current(Some(db), &first.entry.source)?)?;
-                engine::guarded_as(&first.input, &p, None, input_hint(opts, None))?
+                engine::guarded_as(document(&first.input, first.profile.mixed)?, &p, None, opts.input.unwrap_or_else(|| first.parser()))?
             };
             if machine {
                 encoded(&json!({"before":first.output,"after":second}), true)
@@ -1239,8 +1287,9 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         }
         Action::Benchmark { id: Some(id), include_text } => {
             let s = db.get(id, false)?;
-            let p = profiles::apply(opts, profiles::current(Some(db), &s.entry.source)?)?;
-            alternatives(opts, &s.input, &p, *include_text)
+            let mut p = profiles::apply(opts, profiles::current(Some(db), &s.entry.source)?)?;
+            p.input_format = s.parser();
+            alternatives(opts, document(&s.input, s.profile.mixed)?, &p, *include_text)
         }
         Action::Profile {action:Edit::Changes{source}}=>encoded(&db.latest_changes(source)?,machine),
         Action::Profile {
@@ -1318,8 +1367,12 @@ fn fail(
         || message.starts_with(engine::HIDES);
     let (code, exit) = if quoting {
         ("E_INVALID", 2)
+    } else if message.starts_with("YAML expansion is too complex") {
+        ("E_LIMIT", 2)
     } else if lower.starts_with("schema drift detected") {
         ("E_DRIFT", 2)
+    } else if lower.starts_with("setup failed") {
+        ("E_SETUP", 1)
     } else if lower.starts_with("update failed") {
         ("E_UPDATE", 1)
     } else if message.starts_with(NO_FILTER)
@@ -1362,16 +1415,134 @@ fn fail(
     }
     ExitCode::from(exit)
 }
+/// A text, and whether all of it went well.
+type Answer = Result<(String, bool), String>;
+/// `lyot init` and `lyot doctor --hook` print what they found even if a part of it failed.
+fn agents(opts: &Cli) -> Option<Answer> {
+    use harnesses::{doctor, env::Env, init};
+    let work: Box<dyn Fn(&Env) -> Answer> = match &opts.command {
+        Some(Action::Init(args)) => {
+            Box::new(|env| init::execute(args, env, opts.cache_hours, opts.json))
+        }
+        Some(Action::Doctor { hook: true }) => Box::new(|env| doctor::execute(env, opts.json)),
+        _ => return None,
+    };
+    // `execute` says which options do not go with these.
+    let others = opts.selects()
+        || opts.mixed
+        || opts.stateless
+        || opts.save.is_some()
+        || opts.source.is_some()
+        || opts.name.is_some()
+        || opts.format.is_some()
+        || opts.input.is_some()
+        || opts.rules.is_some()
+        || opts.tokenizer.is_some()
+        || opts.max_tokens.is_some();
+    if others || opts.cache_hours.is_some_and(|h| h > 720) {
+        return None;
+    }
+    Some(Env::real().and_then(|env| work(&env)))
+}
+/// Route shortcuts before validation, so the underlying output contracts,
+/// incompatible options and exact raw byte handling stay identical.
+fn shortcuts(opts: &mut Cli) -> Result<(), String> {
+    opts.command = match opts.command.take() {
+        Some(Action::Replay { id, raw: true, .. }) => Some(Action::Raw { id }),
+        Some(Action::Replay { id, info: true, .. }) => Some(Action::Inspect { id }),
+        Some(Action::Replay {
+            id,
+            path: Some(pointer),
+            ..
+        }) => Some(Action::Show {
+            id,
+            pointer: Some(pointer),
+            field: None,
+        }),
+        Some(Action::Profile {
+            action: Edit::Apply { source },
+        }) => {
+            if opts.name.is_some()
+                || opts.stateless
+                || opts.rules.is_some()
+                || opts.source.is_some()
+            {
+                return Err("Use lyot profile apply NAME with stdin and a stored profile.".into());
+            }
+            let workspace = setup::workspace(opts.workspace.clone())?;
+            if Store::open(&workspace)?.profile(&source)?.is_none() {
+                return Err("Profile not found. Check lyot profile list.".into());
+            }
+            opts.name = Some(source);
+            None
+        }
+        Some(command) => match saved_name(&command, opts)? {
+            Some(old) => {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "Note: lyot {old} is a command of its own now. This used your saved filter called {old}. To keep doing that, write lyot profile apply {old}."
+                );
+                opts.name = Some(old.into());
+                None
+            }
+            None => Some(command),
+        },
+        None => None,
+    };
+    Ok(())
+}
+/// `init`, `wrap` and `discover` were free names for a saved filter until 0.3.0. If somebody has one
+/// and pipes data in, the name still means that filter.
+fn saved_name(command: &Action, opts: &Cli) -> Result<Option<&'static str>, String> {
+    let workspace = || setup::workspace(opts.workspace.clone());
+    let old = match command {
+        Action::Init(args) if args.bare() => "init",
+        Action::Wrap { argv, .. } if argv.is_empty() => "wrap",
+        // A scan promises to leave the workspace as it is, so this may not even open it to write.
+        Action::Discover(scan) => {
+            let known =
+                scan.bare() && piped() && Store::has_profile_readonly(&workspace()?, "discover")?;
+            return Ok(known.then_some("discover"));
+        }
+        _ => return Ok(None),
+    };
+    let known = || workspace().is_ok_and(|workspace| !Store::untouched(&workspace, old));
+    Ok((piped() && known()).then_some(old))
+}
+/// Whether somebody sends data, and not only no terminal.
+fn piped() -> bool {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{FileType, fstat};
+        fstat(io::stdin()).is_ok_and(|stat| {
+            matches!(
+                FileType::from_raw_mode(stat.st_mode),
+                FileType::Fifo | FileType::RegularFile | FileType::Socket
+            )
+        })
+    }
+    #[cfg(not(unix))]
+    !io::stdin().is_terminal()
+}
 fn main() -> ExitCode {
     let mut argv = env::args_os().collect::<Vec<_>>();
+    // Nothing may fail before this.
+    if let Some(code) = hook::intercept(&argv) {
+        return code;
+    }
     if (argv.len() == 1 && io::stdin().is_terminal()) || (argv.len() == 2 && argv[1] == "hook") {
-        argv.push("--help".into());
+        let setup = argv.len() == 1 && setup::first_run();
+        argv.push(if setup { "setup" } else { "--help" }.into());
+    }
+    if argv.len() == 3 && argv[1] == "help" && argv[2] == "--all" {
+        let _ = io::stdout().lock().write_all(args::reference().as_bytes());
+        return ExitCode::SUCCESS;
     }
     match args::spelled_out(&mut argv) {
         Ok(()) => (),
         Err(hint) => return report("Unknown command.", false, Some(&hint)),
     }
-    let opts = match args::parse(argv.clone()) {
+    let mut opts = match args::parse(argv.clone()) {
         Ok(o) => o,
         Err(e) if matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) => {
             let _ = e.print();
@@ -1386,7 +1557,23 @@ fn main() -> ExitCode {
             return report(&message, machine, hint.as_deref());
         }
     };
+    if let Err(e) = shortcuts(&mut opts) {
+        return report(&e, opts.json, None);
+    }
     let mut child = None;
+    if let Some(done) = agents(&opts) {
+        return match done {
+            Ok((text, ok)) => {
+                let _ = writeln!(io::stdout().lock(), "{text}");
+                if ok {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                }
+            }
+            Err(e) => report(&e, opts.json, None),
+        };
+    }
     let mut text = match execute(&opts, &mut child) {
         Ok(s) => s,
         Err(e) => {
@@ -1421,28 +1608,7 @@ fn main() -> ExitCode {
             };
         }
     };
-    if let Some(Action::Hello { installed_at, .. }) = opts.command
-        && text.is_empty()
-    {
-        return hello::play(installed_at).map_or_else(
-            |_| report("Unable to show the card. Try lyot demo.", false, None),
-            ExitCode::from,
-        );
-    }
-    if matches!(opts.command, Some(Action::Setup)) && text.is_empty() {
-        return hello::play_setup().map_or_else(
-            |_| report("Unable to open setup. Try lyot hook install.", false, None),
-            ExitCode::from,
-        );
-    }
     if !text.ends_with('\n')
-        && !(text.is_empty()
-            && matches!(
-                opts.command,
-                Some(Action::Hook {
-                    action: hook::Command::Claude(_)
-                })
-            ))
         && !matches!(
             opts.command,
             Some(Action::Raw { .. } | Action::Present { .. })

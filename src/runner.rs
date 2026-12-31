@@ -1,5 +1,6 @@
 //! Execute one requested argv, with a hard limit on captured output.
 //! The browser has no path to this module.
+mod wrap;
 use crate::engine::{self, INPUT_LIMIT};
 use std::{
     ffi::OsString,
@@ -8,10 +9,11 @@ use std::{
     process::{Command, Stdio},
     sync::{
         Arc, Mutex, PoisonError,
-        mpsc::{Receiver, RecvTimeoutError, channel, sync_channel},
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel},
     },
     time::{Duration, Instant},
 };
+pub use wrap::run as wrap;
 
 /// Only include known command words. A free-form argument might be private.
 #[derive(Debug)]
@@ -323,12 +325,25 @@ pub fn capture(
     engine::text(result?).ok_or_else(|| "Command returned invalid UTF-8.".into())
 }
 
+fn read(pipe: impl Read + Send + 'static) -> Result<Chunks, String> {
+    let (give, chunks) = reader()?;
+    let _ = give.send(pipe);
+    Ok(chunks)
+}
+
+type Chunks = Receiver<io::Result<Vec<u8>>>;
+
 // A read cannot be interrupted on every system, so it gets a thread. The
-// thread ends with the pipe, or with this process.
-fn read(mut pipe: impl Read + Send + 'static) -> Result<Receiver<io::Result<Vec<u8>>>, String> {
+// thread ends with the pipe, or with this process. It starts before there is
+// a pipe, so that a command only starts once somebody can read it.
+fn reader<P: Read + Send + 'static>() -> Result<(Sender<P>, Chunks), String> {
+    let (give, pipe) = channel::<P>();
     let (send, chunks) = sync_channel(4);
     std::thread::Builder::new()
         .spawn(move || {
+            let Ok(mut pipe) = pipe.recv() else {
+                return;
+            };
             let mut buf = [0_u8; 65536];
             loop {
                 let chunk = match pipe.read(&mut buf) {
@@ -344,13 +359,15 @@ fn read(mut pipe: impl Read + Send + 'static) -> Result<Receiver<io::Result<Vec<
             }
         })
         .map_err(|_| "Cannot monitor command output.")?;
-    Ok(chunks)
+    Ok((give, chunks))
 }
 
 /// The command and every process it starts.
 #[cfg(unix)]
 mod platform {
-    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, getpid, kill_process_group, waitid};
+    use rustix::process::{
+        Pid, Signal, WaitId, WaitIdOptions, getpid, kill_process, kill_process_group, waitid,
+    };
     use signal_hook::{
         consts::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTTIN, SIGTTOU},
         flag,
@@ -359,8 +376,8 @@ mod platform {
     use std::{
         ffi::{OsStr, OsString},
         io,
-        os::unix::process::CommandExt,
-        process::{Child, Command},
+        os::unix::process::{CommandExt, ExitStatusExt},
+        process::{Child, Command, ExitCode, ExitStatus},
         sync::{
             Arc,
             atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -607,6 +624,43 @@ mod platform {
     pub(super) fn program(name: &OsStr) -> OsString {
         name.to_owned()
     }
+
+    /// Give the process to another program. This only returns if that fails.
+    pub(super) fn become_it(command: &mut Command) -> io::Result<ExitCode> {
+        Err(command.exec())
+    }
+
+    /// Note a signal in place of ending. One that was ignored stays ignored, and a child can be
+    /// waited for even if the caller ignores its own.
+    pub(super) fn notes() -> Arc<AtomicUsize> {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let left = left_alone();
+        for signal in [SIGTERM, SIGINT, SIGHUP, SIGQUIT] {
+            if left & (1 << (signal - 1)) == 0
+                && let Ok(number) = usize::try_from(signal)
+            {
+                let _ = flag::register_usize(signal, Arc::clone(&asked), number);
+            }
+        }
+        let _ = flag::register(SIGCHLD, Arc::new(AtomicBool::new(false)));
+        asked
+    }
+
+    /// The child is not reaped here, so its number is still its own.
+    pub(super) fn pass_on(child: &Child, signal: usize) {
+        let signal = i32::try_from(signal).ok().and_then(Signal::from_named_raw);
+        if let Some(signal) = signal {
+            let _ = kill_process(Pid::from_child(child), signal);
+        }
+    }
+
+    /// How a shell reports the end of a command.
+    pub(super) fn code(status: ExitStatus) -> u8 {
+        let code = status
+            .code()
+            .or_else(|| status.signal().map(|signal| 128 + signal));
+        code.and_then(|code| u8::try_from(code).ok()).unwrap_or(1)
+    }
 }
 
 /// The command and every process it starts.
@@ -618,7 +672,8 @@ mod platform {
         ffi::{OsStr, OsString},
         io,
         path::Path,
-        process::{Child, Command},
+        process::{Child, Command, ExitCode, ExitStatus},
+        sync::{Arc, atomic::AtomicUsize},
     };
 
     // Ctrl+C ends this process, and the job then ends the rest.
@@ -650,6 +705,23 @@ mod platform {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+
+    pub(super) fn become_it(command: &mut Command) -> io::Result<ExitCode> {
+        command.status().map(|status| ExitCode::from(code(status)))
+    }
+
+    // Ctrl+C reaches every program of the console.
+    pub(super) fn notes() -> Arc<AtomicUsize> {
+        Arc::default()
+    }
+
+    pub(super) fn pass_on(_: &Child, _: usize) {}
+
+    // The codes here can be larger than what Rust lets a program return.
+    pub(super) fn code(status: ExitStatus) -> u8 {
+        let code = status.code().unwrap_or(1);
+        u8::try_from(code).unwrap_or(1)
     }
 
     // Windows itself looks only for .exe files. Tools such as npm and az are

@@ -35,6 +35,12 @@ impl Lab {
             .env("HOME", &self.root)
             .env("USERPROFILE", &self.root)
             .env("LYOT_HOME", &self.state)
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .env("XDG_DATA_HOME", self.root.join(".local/share"))
+            .env("XDG_CONFIG_HOME", self.root.join(".config"))
+            .env("APPDATA", self.root.join(".config"))
+            .env("LYOT_WORKSPACE", "default")
             .env("TERM", "dumb")
             .args(args)
             .stdin(Stdio::piped())
@@ -342,4 +348,397 @@ fn upgrades_legacy_v01x_database_without_losing_counters() {
     assert_eq!(formats.len(), 1);
     assert_eq!(formats[0]["format"], "XML");
     assert_eq!(formats[0]["calls"], 1);
+}
+
+#[test]
+fn exclusive_exports_and_numbering() {
+    let lab = Lab::new();
+    for (command, flag, stem) in [
+        ("hello", "--save", "lyot-card"),
+        ("stats", "--share", "lyot-stats"),
+    ] {
+        let first = format!("{stem}.png");
+        fs::write(lab.root.join(&first), b"notes").unwrap();
+        for n in [2, 3] {
+            let out = lab.json(&[command, flag], "");
+            assert_eq!(out["image"], format!("{stem}-{n}.png"));
+            check_png(&lab.root.join(out["image"].as_str().unwrap()));
+        }
+        let (code, out, err) = lab.run(&[command, flag, &first], "");
+        assert_eq!(code, 2);
+        assert!(out.is_empty() && err.contains("--force"));
+        assert_eq!(fs::read(lab.root.join(&first)).unwrap(), b"notes");
+        lab.ok(&[command, flag, &first, "--force"], "");
+        check_png(&lab.root.join(&first));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn exports_never_write_through_links_even_with_force() {
+    use std::os::unix::fs::symlink;
+    let lab = Lab::new();
+    let target = lab.root.join("private");
+    let link = lab.root.join("lyot-stats.png");
+    symlink(&target, &link).unwrap();
+    assert_eq!(
+        lab.json(&["stats", "--save"], "")["image"],
+        "lyot-stats-2.png"
+    );
+    assert!(!target.exists());
+    fs::write(&target, b"keep me").unwrap();
+    for cmd in ["stats", "hello"] {
+        for force in [false, true] {
+            let mut args = vec![cmd, "--save", "lyot-stats.png"];
+            if force {
+                args.push("--force");
+            }
+            assert_eq!(lab.run(&args, "").0, 2);
+            assert!(link.is_symlink());
+            assert_eq!(fs::read(&target).unwrap(), b"keep me");
+        }
+    }
+}
+
+#[test]
+fn gross_net_and_alias_contracts() {
+    let lab = Lab::new();
+    let input = r#"[{"id":7,"detail":"build report should stay private"}]"#;
+    let run = lab.json(
+        &[
+            "--cache-hours",
+            "1",
+            "--keep",
+            "id",
+            "--source",
+            "private.ci",
+        ],
+        input,
+    );
+    let id = run["entry"]["id"].as_str().unwrap();
+    let first = run["output"]["output_tokens"].as_i64().unwrap();
+    let original = run["output"]["input_tokens"].as_i64().unwrap();
+    assert_eq!(
+        lab.ok(&["replay", id, "--info"], ""),
+        lab.ok(&["inspect", id], "")
+    );
+    for args in [
+        &["replay", id, "--path", "/bad"][..],
+        &["replay", id, "--raw", "--keep", "id"],
+        &["replay", id, "--raw", "--info"],
+    ] {
+        let (code, out, _) = lab.run(args, "");
+        assert!(code != 0 && out.is_empty());
+    }
+    assert_eq!(lab.json(&["stats"], "")["recovery_reads"], 0);
+    assert_eq!(lab.ok(&["raw", id], ""), input);
+    let stats = lab.json(&["stats"], "");
+    assert_eq!(stats["gross_saved_tokens"], original - first);
+    assert_eq!(stats["recovered_tokens"], original);
+    assert_eq!(stats["net_saved_tokens"], -first);
+    assert_eq!(stats["today"]["net_saved_tokens"], -first);
+    assert_eq!(lab.ok(&["replay", id, "--raw"], ""), input);
+    assert_eq!(lab.ok(&["replay", id, "--path", "/0/id"], ""), "7\n");
+    assert_eq!(lab.ok(&["show", id, "/0/id"], ""), "7\n");
+    assert_eq!(
+        lab.ok(&["replay", id, "--keep", "id"], ""),
+        lab.ok(&["replay", id, "--original"], "")
+    );
+    let recovered = 2 * original + 2 + 2 * first;
+    let summary = lab.json(&["stats", "--share"], "");
+    assert_eq!(summary["recovered_tokens"], recovered);
+    assert_eq!(summary["recovery_reads"], 6);
+    assert_eq!(summary["calls"], 1);
+    assert!(!summary.to_string().contains("private.ci"));
+    let rows = lab.json(&["stats", "--by", "source"], "");
+    assert_eq!(rows["rows"][0]["name"], "private.ci");
+    assert_eq!(
+        rows["rows"][0]["net_saved_tokens"],
+        original - first - recovered
+    );
+    let daily = lab.json(&["stats", "--daily", "--days", "3"], "");
+    assert_eq!(daily["points"].as_array().unwrap().len(), 3);
+    assert_eq!(daily["points"][2]["recovered_tokens"], recovered);
+    assert_eq!(lab.run(&["stats", "--reset"], "").0, 2);
+    lab.ok(&["stats", "--reset", "--yes"], "");
+    assert_eq!(lab.json(&["stats"], "")["recovered_tokens"], 0);
+    assert_eq!(lab.ok(&["raw", id], ""), input);
+    assert_eq!(lab.json(&["stats"], "")["net_saved_tokens"], -original);
+    lab.ok(&["reset-usage", "--yes"], "");
+    assert_eq!(lab.json(&["stats"], "")["recovery_reads"], 0);
+}
+
+#[test]
+fn growth_and_samples_are_labelled() {
+    let lab = Lab::new();
+    assert!(lab.ok(&["hello"], "").contains("SAMPLE"));
+    assert!(lab.ok(&["demo"], "").contains("SAMPLE"));
+    assert_eq!(lab.json(&["stats"], "")["runs"], 0);
+    lab.ok(&["--format", "table", "--keep", "a"], r#"[{"a":1}]"#);
+    let saved = lab.json(&["stats", "--share"], "");
+    assert_eq!(saved["net_saved_tokens"], -6);
+    assert_eq!(saved["reduction"], "-100.0%");
+    assert!(lab.ok(&["stats", "--save"], "").contains("+6 more tokens"));
+}
+
+#[test]
+fn help_fits_a_short_terminal_and_links_to_all_commands() {
+    let lab = Lab::new();
+    let help = lab.ok(&["--help"], "");
+    assert!(help.lines().all(|l| l.chars().count() <= 80) && help.lines().count() <= 18);
+    assert!(help.contains("Get Started:") && help.contains("Manage:") && help.contains("setup"));
+    for name in ["init", "try", "stats", "discover", "replay"] {
+        assert!(help.contains(name));
+    }
+    let full = lab.ok(&["help", "--all"], "");
+    for name in [
+        "profile apply",
+        "hook install",
+        "reset-usage",
+        "inspect",
+        "raw",
+        "schema repair",
+        "--tokenizer",
+    ] {
+        assert!(full.contains(name));
+    }
+    assert!(!lab.state.exists());
+}
+
+#[test]
+fn legacy_discover_cannot_start_a_scan() {
+    let lab = Lab::new();
+    let input = r#"[{"id":7,"note":"secret"}]"#;
+    lab.ok(&["profile", "update", "old", "--keep", "id"], "");
+    let db = Connection::open(lab.state.join("default.sqlite3")).unwrap();
+    db.execute("INSERT INTO revisions SELECT 'discover',version,undo_to,profile FROM revisions WHERE source='old'",[]).unwrap();
+    drop(db);
+    let explicit = lab.ok(&["profile", "apply", "discover"], input);
+    let (code, piped, note) = lab.run(&["discover"], input);
+    assert_eq!(code, 0, "{note}");
+    assert_eq!(explicit, "[{\"id\":7}]\n");
+    assert_eq!(piped, explicit);
+    assert!(note.contains("lyot profile apply discover"));
+    assert_eq!(
+        lab.run(&["profile", "apply", "absent", "--keep", "id"], input)
+            .0,
+        4
+    );
+}
+
+#[test]
+fn discover_reads_uncheckpointed_profiles_without_writing_usage() {
+    use rusqlite::config::DbConfig;
+
+    let lab = Lab::new();
+    lab.ok(&["profile", "update", "old", "--keep", "id"], "");
+    let path = lab.state.join("default.sqlite3");
+    let wal = lab.state.join("default.sqlite3-wal");
+    // Match the hooks' close policy. Both ordinary usage and a newly saved
+    // legacy filter can be committed only in the WAL when discover starts.
+    let write = |sql: &str| {
+        let db = Connection::open(&path).unwrap();
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        db.execute_batch(sql).unwrap();
+    };
+    write("INSERT INTO usage_local VALUES('hook.test',1,3000,150,unixepoch())");
+    let main_before = fs::read(&path).unwrap();
+    let wal_before = fs::read(&wal).unwrap();
+    assert!(!wal_before.is_empty());
+    assert_eq!(lab.json(&["discover"], "")["sessions"], 0);
+    assert_eq!(fs::read(&path).unwrap(), main_before);
+    assert_eq!(fs::read(&wal).unwrap(), wal_before);
+    write(
+        "INSERT INTO revisions SELECT 'discover',version,undo_to,profile FROM revisions WHERE source='old'",
+    );
+    assert_eq!(fs::read(&path).unwrap(), main_before);
+    let (code, out, note) = lab.run(&["discover"], r#"[{"id":7,"note":"secret"}]"#);
+    assert_eq!(code, 0, "{note}");
+    assert_eq!(out, "[{\"id\":7}]\n");
+    assert!(note.contains("lyot profile apply discover"));
+}
+
+fn transcript(lab: &Lab, rel: &str, items: &[Value]) {
+    let path = lab.root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let content = items
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(path, content).unwrap();
+}
+
+#[test]
+fn discover_scans_real_layouts_with_no_private_output_or_writes() {
+    let lab = Lab::new();
+    let payload = json!([{"id":1,"secret_field":"canary ".repeat(3000)}]).to_string();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let claude = json!({"sessionId":"hidden","type":"user","cwd":lab.root,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"T1","content":[{"type":"text","text":payload}]}]}});
+    let mut old = claude.clone();
+    old["timestamp"] = json!("2001-02-03T00:00:00.000Z");
+    old["message"]["content"][0]["tool_use_id"] = json!("T0");
+    let mut other = claude.clone();
+    other["cwd"] = json!("/outside");
+    other["sessionId"] = json!("other");
+    other["message"]["content"][0]["tool_use_id"] = json!("T2");
+    transcript(
+        &lab,
+        ".claude/projects/hidden/session.jsonl",
+        &[old, claude.clone(), claude, other],
+    );
+    transcript(
+        &lab,
+        ".codex/sessions/2026/12/31/rollout-id.jsonl",
+        &[
+            json!({"type":"session_meta","payload":{"id":"hidden","cwd":lab.root}}),
+            json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"abc","output":format!("Exit code: 0\nWall time: 0.5 seconds\nOutput:\n{payload}")}}),
+            json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"skip","output":"[Lyot intercepted a response]"}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":payload}}),
+        ],
+    );
+    let op = lab.root.join(".local/share/opencode/opencode.db");
+    let cursor = lab
+        .root
+        .join(if cfg!(target_os = "macos") {
+            "Library/Application Support"
+        } else {
+            ".config"
+        })
+        .join("Cursor/User/globalStorage/state.vscdb");
+    for db in [&op, &cursor] {
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+    }
+    {
+        let db = Connection::open(&op).unwrap();
+        db.execute_batch("CREATE TABLE session(id TEXT,directory TEXT);CREATE TABLE part(session_id TEXT,time_created INTEGER,data TEXT);").unwrap();
+        db.execute(
+            "INSERT INTO session VALUES('hidden',?1)",
+            [lab.root.to_str().unwrap()],
+        )
+        .unwrap();
+        let part = json!({"type":"tool","callID":"C1","tool":"bash","state":{"status":"completed","output":payload,"metadata":{"exit":0}}});
+        db.execute(
+            "INSERT INTO part VALUES('hidden',?1,?2)",
+            rusqlite::params![i64::try_from(now).unwrap(), part.to_string()],
+        )
+        .unwrap();
+    }
+    {
+        let db = Connection::open(&cursor).unwrap();
+        db.execute_batch("CREATE TABLE cursorDiskKV(key TEXT PRIMARY KEY,value BLOB);")
+            .unwrap();
+        let composer = json!({"workspaceIdentifier":{"uri":{"fsPath":lab.root}}});
+        let bubble = json!({"createdAt":now,"toolFormerData":{"toolCallId":"C1","name":"run_terminal_cmd","status":"completed","result":json!({"output":payload,"exitCodeV2":0}).to_string()}});
+        db.execute(
+            "INSERT INTO cursorDiskKV VALUES('composerData:c1',?1),('bubbleId:c1:b1',?2)",
+            [composer.to_string(), bubble.to_string()],
+        )
+        .unwrap();
+    }
+    let before = [fs::read(&op).unwrap(), fs::read(&cursor).unwrap()];
+    let result = lab.json(&["discover"], "");
+    assert_eq!(result["sessions"], 4, "{result}");
+    assert_eq!(result["tool_calls"], 5);
+    assert_eq!(result["skipped"], 2);
+    assert_eq!(result["by_format"]["JSON"]["payloads"], 4);
+    let tokens = lyot::engine::tokens(&payload, "o200k_base").unwrap();
+    assert_eq!(result["input_tokens"], 4 * tokens);
+    let cards = result["card_tokens"].as_u64().unwrap();
+    assert!(cards > 0);
+    assert_eq!(
+        result["recoverable_tokens"],
+        result["input_tokens"].as_u64().unwrap() - cards
+    );
+    for agent in ["codex", "claude", "opencode", "cursor"] {
+        let single = lab.json(&["discover", "--agent", agent], "");
+        assert_eq!(single["next"], format!("lyot init -g --agent {agent}"));
+        assert_eq!(single["input_tokens"], tokens);
+        assert_eq!(single["card_tokens"], cards / 4);
+    }
+    let plain = lab.ok(&["discover", "--all"], "");
+    assert!(
+        plain.contains("5 large results") && plain.contains("lyot init -g --agent claude"),
+        "{plain}"
+    );
+    for needle in [
+        "canary",
+        "secret_field",
+        "hidden",
+        lab.root.to_str().unwrap(),
+    ] {
+        assert!(!result.to_string().contains(needle) && !plain.contains(needle));
+    }
+    assert!(!lab.state.exists());
+    for (path, bytes) in [&op, &cursor].into_iter().zip(before) {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+    lab.ok(&["--keep", "id"], &payload);
+    let store = lab.state.join("default.sqlite3");
+    let before = fs::read(&store).unwrap();
+    lab.ok(&["discover"], "");
+    assert_eq!(fs::read(store).unwrap(), before);
+    assert_eq!(
+        fs::read_dir(&lab.state).unwrap().count(),
+        if cfg!(windows) { 2 } else { 1 }
+    );
+}
+
+#[test]
+fn discover_measures_all_formats_and_skips_incomplete_or_small_records() {
+    let lab = Lab::new();
+    let blob = "private ".repeat(3000);
+    let data = [
+        ("JSON", json!([{"id":1,"detail":blob}]).to_string()),
+        (
+            "JSONL",
+            format!("{{\"id\":1,\"detail\":\"{blob}\"}}\n{{\"id\":2,\"detail\":\"ok\"}}"),
+        ),
+        (
+            "YAML",
+            format!("- id: 1\n  detail: \"{blob}\"\n- id: 2\n  detail: ok"),
+        ),
+        (
+            "XML",
+            format!("<items><item><id>1</id><detail>{blob}</detail></item></items>"),
+        ),
+        ("TOML", format!("[[item]]\nid = 1\ndetail = \"{blob}\"")),
+        ("CSV", format!("id,detail\n1,{blob}\n2,ok\n3,ok")),
+        ("TSV", format!("id\tdetail\n1\t{blob}\n2\tok\n3\tok")),
+    ];
+    let mut blocks = data
+        .iter()
+        .map(|(id, text)| json!({"type":"tool_result","content":text,"tool_use_id":id}))
+        .collect::<Vec<_>>();
+    for (id, text) in [
+        ("tiny", "{}"),
+        ("broken", "["),
+        ("missing", "<persisted-output>private</persisted-output>"),
+    ] {
+        blocks.push(json!({"type":"tool_result","content":text,"tool_use_id":id}));
+    }
+    blocks.push(
+        json!({"type":"tool_result","content":data[0].1,"truncated":true,"tool_use_id":"cut"}),
+    );
+    transcript(
+        &lab,
+        ".claude/projects/group/id.jsonl",
+        &[json!({"type":"user","cwd":lab.root,"message":{"content":blocks}})],
+    );
+    let report = lab.json(&["discover", "--agent", "claude", "--days", "1"], "");
+    assert_eq!(report["payloads"], 7, "{report}");
+    assert_eq!(report["skipped"], 4);
+    for (format, text) in data {
+        assert_eq!(
+            report["by_format"][format]["input_tokens"],
+            lyot::engine::tokens(&text, "o200k_base").unwrap(),
+            "{format}"
+        );
+    }
+    assert!(!lab.state.exists());
 }

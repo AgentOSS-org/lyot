@@ -98,10 +98,6 @@ fn a_guessed_option_is_named_with_the_one_to_use() {
         ("--output", "Use --format compact|table|lines|json."),
         ("-f", "Use --format compact|table|lines|json."),
         (
-            "--limit",
-            "Lyot does not limit rows; use --where, or pipe --format lines into head.",
-        ),
-        (
             "--file",
             "Pass the file directly (lyot --keep a,b FILE), or use lyot try FILE.",
         ),
@@ -318,7 +314,10 @@ fn a_saved_filter_keeps_its_guard_and_its_agent() {
     command.args(["--keep", "status", "--save", "mine"]);
     assert_eq!(Lab::finish(&mut command, TINY).0, 0);
     let versions = lab.ok(&["profile", "versions", "mine"], "");
-    assert_eq!(versions, "1  --keep status (triage: Saved with --save)\n");
+    assert_eq!(
+        versions,
+        "1  --input json --keep status (triage: Saved with --save)\n"
+    );
 }
 
 #[test]
@@ -449,7 +448,7 @@ fn no_filter_takes_the_name_of_a_command() {
 }
 
 #[test]
-fn a_file_name_filters_directly_with_options_and_refuses_bare() {
+fn a_file_name_filters_directly_with_or_without_options() {
     let lab = Lab::new();
     for name in ["runs.json", "a b.json"] {
         fs::write(lab.root.join(name), RUNS).unwrap();
@@ -461,17 +460,16 @@ fn a_file_name_filters_directly_with_options_and_refuses_bare() {
             assert!(out.contains('8') && !out.contains('7'), "{args:?}: {out}");
         }
     }
-    // Without filter options, a bare filename refuses safely instead of dumping everything.
-    let bare = lab.refused(&["runs.json"], "", 4);
+    assert_eq!(json(&lab.ok(&["runs.json"], "")), json(RUNS));
+    for args in [
+        &["runs.json", "--rows", "/runs", "--keep", "id"][..],
+        &["--rows", "/runs", "--keep", "id", "runs.json"],
+    ] {
+        assert!(lab.ok(args, r#"{"runs":[{"id":99}]}"#).contains('7'));
+    }
     assert!(
-        bare.contains("No saved filter \"runs.json\", but that file exists."),
-        "{bare}"
-    );
-    assert!(bare.contains("lyot try runs.json"), "{bare}");
-    // With input on stdin a plain name before options is still a label.
-    assert!(
-        lab.ok(&["runs.json", "--rows", "/runs", "--keep", "id"], RUNS)
-            .contains('7')
+        lab.refused(&["--keep", "id", "matrix/missing.json"], "", 2)
+            .contains("Check the path")
     );
 }
 
@@ -839,15 +837,11 @@ fn a_condition_on_a_sparse_field_shows_its_own_way_to_allow_that() {
 #[test]
 fn a_comparison_by_size_or_pattern_is_not_taken_for_a_field() {
     let lab = Lab::new();
-    for condition in ["age>=5", "age<=5", "note~=canary"] {
-        for args in [
-            &["--stateless", "--where", condition][..],
-            &["profile", "update", "ci", "--where", condition],
-        ] {
-            let error = lab.refused(args, SPARSE, 2);
-            let said = "Write --where as FIELD=VALUE or FIELD!=VALUE";
-            assert!(error.contains(said) && error.contains("Use jq"), "{error}");
-        }
+    for (condition, wanted) in [("age>=5", 2), ("age<=5", 1), ("note?~=canary", 1)] {
+        let out = lab.ok(&["--stateless", "--where", condition], SPARSE);
+        assert_eq!(json(&out)[0]["id"], wanted);
+        lab.ok(&["profile", "update", "ci", "--where", condition], "");
+        assert_eq!(out, lab.ok(&["ci"], SPARSE));
     }
     // These are values, so they still work.
     let odd = r#"[{"a":">=5"},{"a":"~x"}]"#;

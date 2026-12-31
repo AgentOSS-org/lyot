@@ -2,17 +2,7 @@
 # Installs signed Lyot programs on Linux (glibc, x86_64 or ARM64) and macOS.
 # Needs curl, tar, gzip and OpenSSH ssh-keygen -Y verify. Run with --help for the options.
 set -eu
-# Unix time in milliseconds. A Mac may not show parts of a second. Without date there is no time to show.
-now_ms() {
-    now=$(date +%s%N 2>/dev/null) || now=""
-    case "$now" in
-        "" | *[!0-9]*) printf '%s000' "$(date +%s 2>/dev/null || echo 0)" ;;
-        *) printf '%s' "$((now / 1000000))" ;;
-    esac
-}
-# First, because the card says how long everything took.
-STARTED=$(now_ms)
-# The card belongs to the person, so it gets their language and file modes back.
+# Restore the caller's locale and file mode before starting setup.
 their_umask=$(umask) their_locale=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
 umask 077
 LC_ALL=C
@@ -26,7 +16,7 @@ RECEIPT=".lyot-install.json"
 # Seconds without progress before a download counts as stuck, and seconds to wait for another run.
 STALL=30
 LOCK_WAIT=120
-work="" stage="" changed="" first=0 carded=0
+work="" stage="" changed="" first=0 tty_state=""
 
 usage() {
     cat <<'EOF'
@@ -38,7 +28,7 @@ Install signed Lyot programs on Linux (glibc, x86_64 or ARM64) or macOS.
   --bin-dir DIR      where to put lyot (default: ~/.local/bin)
   --version VERSION  latest or a listed vX.Y.Z tag (default: latest)
   --print-latest     print the newest signed version without installing it
-  --no-run-demo      show no card and no demo hint
+  --no-run-demo      plain text only, skip interactive setup
   --uninstall        remove only unchanged managed programs
   --purge            with --uninstall: also remove saved filters, history and
                      the agent guides that you did not edit
@@ -89,6 +79,7 @@ cleanup() {
     status=$?
     trap - EXIT
     trap '' HUP INT TERM
+    restore_tty
     for name in $changed; do
         if [ ! -e "$stage/old-$name" ]; then
             rm -f "${bin_dir:?}/${name:?}"
@@ -240,13 +231,15 @@ download() {
     size=$(printf '%s\n' "$entry" | sed -n 's/.*"bytes":\([0-9]*\).*/\1/p')
     case "$size" in "" | 0* | ??????????*) die "wrong archive size in the release list" ;; esac
     [ "$size" -le 268435456 ] || die "wrong archive size in the release list"
-    [ "$person" = 0 ] || printf 'Downloading Lyot %s, %d.%d MB\n' "${version#v}" "$((size / 1000000))" "$((size / 100000 % 10))"
+
     # The room beyond the signed size is for the lists. The size itself is checked below.
     file="$work/$archive"
     fetch "$version/SHA256SUMS 120 $SMALL" "$version/SHA256SUMS.sig 120 $SMALL" \
         "$version/$archive 1800 $((size + SMALL))"
     # Nothing looks into the archive before both signatures and its digest are checked.
+    tick downloaded "$((size / 1000000)).$((size / 100000 % 10)) MB, lyot ${version#v}"
     verify "$version/SHA256SUMS"
+    tick signature "signed by release@agentoss.org"
     expected=$(sed -n "s/^\([a-f0-9]\{64\}\) [ *]$(printf '%s' "$archive" | sed 's/\./\\./g')\$/\1/p" "$work/SHA256SUMS")
     [ "${#expected}" = 64 ] &&
         [ "$(printf '%s\n' "$entry" | sed -n 's/.*"sha256":"\([^"]*\)".*/\1/p')" = "$expected" ] ||
@@ -254,6 +247,7 @@ download() {
     [ "$(digest "$file")" = "$expected" ] &&
         [ "$(($(wc -c < "$file")))" = "$size" ] ||
         die "archive SHA-256 or size mismatch"
+    tick checksum "matches the signed list"
 }
 
 # Never uses archive-controlled paths, ownership or modes on disk.
@@ -440,7 +434,7 @@ update() {
     changed=""
 }
 
-# Whether somebody looks at a terminal that can show the card. Scripts and pipes get plain lines.
+# Whether somebody looks at a terminal that can show setup. Scripts and pipes get plain lines.
 person_is_here() {
     [ "$demo" = 1 ] && [ -t 1 ] && [ -z "${CI:-}" ] && [ -z "${NO_COLOR:-}" ] || return 1
     case "${TERM:-dumb}" in dumb | linux) return 1 ;; esac
@@ -451,46 +445,58 @@ person_is_here() {
     (: < /dev/tty) 2>/dev/null
 }
 
-# Only after a first install, and only if this release has a card. Whatever happens in it, Lyot
-# is installed, so its exit code does not count.
-show_card() {
-    [ "$person" = 1 ] && [ "$first" = 1 ] || return 0
-    "$bin_dir/lyot" --help 2>/dev/null </dev/null | grep -q '^  hello ' || return 0
-    # Another run need not wait until the person is done with the card.
-    exec 9<&-
-    rm -rf "${stage:?}" "${work:?}"
-    stage="" work=""
-    (
-        umask "$their_umask"
-        LC_ALL=$their_locale
-        exec "$bin_dir/lyot" hello --installed-at "$STARTED" </dev/tty
-    ) || :
-    carded=1
+tick() {
+    [ "$person" = 1 ] || return 0
+    printf '  \033[32m\342\234\223\033[0m %-11s \033[2m%s\033[0m\n' "$1" "$2"
 }
 
-next_steps() {
+restore_tty() {
+    [ -z "$tty_state" ] || stty "$tty_state" </dev/tty || :
+    tty_state=""
+}
+
+finish_install() {
     found=$(command -v lyot) || found=""
-    if [ -n "$found" ] && same "$found" "$bin_dir/lyot"; then
-        call=lyot
-    else
-        call=$(quoted "$bin_dir/lyot")
-        if [ -n "$found" ]; then
-            printf 'Another lyot comes first on your PATH: %s\n' "$found"
-        else
-            echo "Your shell can't find lyot yet. Run this, and add it to your shell's startup file:"
+    hint=""
+    if [ -z "$found" ] || ! same "$found" "$bin_dir/lyot"; then hint=$bin_dir; fi
+    if [ "$person" = 1 ]; then
+        case "$bin_dir" in
+            "$HOME"/*) shown="~/${bin_dir#"$HOME"/}" ;;
+            *) shown=$bin_dir ;;
+        esac
+        if [ "$first" = 0 ]; then
+            tick updated "lyot ${version#v} in $shown"
+            return
         fi
+        tick installed "lyot ${version#v} in $shown"
+        # Earlier releases have no setup command that understands this handoff.
+        if ! older "$version" v0.3.0; then
+            exec 9<&-
+            rm -rf "${stage:?}" "${work:?}"
+            stage="" work=""
+            restore_tty
+            trap - EXIT HUP INT TERM
+            umask "$their_umask"
+            LC_ALL=$their_locale
+            set -- setup --installed-version "${version#v}"
+            [ -z "$hint" ] || set -- "$@" --path-hint "$hint"
+            exec "$bin_dir/lyot" "$@" </dev/tty
+        fi
+    else
+        printf 'Installed verified Lyot %s in %s\n' "$version" "$bin_dir"
+    fi
+    call=lyot
+    if [ -n "$hint" ]; then
+        call=$(quoted "$bin_dir/lyot")
+        [ -z "$found" ] || printf 'Another lyot comes first on your PATH: %s\n' "$found"
         printf '  export PATH=%s:"$PATH"\n' "$(quoted "$bin_dir")"
     fi
-    printf '\nNext:\n'
-    printf '  Guided agent setup:     %s setup\n' "$call"
-    printf '  See field token costs:  your-command | %s try\n' "$call"
-    printf '  Protect Claude Code:    %s hook install\n' "$call"
-    printf '  Add agent skills:       %s skill install\n' "$call"
-    printf '  Track your savings:     %s stats\n' "$call"
-    if [ "$carded" = 1 ]; then
-        printf '  See the card again:     %s hello\n' "$call"
-    elif [ "$demo" = 1 ]; then
-        printf '  See an example:         %s demo\n' "$call"
+    if older "$version" v0.2.0; then
+        printf '  %s --help\n' "$call"
+    elif [ "$first" = 1 ]; then
+        printf '  %s setup\n' "$call"
+    else
+        printf '  %s stats\n' "$call"
     fi
 }
 
@@ -699,11 +705,14 @@ main() {
         printf '%s\n' "$latest"
         return 0
     fi
+    if [ "$person" = 1 ]; then
+        tty_state=$(stty -g </dev/tty 2>/dev/null) || tty_state=""
+        [ -z "$tty_state" ] || stty -echo </dev/tty
+        printf '  \033[1m\342\227\224 lyot\033[0m  \302\267 signed install from get.lyot.dev\n\n'
+    fi
     download "$requested"
     update install
-    printf 'Installed verified Lyot %s in %s\n' "$version" "$bin_dir"
-    show_card
-    next_steps
+    finish_install
 }
 
 # Last, so that a download that was cut short does nothing.

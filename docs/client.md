@@ -1,6 +1,6 @@
 # Lyot client
 
-The [installer](https://lyot.dev/docs#build) sets up the single `lyot` binary. Try `lyot demo` to see a sample build report filtered offline, then `your-command | lyot try` to see what your own structured data costs. Run `lyot hook install` for automatic Claude Code protection or `lyot skill install` to add the agent skill.
+The [installer](https://lyot.dev/docs#build) sets up the single `lyot` binary. Try `lyot demo` to see a sample build report filtered offline, then `your-command | lyot try` to see what your own structured data costs. Run [`lyot setup`](commands.md#set-up-lyot) to change local defaults and choose agents. Use `lyot init --status` to check connections.
 
 | | macOS | Linux | Windows |
 | --- | --- | --- | --- |
@@ -25,7 +25,7 @@ All of these install the same standalone `lyot` binary.
 | uv | `uv tool install lyot` | `uv tool upgrade lyot` |
 | pipx | `pipx install lyot` | `pipx upgrade lyot` |
 
-`cargo binstall` downloads the release archive for your system. `cargo install` compiles Lyot and needs a current stable Rust and a C compiler. Only the installer checks the release signature on your computer. [`lyot update`](commands.md#update-lyot) leaves these copies alone and names the command that updates them.
+`cargo binstall` downloads the release archive for your system. `cargo install` compiles Lyot and needs a current stable Rust and a C compiler. The installers and native updater check release signatures locally. [`lyot update`](commands.md#update-lyot) leaves these copies alone and names the command that updates them.
 
 ## Use Lyot on Windows
 
@@ -81,7 +81,7 @@ To test schema drift, preview a rename and restore the original profile in a tem
 
 If a command says that other accounts can write to a parent of the data directory, run the `chmod go-w` command it prints, or point `LYOT_HOME` at a private directory. The archive’s installer also names that folder when it finishes. A group-writable folder is fine if you are the only member of your own group, as on a standard Ubuntu account.
 
-If you installed with `install.sh`, run [`lyot update`](commands.md#update-lyot). The rest of this section is for copies installed from an extracted archive.
+If you installed with `install.sh` or `install.ps1`, run [`lyot update`](commands.md#update-lyot). The rest of this section is for copies installed from an extracted archive.
 
 For upgrades, check the release and back up your workspace and existing files. Run the installer from the new archive. It prints the old file’s SHA-256 if the contents differ and says whether that file is the one it installed. After inspecting the current file, repeat with `--replace-sha256 OLD_DIGEST`. This protects local changes from accidental replacement. Verify the new archive separately before installing it.
 

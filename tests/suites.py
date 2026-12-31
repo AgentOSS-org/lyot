@@ -19,6 +19,9 @@ def run(name, command):
     # A private folder keeps the suites apart and out of a shared /tmp.
     with tempfile.TemporaryDirectory(prefix="lyot-suite-", ignore_cleanup_errors=True) as tmp:
         env = dict(os.environ, TMPDIR=tmp, TEMP=tmp, TMP=tmp, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+        # Run from inside an agent, these name its real settings folder. No suite may edit that.
+        for folder in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "GEMINI_CLI_HOME", "GROK_HOME", "XDG_CONFIG_HOME"):
+            env.pop(folder, None)
         try:
             done = subprocess.run(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, timeout=300)

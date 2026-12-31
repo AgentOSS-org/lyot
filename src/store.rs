@@ -8,10 +8,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod blobs;
+pub use blobs::KEPT_IN_HOOK;
 mod files;
 mod guards;
 pub use guards::{Guard, Snapshot, Stamp};
 mod history;
+pub use history::run_id;
 mod profiles;
 pub use profiles::agent_note;
 mod recap;
@@ -84,6 +87,21 @@ pub struct Saved {
     pub output: Output,
     pub profile: Profile,
 }
+impl Saved {
+    /// The cached payload includes the parser that produced its output.
+    /// Older payloads fall back to the parser in the profile or detection.
+    pub fn parser(&self) -> crate::engine::InputFormat {
+        if self.profile.input_format == crate::engine::InputFormat::YamlStream
+            && self.output.input_format == "YAML"
+        {
+            return self.profile.input_format;
+        }
+        crate::engine::InputFormat::from_label(self.output.input_format)
+            .filter(|f| *f != crate::engine::InputFormat::Auto)
+            .unwrap_or(self.profile.input_format)
+    }
+}
+
 impl std::fmt::Debug for Saved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Saved")
@@ -141,6 +159,12 @@ impl Store {
         Self::open_at(&files::home()?, workspace)
     }
 
+    /// The same for a hook, which another program waits for. It gives up sooner on a busy
+    /// workspace and leaves the slow tidying of the log to the next command.
+    pub fn open_in_hook(workspace: &str) -> Result<Self> {
+        Self::open_as(&files::home()?, workspace, files::Caller::Hook)
+    }
+
     /// Whether a view of this source would run on its options alone: its data
     /// can be opened, and holds neither a filter nor a guard for it. A
     /// workspace that does not exist yet is not made.
@@ -156,8 +180,12 @@ impl Store {
     }
 
     fn open_at(home: &Path, workspace: &str) -> Result<Self> {
+        Self::open_as(home, workspace, files::Caller::Command)
+    }
+
+    fn open_as(home: &Path, workspace: &str, caller: files::Caller) -> Result<Self> {
         label(workspace)?;
-        let db = files::open(home, workspace)?;
+        let db = files::open(home, workspace, caller)?;
         let store = Self {
             db,
             #[cfg(test)]
@@ -169,7 +197,8 @@ impl Store {
             store.history(|tx, now| {
                 usage::ensure(tx)?;
                 trend::ensure(tx, now)?;
-                guards::ensure(tx)
+                guards::ensure(tx)?;
+                blobs::ensure(tx)
             })?;
         }
         Ok(store)
@@ -181,6 +210,7 @@ impl Store {
         let tx = self.db.unchecked_transaction().checked()?;
         let settled = usage::ready(&tx)?
             && guards::ready(&tx)?
+            && blobs::ready(&tx)?
             && trend::ready(&tx, now)?
             && !history::expired(&tx, now)?;
         tx.commit().checked()?;
@@ -199,6 +229,12 @@ impl Store {
             .ok_or_else(|| "Check the system clock before opening history.".into())
     }
 
+    /// Wait for the disk from here on. A rule that somebody saved must survive a power cut,
+    /// unlike a run, which can only be a counter or a copy of what a command printed.
+    fn durable(&self) -> Result<()> {
+        self.db.pragma_update(None, "synchronous", "FULL").checked()
+    }
+
     // The transaction is a stack-local guard. The public methods never expose
     // a transaction or let callers reenter this connection.
     fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
@@ -206,5 +242,97 @@ impl Store {
         let result = f(&tx)?;
         tx.commit().checked()?;
         Ok(result)
+    }
+}
+
+/// Read an existing SQLite snapshot without locks, journals or sidecar creation.
+pub fn readonly_snapshot(path: &Path) -> Result<Connection> {
+    open_readonly(path, "immutable=1")
+}
+
+/// SQLite URI punctuation is data in the supplied path, never additional options.
+fn open_readonly(path: &Path, option: &str) -> Result<Connection> {
+    use rusqlite::{OpenFlags as F, config::DbConfig};
+    let path = path.to_str().ok_or("Invalid snapshot path.")?;
+    let path = if cfg!(windows) {
+        crate::os::usual(path)
+    } else {
+        path.to_owned()
+    };
+    let escaped = path
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23");
+    #[cfg(windows)]
+    let escaped = format!("/{}", escaped.replace('\\', "/"));
+    let db = Connection::open_with_flags(
+        format!("file:{escaped}?{option}"),
+        F::SQLITE_OPEN_READ_ONLY | F::SQLITE_OPEN_URI | F::SQLITE_OPEN_NOFOLLOW,
+    )
+    .checked()?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .checked()?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA query_only=ON;")
+        .checked()?;
+    Ok(db)
+}
+
+impl Store {
+    /// Check for a legacy command-name collision without opening a writable
+    /// workspace, migrating a schema, expiring records or creating sidecars.
+    pub fn has_profile_readonly(workspace: &str, name: &str) -> Result<bool> {
+        let Some(db) = Self::peek(workspace)? else {
+            return Ok(false);
+        };
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM revisions WHERE source=?1)",
+            [name],
+            |r| r.get(0),
+        )
+        .checked()
+    }
+
+    /// Setup must distinguish a new workspace from an inaccessible or corrupt one, without creating it.
+    pub fn workspace_runs(workspace: &str) -> Result<Option<usize>> {
+        let Some(db) = Self::peek(workspace)? else {
+            return Ok(None);
+        };
+        db.query_row("SELECT COUNT(*) FROM events", [], |r| r.get::<_, i64>(0))
+            .checked()?
+            .try_into()
+            .map(Some)
+            .map_err(|_| "Invalid workspace count.".into())
+    }
+
+    fn peek(workspace: &str) -> Result<Option<Connection>> {
+        label(workspace)?;
+        let home = files::home()?;
+        if !files::probe(&home, workspace)? {
+            return Ok(None);
+        }
+        // A hook can leave committed revisions in the WAL. Use a real
+        // read-only connection in that case, without the Store startup
+        // migrations or expiration sweep, and leave its index alone. When no
+        // log exists, the immutable reader also avoids creating SQLite's WAL
+        // and shared-memory files.
+        let home = crate::os::real(&home);
+        let path = home.join(format!("{workspace}.sqlite3"));
+        let sidecar = |suffix: &str| match home
+            .join(format!("{workspace}.sqlite3-{suffix}"))
+            .symlink_metadata()
+        {
+            Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            _ => Err("Cannot check the workspace sidecars. Check permissions and links."),
+        };
+        let db = if sidecar("wal")?.is_some_and(|len| len > 0) {
+            if sidecar("shm")?.is_none() {
+                return Err("Workspace needs recovery. Run lyot profile list first.".into());
+            }
+            open_readonly(&path, "readonly_shm=1")?
+        } else {
+            readonly_snapshot(&path)?
+        };
+        Ok(Some(db))
     }
 }

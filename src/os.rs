@@ -19,6 +19,14 @@ pub fn real(path: &Path) -> Cow<'_, Path> {
     Cow::Borrowed(path)
 }
 
+/// A Windows path without the `\\?\` in front that some programs add. SQLite does not take it in a URI.
+pub fn usual(path: &str) -> String {
+    path.strip_prefix(r"\\?\UNC\").map_or_else(
+        || path.strip_prefix(r"\\?\").unwrap_or(path).to_owned(),
+        |share| format!(r"\\{share}"),
+    )
+}
+
 /// Open a regular file for reading. Refuse a link anywhere in the path.
 pub fn open_plain(path: &Path) -> io::Result<File> {
     regular(platform::open_plain(&real(path))?)

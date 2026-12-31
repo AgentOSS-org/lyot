@@ -203,7 +203,7 @@ class Terminal(unittest.TestCase):
         self.assertIn("Nothing counted yet.", self.screen("stats"))
         self.fill()
         text = self.screen("stats")
-        self.assertIn("17,592 tokens kept out of context · 99.7% less · 2 calls", text)
+        self.assertIn("17,592 tokens saved net · 99.7% less · 2 calls", text)
         self.assertIn("FORMAT", text)
         self.assertIn("JSON", text)
         self.assertIn("lyot stats --save", text)
@@ -232,7 +232,11 @@ class Terminal(unittest.TestCase):
         self.assertEqual(piped["cached"], 0)
         self.assertEqual(piped["saved_tokens"], 17592)
         self.assertEqual(piped["reduction"], "99.7%")
-        self.assertEqual(piped["all_time"], {"calls": 2, "input": 17652, "output": 60})
+        self.assertEqual(piped["all_time"], {
+            "calls": 2, "input": 17652, "output": 60, "gross_saved_tokens": 17592,
+            "net_saved_tokens": 17592, "net_reduction": "99.7%", "recovery_reads": 0,
+            "recovered_tokens": 0,
+        })
         self.assertEqual(piped["by_format"], [{"format": "JSON", "calls": 2, "input": 17652, "output": 60}])
         self.assertEqual(self.pipe("stats", "--json"), self.screen("stats", "--json"))
         self.assertEqual(self.pipe("usage"), "2 calls · 17652 original → 60 filtered · 17592 saved\n"
