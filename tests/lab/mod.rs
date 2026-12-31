@@ -115,7 +115,12 @@ impl Lab {
     /// Run it and expect it to work.
     pub fn ok(&self, args: &[&str]) -> String {
         let out = send(&mut self.lyot(args), "");
-        assert!(out.status.success(), "{args:?}: {}", err(&out));
+        assert!(
+            out.status.success(),
+            "{args:?}: {}{}",
+            text(&out),
+            err(&out)
+        );
         text(&out)
     }
 

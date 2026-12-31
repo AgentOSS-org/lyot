@@ -212,5 +212,7 @@ try {
     }
   }
 } finally {
+  // Windows does not remove the folder that a program is in.
+  process.chdir(tmpdir())
   rmSync(root, { recursive: true, force: true })
 }

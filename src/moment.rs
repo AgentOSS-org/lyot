@@ -257,8 +257,19 @@ impl Sheet {
     }
 }
 
+/// A link that the system did not set up. On a Mac, /tmp and /var are links too, and only root can make those.
+fn foreign_link(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| {
+        #[cfg(unix)]
+        let system = std::os::unix::fs::MetadataExt::uid(&m) == 0;
+        #[cfg(not(unix))]
+        let system = false;
+        m.is_symlink() && !system
+    })
+}
+
 fn create_png(path: &Path, png: &[u8]) -> io::Result<()> {
-    if path.ancestors().skip(1).any(Path::is_symlink) {
+    if path.ancestors().skip(1).any(foreign_link) {
         return Err(io::Error::other("choose a folder without symbolic links"));
     }
     let mut file = std::fs::OpenOptions::new()
@@ -305,6 +316,23 @@ mod tests {
     #[test]
     fn png_checksums_are_right() {
         assert_eq!(checksum(b"IEND"), 0xAE42_6082);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_links_of_the_system_may_lead_to_a_card() {
+        for path in ["/tmp", "/var", "/var/run", "/bin"] {
+            assert!(!foreign_link(Path::new(path)), "{path}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, link) = (dir.path().join("folder"), dir.path().join("link"));
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        create_png(&folder.join("card.png"), b"png").unwrap();
+        if std::os::unix::fs::MetadataExt::uid(&link.symlink_metadata().unwrap()) != 0 {
+            assert!(create_png(&link.join("other.png"), b"png").is_err());
+            assert!(!folder.join("other.png").exists());
+        }
     }
 
     #[test]

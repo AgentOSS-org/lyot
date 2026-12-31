@@ -19,6 +19,11 @@ const AUTOMATIC: [&str; 11] = [
     "cline",
 ];
 
+/// A path as it is written in JSON, where Windows needs two backslashes for one.
+fn in_json(path: &str) -> String {
+    path.replace('\\', "\\\\")
+}
+
 /// Every file below a folder with its text, and every link with its target.
 fn tree(root: &Path) -> BTreeMap<String, String> {
     let mut all = BTreeMap::new();
@@ -145,7 +150,11 @@ fn theirs(agent: &str) -> Option<(&'static str, &'static str)> {
             "{\n    \"ui\": {\"theme\": \"x\"},\n    \"hooks\": {\"BeforeTool\": [{\"matcher\": \"*\", \"hooks\": [{\"type\": \"command\", \"command\": \"a\"}]}]}\n}",
         ),
         "devin" => (
-            ".config/devin/config.json",
+            if cfg!(windows) {
+                "AppData/Roaming/devin/config.json"
+            } else {
+                ".config/devin/config.json"
+            },
             r#"{"theme":"x","hooks":{"PreToolUse":[{"matcher":"exec","hooks":[{"type":"command","command":"a"}]}]}}"#,
         ),
         _ => return None,
@@ -212,7 +221,7 @@ fn every_agent_can_be_set_up_for_a_project() {
                 // Other people have Lyot elsewhere, so the file only has its name.
                 let files = tree(&lab.work);
                 for (name, text) in &files {
-                    assert!(!text.contains(LYOT), "{agent} {name}: {text}");
+                    assert!(!text.contains(&in_json(LYOT)), "{agent} {name}: {text}");
                 }
                 assert!(
                     files.values().any(|text| text.contains("lyot")),
@@ -281,11 +290,10 @@ fn a_dry_run_tells_what_is_there_from_what_would_be() {
     assert_eq!(dry["state"], "absent", "{dry}");
     assert!(dry["command"].is_null(), "{dry}");
     assert_eq!(dry["planned"]["state"], "installed");
+    let planned = dry["planned"]["command"].as_str().unwrap();
     assert!(
-        dry["planned"]["command"]
-            .as_str()
-            .unwrap()
-            .ends_with("lyot hook claude")
+        planned.replace(".exe", "").ends_with("lyot hook claude"),
+        "{planned}"
     );
     assert_eq!(dry["preserved_hooks"], 3);
     let dry = lab.json(&["init", "--all", "--dry-run"]);
@@ -415,7 +423,10 @@ fn a_claude_profile_has_settings_of_its_own() {
     let set: Value = serde_json::from_str(&text(&out)).unwrap();
     assert_eq!(set["path"], json!(work.join("settings.json")));
     assert_eq!(lab.read(".claude/settings.json"), "{}\n");
-    assert!(lab.read(".claude-work/settings.json").contains(LYOT));
+    assert!(
+        lab.read(".claude-work/settings.json")
+            .contains(&in_json(LYOT))
+    );
 
     // Without the variable, the status still says that there are others.
     let status = lab.json(&["hook", "status"]);
@@ -442,7 +453,7 @@ fn a_claude_profile_has_settings_of_its_own() {
     assert_eq!(all["agents"].as_array().unwrap().len(), 3, "{all}");
     for name in [".claude", ".claude-work", ".claude-extra"] {
         let text = lab.read(&format!("{name}/settings.json"));
-        assert!(text.contains(LYOT), "{name}: {text}");
+        assert!(text.contains(&in_json(LYOT)), "{name}: {text}");
     }
     lab.ok(&["init", "--remove", "--agent", "claude", "--all-profiles"]);
     assert_eq!(lab.read(".claude/settings.json"), "{}\n");
@@ -464,8 +475,8 @@ fn links_at_home_stay_and_links_in_a_project_are_refused() {
     symlink("../dotfiles/codex.json", lab.home.join(".codex/hooks.json")).unwrap();
     let was = tree(&lab.home);
     lab.ok(&["init", "--agent", "claude,codex"]);
-    assert!(fs::read_to_string(&file).unwrap().contains(LYOT));
-    assert!(lab.read("dotfiles/codex.json").contains(LYOT));
+    assert!(fs::read_to_string(&file).unwrap().contains(&in_json(LYOT)));
+    assert!(lab.read("dotfiles/codex.json").contains(&in_json(LYOT)));
     let there = tree(&lab.home);
     assert_eq!(there[".claude"], "-> dotfiles/claude");
     assert_eq!(there[".codex/hooks.json"], "-> ../dotfiles/codex.json");

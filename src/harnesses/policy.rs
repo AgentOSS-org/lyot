@@ -605,6 +605,12 @@ mod tests {
         }
     }
 
+    const DEVIN: &str = if cfg!(windows) {
+        "home/AppData/Roaming/devin/config.json"
+    } else {
+        "home/.config/devin/config.json"
+    };
+
     type Read = fn(&Env, &[PathBuf]) -> Rules;
     /// An agent, how its rules are read, and files that each hold one.
     type Case = (&'static str, Read, &'static [(&'static str, &'static str)]);
@@ -738,10 +744,7 @@ mod tests {
                 "devin",
                 devin,
                 &[
-                    (
-                        "home/.config/devin/config.json",
-                        r#"{"permissions":{"deny":["Exec(gh)"]}}"#,
-                    ),
+                    (DEVIN, r#"{"permissions":{"deny":["Exec(gh)"]}}"#),
                     (
                         "work/.devin/config.local.json",
                         r#"{"permissions":{"ask":["Exec(gh api)"]}}"#,

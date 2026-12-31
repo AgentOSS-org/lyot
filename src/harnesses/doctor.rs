@@ -183,6 +183,9 @@ fn check(
             format!("leaves a sample of {count} tokens alone, below its limit of {least}"),
         ));
     }
+    if phase == Phase::Pre && cfg!(windows) && answer.is_empty() {
+        return Ok((took, "starts, and leaves commands alone on Windows".into()));
+    }
     let answer: Value = serde_json::from_str(&answer)
         .map_err(|_| format!("It did not answer the sample event. {why}"))?;
     let mut found = Vec::new();
