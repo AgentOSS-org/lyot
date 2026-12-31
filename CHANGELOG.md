@@ -10,17 +10,19 @@
 
 ### New
 
-- **Guided setup.** The first terminal install opens a two-step review. Check the token threshold, retention and workspace, then choose which agents to connect. No new agent is selected by default. Use `lyot setup --non-interactive --json` for automation.
-- **Signed updates.** `lyot update` checks the release signatures, download checksum and new binary version before replacing your copy. Package manager installs show the appropriate upgrade command.
-
 - **`lyot init` connects your coding agents.** It finds them, shows what Lyot can do for each and sets up the ones you choose. Hooks now work with OpenCode, GitHub Copilot, Codex, Cursor, Antigravity, Grok Build, Gemini CLI, Devin, Amp and Cline CLI as well as Claude Code. Goose, Aider, Cline in an editor and Windsurf get guidance only, and `lyot init --status` says so. Take it all out with `lyot init --remove`. [How each one works](docs/agent.md#connect-your-agents).
-- **`lyot doctor --hook` tests your hooks.** It starts each one on a sample and shows whether it works and how long it takes.
-- **`lyot wrap -- COMMAND` never gets in the way.** It shortens large structured output and changes nothing else: same exit code, same stderr, same bytes for everything small or plain. Agents that can't change a result after a command use it. If one of your permission rules could be about the command, Lyot doesn't touch it.
-- **`lyot profile apply NAME`** uses a saved filter on stdin, also if its name is now a command. If you have a filter called `init`, `wrap` or `discover`, piped data still reaches it, with a note.
 - **`lyot discover` estimates what you could have saved.** It reads the local transcripts of Claude Code, Codex, OpenCode and Cursor, counts the large structured results in them and compares each with its card. It changes nothing and sends nothing.
+- **Guided setup.** The first terminal install opens a two-step review. Check the token threshold, retention and workspace, then choose which agents to connect. No new agent is selected by default. Use `lyot setup --non-interactive --json` for automation.
 - **Ask for less without `jq`.** `--sort FIELD`, `--limit N`, `--count` and `--keys` work on every filter, and `--where` now takes `>`, `>=`, `<`, `<=` and `~` (contains). `--mixed` accepts short status lines around the data and repeats them on stderr. `--input yaml-stream` always reads a list of documents.
+- **`lyot wrap -- COMMAND` never gets in the way.** It shortens large structured output and changes nothing else: same exit code, same stderr, same bytes for everything small or plain. Agents that can't change a result after a command use it. If one of your permission rules could be about the command, Lyot doesn't touch it.
+- **`lyot doctor --hook` tests your hooks.** It starts each one on a sample and shows whether it works and how long it takes.
+
+### Improved
+
+- **Signed updates.** `lyot update` checks the release signatures, download checksum and new binary version before replacing your copy. Package manager installs show the appropriate upgrade command.
 - **`lyot stats` shows what is left after you read data back.** It has gross cuts, recovery reads and the net result, which can be negative. Add `--by source` or `--daily` for details, or `--share` for a picture without names.
 - **`lyot replay ID` finds everything.** Use `--keep` for another view, `--path /0/id` for one value, `--raw` for the original, `--info` for field names and `--original` for the first view. `show`, `raw` and `inspect` still work.
+- **`lyot profile apply NAME`** uses a saved filter on stdin, also if its name is now a command. If you have a filter called `init`, `wrap` or `discover`, piped data still reaches it, with a note.
 - **Shorter help.** `lyot --help` fits on one screen. `lyot help --all` lists every command.
 
 ### Fixed
