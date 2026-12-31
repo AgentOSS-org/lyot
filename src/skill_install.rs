@@ -293,6 +293,94 @@ fn refuse(first: &str, targets: &[Target], state: State, hint: &str) -> Result<(
     Err(format!("{first}\n{}\n{hint}", paths.join("\n")))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Summary {
+    Installed,
+    Outdated,
+    Customized,
+    Absent,
+    Blocked,
+}
+
+impl Summary {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Installed => "installed",
+            Self::Outdated => "outdated",
+            Self::Customized => "customized",
+            Self::Absent => "absent",
+            Self::Blocked => "blocked",
+        }
+    }
+}
+
+/// Inspect user-level skill folders without writing anything.
+pub fn summary(guide: &str) -> Result<Summary, String> {
+    let guide = plain(guide);
+    let base = home()?;
+    let place = Place {
+        agent: Vec::new(),
+        project: false,
+    };
+    let mut states = Vec::new();
+    for (folder, _) in folders(&place, &base) {
+        states.push(inspect(&base, folder, &guide, false)?);
+    }
+    if states.contains(&State::Blocked) {
+        Ok(Summary::Blocked)
+    } else if states.contains(&State::Customized) {
+        Ok(Summary::Customized)
+    } else if !states.is_empty() && states.iter().all(|s| *s == State::Installed) {
+        Ok(Summary::Installed)
+    } else if states
+        .iter()
+        .any(|s| matches!(s, State::Installed | State::Outdated))
+    {
+        Ok(Summary::Outdated)
+    } else {
+        Ok(Summary::Absent)
+    }
+}
+
+/// Pure read-only detection of installed coding agent config folders in HOME.
+pub fn detected_agents() -> Vec<&'static str> {
+    let Ok(base) = home() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for (rel, label) in [
+        (".claude", "Claude Code"),
+        (".codex", "Codex"),
+        (".config/opencode", "OpenCode"),
+        (".cursor", "Cursor"),
+        (".gemini", "Gemini/Antigravity"),
+    ] {
+        if base.join(rel).is_dir() {
+            found.push(label);
+        }
+    }
+    found
+}
+
+/// Install or uninstall user-level agent skills safely (never overwrites user edits).
+pub fn set_enabled(enable: bool, guide: &str) -> Result<Summary, String> {
+    let change = Change {
+        place: Place {
+            agent: Vec::new(),
+            project: false,
+        },
+        dry_run: false,
+        force: false,
+    };
+    let cmd = if enable {
+        Command::Install(change)
+    } else {
+        Command::Uninstall(change)
+    };
+    execute(&cmd, guide, true)?;
+    summary(guide)
+}
+
 pub fn execute(command: &Command, guide: &str, machine: bool) -> Result<String, String> {
     let guide = plain(guide);
     let (name, place, change) = match command {

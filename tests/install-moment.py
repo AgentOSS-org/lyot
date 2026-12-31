@@ -366,7 +366,7 @@ def main():
                     # A second run does not wait for the person to leave the card.
                     subprocess.run(["sh", script], env=env, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=30)
                     check(not list((home / ".local/bin").glob(".lyot-stage*")), "the card runs beside a stage")
-                    screen.press(b"\r")
+                    screen.press(b"q")
                 code, _ = screen.end()
                 check(code == 0 and (b"\x1b" in screen.got) == (turn == "first"), "the card on " + turn, seen(screen.got))
             # A window with too little room gets the text of the card.

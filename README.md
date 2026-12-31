@@ -40,6 +40,8 @@ To uninstall: `curl -fsSL https://get.lyot.dev/install.sh | sh -s -- --uninstall
 
 </details>
 
+When you install from a terminal, Lyot opens a short interactive TUI (`lyot hello`): it shows a real build report shrink from `8,826` to `30` tokens, lets you toggle the Claude Code hook and agent skills in one keypress, and walks through the 4 core commands. Re-run `lyot setup` anytime to manage your agent integrations.
+
 ## Try it on real data
 
 Run `lyot demo` (or `lyot hello` for an interactive card) on the included sample build report (`8,826` tokens down to `30`), or pipe in any structured output you already have:
@@ -89,7 +91,7 @@ Add `--save ci.runs` to keep a working filter and reuse it as `lyot ci.runs`.
 
 ## Protect Claude Code automatically
 
-Instead of hoping your agent remembers to filter, install the built-in `PostToolUse` hook once:
+Run `lyot setup` for the interactive checklist, or install the built-in `PostToolUse` hook directly:
 
 ```sh
 lyot hook install

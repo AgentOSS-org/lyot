@@ -37,6 +37,7 @@ $Archive = "lyot-x86_64-pc-windows-msvc.zip"
 $Bins = @("lyot.exe", "lyot-server.exe")
 $ReceiptName = ".lyot-install.json"
 $Utf8 = New-Object System.Text.UTF8Encoding $false
+$StartedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 
 function Stop-Install([string]$Message) { throw "error: $Message" }
 
@@ -313,6 +314,7 @@ function Update-Lyot([string]$Tag, [string]$ArchivePath) {
         Stop-Install "refusing to replace or remove unmanaged or modified $dest"
       }
     }
+    if (-not $present.Count) { $state.First = $true }
     $pathAdded = [bool]($owned -and $owned.path_added)
     # Only a program that is ours, as checked above.
     if ($Purge -and $present[$Bins[0]]) { Remove-Guides (Join-Path $dir $Bins[0]) }
@@ -512,11 +514,16 @@ function Write-NextSteps {
   }
   Write-Host ""
   Write-Host "Next:"
+  Write-Host "  Guided agent setup:     $call setup"
   Write-Host "  See field token costs:  your-command | $call try"
   Write-Host "  Protect Claude Code:    $call hook install"
   Write-Host "  Add agent skills:       $call skill install"
   Write-Host "  Track your savings:     $call stats"
-  if (-not $NoRunDemo) { Write-Host "  See an example:         $call demo" }
+  if ($state.Carded) {
+    Write-Host "  See the card again:     $call hello"
+  } elseif (-not $NoRunDemo) {
+    Write-Host "  See an example:         $call demo"
+  }
 }
 
 # What uninstalling does not touch, but someone may expect to be gone.
@@ -542,7 +549,7 @@ try {
   $dir = Join-Path $lyotHome "bin"
   if ($BinDir) { $dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BinDir) }
   $dir = $dir.TrimEnd("\")
-  $state = @{ Stage = $null; Running = @() }
+  $state = @{ Stage = $null; Running = @(); First = $false; Carded = $false }
 
   if ($Uninstall) {
     $folders = @(if ($Purge) { Find-Data })
@@ -585,6 +592,13 @@ try {
     $path = Save-Archive $index $tag
     Update-Lyot $tag $path
     Write-Host "Installed verified Lyot $tag in $dir"
+    if (-not $NoRunDemo -and $state.First -and -not $env:CI -and -not $env:NO_COLOR -and
+        -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+      try {
+        & (Join-Path $dir $Bins[0]) hello --installed-at $StartedAt
+        $state.Carded = $true
+      } catch { }
+    }
     Write-NextSteps
   } finally {
     Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue

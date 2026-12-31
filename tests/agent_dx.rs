@@ -387,6 +387,7 @@ fn no_filter_takes_the_name_of_a_command() {
         "run",
         "demo",
         "hello",
+        "setup",
         "stats",
         "usage",
         "history",

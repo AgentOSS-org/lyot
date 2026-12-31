@@ -117,6 +117,40 @@ pub fn execute(
     }
 }
 
+/// Check whether Lyot's user-level Claude Code hook is currently installed.
+pub fn is_installed() -> Result<bool, String> {
+    let path = settings_path(&Place { project: false })?;
+    Ok(read_settings(&path)?
+        .and_then(|obj| find_installed_command(&obj))
+        .is_some())
+}
+
+/// Install or uninstall the user-level Claude Code hook using the same atomic code path.
+pub fn set_enabled(enable: bool) -> Result<bool, String> {
+    if enable {
+        install(
+            &Install {
+                place: Place { project: false },
+                min_tokens: DEFAULT_MIN_TOKENS,
+                bin: None,
+                dry_run: false,
+            },
+            DEFAULT_CACHE_HOURS,
+            true,
+        )?;
+        Ok(true)
+    } else {
+        uninstall(
+            &Uninstall {
+                place: Place { project: false },
+                dry_run: false,
+            },
+            true,
+        )?;
+        Ok(false)
+    }
+}
+
 fn home() -> Result<PathBuf, String> {
     let names: &[&str] = if cfg!(windows) {
         &["USERPROFILE", "HOME"]

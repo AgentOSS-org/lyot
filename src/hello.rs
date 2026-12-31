@@ -5,6 +5,7 @@ use crate::engine::{self, Profile};
 use crate::moment::{
     Key, Kit, Next, Rgb, Scene, Sheet, can_play, ease, in_home, installed_in, length, mix, whole,
 };
+use crate::{GUIDE, hook, skill_install};
 
 const KIT: Kit = Kit {
     product: "lyot",
@@ -20,6 +21,121 @@ const FIELDS: [&str; 4] = ["job", "error", "run", "status"];
 const SUN: (f32, f32) = (63.0, 15.5);
 const COVERS_AT: f32 = 2.0;
 const COVERED_AT: f32 = 3.2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Card,
+    Setup,
+    Guide,
+}
+
+#[derive(Clone, Debug)]
+struct SetupState {
+    detected: Vec<&'static str>,
+    hook: Result<bool, String>,
+    skills: Result<skill_install::Summary, String>,
+    feedback: String,
+}
+
+impl SetupState {
+    fn probe() -> Self {
+        Self {
+            detected: skill_install::detected_agents(),
+            hook: hook::is_installed(),
+            skills: skill_install::summary(GUIDE),
+            feedback: "Nothing changes until you press 1, 2, or a.".into(),
+        }
+    }
+
+    fn hook_on(&self) -> bool {
+        matches!(self.hook, Ok(true))
+    }
+
+    fn skills_on(&self) -> bool {
+        matches!(
+            self.skills,
+            Ok(skill_install::Summary::Installed | skill_install::Summary::Customized)
+        )
+    }
+
+    fn toggle_hook(&mut self) {
+        let want = !self.hook_on();
+        match hook::set_enabled(want) {
+            Ok(true) => {
+                self.hook = Ok(true);
+                self.feedback = "Claude Code hook enabled. Restart Claude Code to activate.".into();
+            }
+            Ok(false) => {
+                self.hook = Ok(false);
+                self.feedback = "Claude Code hook removed. Other settings kept.".into();
+            }
+            Err(err) => {
+                self.feedback = short_line(&err, 60);
+            }
+        }
+    }
+
+    fn toggle_skills(&mut self) {
+        let want = !matches!(self.skills, Ok(skill_install::Summary::Installed));
+        match skill_install::set_enabled(want, GUIDE) {
+            Ok(state) => {
+                self.skills = Ok(state);
+                self.feedback = if state == skill_install::Summary::Installed {
+                    "Agent skills installed. Start a new session to use them.".into()
+                } else {
+                    "Agent skills removed. Other skills kept.".into()
+                };
+            }
+            Err(err) => {
+                self.feedback = short_line(&err, 60);
+            }
+        }
+    }
+
+    fn enable_all(&mut self) {
+        let hook_res = hook::set_enabled(true);
+        let skill_res = skill_install::set_enabled(true, GUIDE);
+        let mut ok_hook = false;
+        let mut ok_skill = false;
+        let mut problem = None;
+        match hook_res {
+            Ok(v) => {
+                ok_hook = v;
+                self.hook = Ok(v);
+            }
+            Err(e) => problem = Some(e),
+        }
+        match skill_res {
+            Ok(s) => {
+                ok_skill = s == skill_install::Summary::Installed;
+                self.skills = Ok(s);
+            }
+            Err(e) => {
+                if problem.is_none() {
+                    problem = Some(e);
+                }
+            }
+        }
+        self.feedback = match problem {
+            Some(err) => short_line(&err, 60),
+            None if ok_hook && ok_skill => {
+                "Hook + agent skills enabled! Start a new session to use.".into()
+            }
+            None => "Setup updated.".into(),
+        };
+    }
+}
+
+fn short_line(text: &str, max: usize) -> String {
+    let first = text.lines().next().unwrap_or(text).trim();
+    if first.chars().count() <= max {
+        first.to_owned()
+    } else {
+        let mut out: String = first.chars().take(max.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
 
 // why: main prints what this returns, and an empty text means that the card itself can play here
 pub(crate) fn text(
@@ -46,8 +162,45 @@ pub(crate) fn text(
     })
 }
 
+/// Non-interactive output for `lyot setup`. Empty means play the interactive TUI.
+pub(crate) fn setup_text(json: bool) -> Result<String, String> {
+    if !json && can_play() {
+        return Ok(String::new());
+    }
+    let state = SetupState::probe();
+    let hook_status = match &state.hook {
+        Ok(true) => "installed",
+        Ok(false) => "absent",
+        Err(_) => "blocked",
+    };
+    let skill_status = match &state.skills {
+        Ok(s) => s.as_str(),
+        Err(_) => "blocked",
+    };
+    if json {
+        return serde_json::to_string(&serde_json::json!({
+            "detected_agents": state.detected,
+            "claude_hook": hook_status,
+            "agent_skills": skill_status,
+        }))
+        .map_err(|_| "Unable to serialize setup status.".into());
+    }
+    let found = if state.detected.is_empty() {
+        "none found yet".to_owned()
+    } else {
+        state.detected.join(", ")
+    };
+    Ok(format!(
+        "Lyot agent setup\n  Detected agents:  {found}\n  Claude Code hook: {hook_status}\n  Agent skills:     {skill_status}\n\nNext:\n  lyot hook install    # auto-filter large Claude Code outputs\n  lyot skill install   # install short SKILL.md for your agents\n  lyot try FILE        # inspect field token costs\n  lyot stats --save    # export a shareable PNG savings card"
+    ))
+}
+
 pub(crate) fn play(installed_at: Option<u64>) -> std::io::Result<u8> {
     KIT.play(&mut Hello::new(installed_at))
+}
+
+pub(crate) fn play_setup() -> std::io::Result<u8> {
+    KIT.play(&mut Hello::new_setup())
 }
 
 #[derive(Clone)]
@@ -108,6 +261,9 @@ pub(crate) struct Hello {
     skipped: f32,
     note: String,
     is_picture: bool,
+    step: Step,
+    started_at_setup: bool,
+    setup: Option<SetupState>,
 }
 
 impl Hello {
@@ -123,7 +279,32 @@ impl Hello {
             skipped: 0.0,
             note: String::new(),
             is_picture: false,
+            step: Step::Card,
+            started_at_setup: false,
+            setup: None,
         }
+    }
+
+    pub fn new_setup() -> Self {
+        Self {
+            counting: None,
+            views: Vec::new(),
+            choice: 0b11,
+            chosen_at: 0.0,
+            came_from: 0,
+            installed: String::new(),
+            now: 0.0,
+            skipped: 60.0,
+            note: String::new(),
+            is_picture: false,
+            step: Step::Setup,
+            started_at_setup: true,
+            setup: Some(SetupState::probe()),
+        }
+    }
+
+    fn ensure_setup(&mut self) -> &mut SetupState {
+        self.setup.get_or_insert_with(SetupState::probe)
     }
 
     fn take(&mut self) {
@@ -217,23 +398,28 @@ impl Hello {
             sheet.text(2, row, &part.iter().collect::<String>(), CREAM);
         }
     }
-}
 
-impl Scene for Hello {
-    fn draw(&mut self, seconds: f32) -> Sheet {
-        self.now = seconds;
-        let time = self.time();
+    fn draw_keys(sheet: &mut Sheet, pairs: &[(&str, &str)]) {
+        let mut at = 2;
+        for (key, what) in pairs {
+            sheet.bold(at, 19, key, MINT);
+            at += i32::try_from(key.chars().count()).unwrap_or(0) + 1;
+            sheet.text(at, 19, what, CREAM);
+            at += i32::try_from(what.len()).unwrap_or(0) + 2;
+        }
+    }
+
+    fn draw_card(&mut self, sheet: &mut Sheet, time: f32) {
         if self.counting.as_ref().is_some_and(JoinHandle::is_finished) || time > COVERS_AT {
             self.take();
         }
-        let mut sheet = Sheet::new(PAPER);
         if time < COVERED_AT {
-            self.draw_wall(&mut sheet, time);
+            self.draw_wall(sheet, time);
         }
         let grown = 7.5 + 3.0 * (1.0 - ease(time, COVERS_AT, COVERED_AT - COVERS_AT));
         // why: a slow glow needs few pictures a second, which an SSH line notices
         let glow = (time * 6.0).floor() / 6.0;
-        Self::draw_sun(&mut sheet, (self.disc_at(time), SUN.1), grown, glow);
+        Self::draw_sun(sheet, (self.disc_at(time), SUN.1), grown, glow);
         sheet.bold(2, 1, "lyot", MINT);
         sheet.text(7, 1, env!("CARGO_PKG_VERSION"), QUIET);
         sheet.right(74, 1, &self.installed, QUIET);
@@ -241,12 +427,17 @@ impl Scene for Hello {
         let Some(view) = self.view().cloned().filter(|_| time >= COVERED_AT - 0.3) else {
             sheet.bold(2, 16, "Three jobs failed somewhere in here.", CREAM);
             sheet.text(2, 17, "This is what your AI model has to read.", QUIET);
-            return sheet;
+            return;
         };
-        self.draw_result(&mut sheet, &view);
+        self.draw_result(sheet, &view);
         let said = format!("Same 3 failures. {}× fewer tokens.", Self::times(&view));
         sheet.bold(2, 16, &said, CREAM);
-        sheet.text(2, 17, "Lyot's sample build report, o200k_base", QUIET);
+        sheet.text(
+            2,
+            17,
+            "JSON, JSONL, YAML, XML, TOML, CSV · o200k_base",
+            QUIET,
+        );
         let mut at = 2;
         for (i, field) in FIELDS.iter().enumerate() {
             let is_on = self.choice >> i & 1 == 1;
@@ -264,28 +455,224 @@ impl Scene for Hello {
         if self.is_picture {
             sheet.bold(2, 19, "lyot.dev", MINT);
         } else if !self.note.is_empty() {
-            sheet.text(2, 19, &self.note, MINT);
+            sheet.text(2, 19, &short_line(&self.note, 42), MINT);
         } else if self.is_finished() {
-            let mut at = 2;
-            for (key, what) in [
-                ("1-4", "fields"),
-                ("s", "save image"),
-                ("c", "copy"),
-                ("↵", "done"),
-            ] {
-                sheet.bold(at, 19, key, MINT);
-                at += i32::try_from(key.chars().count()).unwrap_or(0) + 1;
-                sheet.text(at, 19, what, CREAM);
-                at += i32::try_from(what.len()).unwrap_or(0) + 3;
-            }
+            Self::draw_keys(
+                sheet,
+                &[
+                    ("1-4", "fields"),
+                    ("s", "save image"),
+                    ("c", "copy"),
+                    ("↵", "setup"),
+                ],
+            );
+        }
+    }
+
+    fn draw_setup(&mut self, sheet: &mut Sheet) {
+        let started_at_setup = self.started_at_setup;
+        let note = self.note.clone();
+        let state = self.ensure_setup().clone();
+        sheet.bold(2, 1, "lyot", MINT);
+        sheet.text(7, 1, env!("CARGO_PKG_VERSION"), QUIET);
+        let badge = if started_at_setup {
+            "setup · 1 of 2"
+        } else {
+            "step 2 of 3 · setup"
+        };
+        sheet.right(74, 1, badge, QUIET);
+        sheet.agentoss(CREAM, QUIET, PAPER);
+
+        sheet.bold(2, 3, "Connect Lyot to your coding agents", CREAM);
+        if state.detected.is_empty() {
+            sheet.text(
+                2,
+                4,
+                "No agent folders found yet. You can still pre-install both.",
+                QUIET,
+            );
+        } else {
+            let line = format!("Found here: {}", state.detected.join(", "));
+            sheet.text(2, 4, &short_line(&line, 70), MINT);
+        }
+
+        // Option 1: Claude Code hook
+        let (h_box, h_ink, h_label) = match &state.hook {
+            Ok(true) => ("[✓]", MINT, "installed"),
+            Ok(false) => ("[ ]", QUIET, "off"),
+            Err(_) => ("[!]", CREAM, "check settings.json"),
+        };
+        sheet.bold(2, 6, "1", MINT);
+        sheet.bold(5, 6, h_box, h_ink);
+        sheet.bold(10, 6, "Claude Code hook", CREAM);
+        sheet.text(30, 6, h_label, h_ink);
+        sheet.text(
+            10,
+            7,
+            "Auto-filter JSON/YAML/XML/TOML/CSV >= 2,500 tokens",
+            QUIET,
+        );
+        sheet.text(
+            10,
+            8,
+            "Updates ~/.claude/settings.json; preserves other hooks",
+            QUIET,
+        );
+
+        // Option 2: Agent skills
+        let (s_box, s_ink, s_label) = match &state.skills {
+            Ok(skill_install::Summary::Installed) => ("[✓]", MINT, "installed"),
+            Ok(skill_install::Summary::Outdated) => ("[~]", CREAM, "update available"),
+            Ok(skill_install::Summary::Customized) => ("[~]", CREAM, "customized (kept)"),
+            Ok(skill_install::Summary::Absent) => ("[ ]", QUIET, "off"),
+            Ok(skill_install::Summary::Blocked) | Err(_) => ("[!]", CREAM, "blocked path"),
+        };
+        sheet.bold(2, 10, "2", MINT);
+        sheet.bold(5, 10, s_box, s_ink);
+        sheet.bold(10, 10, "Agent skills", CREAM);
+        sheet.text(30, 10, s_label, s_ink);
+        sheet.text(
+            10,
+            11,
+            "Short SKILL.md for Claude, Codex, Cursor, OpenCode, Gemini",
+            QUIET,
+        );
+        sheet.text(
+            10,
+            12,
+            "Writes to ~/.claude & ~/.agents; never overwrites edits",
+            QUIET,
+        );
+
+        sheet.bold(2, 14, "a", MINT);
+        sheet.text(5, 14, "Enable both at once", CREAM);
+
+        let status_line = if !note.is_empty() {
+            short_line(&note, 62)
+        } else {
+            short_line(&state.feedback, 62)
+        };
+        sheet.text(2, 16, &status_line, MINT);
+        sheet.text(2, 17, "Re-run anytime: lyot setup", QUIET);
+
+        if started_at_setup {
+            Self::draw_keys(
+                sheet,
+                &[
+                    ("1-2", "toggle"),
+                    ("a", "all"),
+                    ("↵", "how to use"),
+                    ("q", "done"),
+                ],
+            );
+        } else {
+            Self::draw_keys(
+                sheet,
+                &[
+                    ("1-2", "toggle"),
+                    ("a", "all"),
+                    ("←", "back"),
+                    ("↵", "next"),
+                    ("q", "quit"),
+                ],
+            );
+        }
+    }
+
+    fn draw_guide(&mut self, sheet: &mut Sheet) {
+        let started_at_setup = self.started_at_setup;
+        let note = self.note.clone();
+        let state = self.ensure_setup().clone();
+        sheet.bold(2, 1, "lyot", MINT);
+        sheet.text(7, 1, env!("CARGO_PKG_VERSION"), QUIET);
+        let badge = if started_at_setup {
+            "how to use · 2 of 2"
+        } else {
+            "step 3 of 3 · how to use"
+        };
+        sheet.right(74, 1, badge, QUIET);
+        sheet.agentoss(CREAM, QUIET, PAPER);
+
+        sheet.bold(2, 3, "Four commands that save tokens right away", CREAM);
+
+        sheet.bold(2, 5, "1", MINT);
+        sheet.bold(5, 5, "Inspect", CREAM);
+        sheet.text(15, 5, "gh api repos/cli/cli/actions/runs | lyot try", MINT);
+        sheet.text(
+            15,
+            6,
+            "Shows token cost per field, never prints values",
+            QUIET,
+        );
+
+        sheet.bold(2, 8, "2", MINT);
+        sheet.bold(5, 8, "Filter", CREAM);
+        sheet.text(15, 8, "lyot --keep id,status report.csv", MINT);
+        sheet.text(
+            15,
+            9,
+            "One syntax for JSON, JSONL, YAML, XML, TOML, CSV",
+            QUIET,
+        );
+
+        sheet.bold(2, 11, "3", MINT);
+        sheet.bold(5, 11, "Save", CREAM);
+        sheet.text(
+            15,
+            11,
+            "lyot --rows /items --keep name --save pods p.yaml",
+            MINT,
+        );
+        sheet.text(15, 12, "Reuse anytime: lyot pods < p.yaml", QUIET);
+
+        sheet.bold(2, 14, "4", MINT);
+        sheet.bold(5, 14, "Prove", CREAM);
+        sheet.text(15, 14, "lyot stats --save", MINT);
+        sheet.text(15, 15, "Lifetime totals + shareable PNG proof card", QUIET);
+
+        let summary = match (state.hook_on(), state.skills_on()) {
+            (true, true) => "✓ Claude Code hook active  ·  ✓ Agent skills installed",
+            (true, false) => "✓ Claude Code hook active  ·  lyot skill install for more",
+            (false, true) => "✓ Agent skills installed  ·  lyot hook install for Claude",
+            (false, false) => "Run lyot setup anytime to connect Claude Code & skills",
+        };
+        let summary_ink = if state.hook_on() || state.skills_on() {
+            MINT
+        } else {
+            QUIET
+        };
+        let line17 = if !note.is_empty() {
+            short_line(&note, 62)
+        } else {
+            summary.to_owned()
+        };
+        sheet.text(2, 17, &line17, summary_ink);
+
+        Self::draw_keys(sheet, &[("←", "setup"), ("↵", "finish")]);
+        sheet.text(25, 19, "lyot --help", QUIET);
+    }
+}
+
+impl Scene for Hello {
+    fn draw(&mut self, seconds: f32) -> Sheet {
+        self.now = seconds;
+        let time = self.time();
+        let mut sheet = Sheet::new(PAPER);
+        if self.is_picture || self.step == Step::Card {
+            self.draw_card(&mut sheet, time);
+        } else if self.step == Step::Setup {
+            self.draw_setup(&mut sheet);
+        } else {
+            self.draw_guide(&mut sheet);
         }
         sheet
     }
 
     fn press(&mut self, key: Key) -> Next {
         self.note.clear();
-        match key {
-            Key::Char(ch @ '1'..='4') => {
+        match (self.step, key) {
+            (_, Key::Char('q')) => return Next::Leave(0),
+            (Step::Card, Key::Char(ch @ '1'..='4')) => {
                 let field = usize::try_from(u32::from(ch) - u32::from('1')).unwrap_or(0);
                 let choice = self.choice ^ 1 << field;
                 if choice != 0 {
@@ -294,7 +681,29 @@ impl Scene for Hello {
                     self.chosen_at = self.time();
                 }
             }
-            Key::Enter | Key::Char('q') => return Next::Leave(0),
+            (Step::Card, Key::Enter | Key::Right) => {
+                self.ensure_setup();
+                self.step = Step::Setup;
+            }
+            (Step::Setup, Key::Char('1')) => {
+                self.ensure_setup().toggle_hook();
+            }
+            (Step::Setup, Key::Char('2')) => {
+                self.ensure_setup().toggle_skills();
+            }
+            (Step::Setup, Key::Char('a')) => {
+                self.ensure_setup().enable_all();
+            }
+            (Step::Setup, Key::Left | Key::Back) if !self.started_at_setup => {
+                self.step = Step::Card;
+            }
+            (Step::Setup, Key::Enter | Key::Right) => {
+                self.step = Step::Guide;
+            }
+            (Step::Guide, Key::Left | Key::Back) => {
+                self.step = Step::Setup;
+            }
+            (Step::Guide, Key::Enter) => return Next::Leave(0),
             _ => {}
         }
         Next::Stay
@@ -306,7 +715,7 @@ impl Scene for Hello {
     }
 
     fn is_finished(&self) -> bool {
-        self.counting.is_none() && self.time() > COVERED_AT + 0.5
+        self.step != Step::Card || (self.counting.is_none() && self.time() > COVERED_AT + 0.5)
     }
 
     fn note(&mut self, text: String) {
@@ -314,9 +723,18 @@ impl Scene for Hello {
     }
 
     fn picture(&mut self) -> Sheet {
+        if self.views.is_empty() && self.counting.is_none() {
+            self.views = views().unwrap_or_default();
+        }
+        let saved_step = self.step;
+        let saved_skip = self.skipped;
+        self.step = Step::Card;
+        self.skipped = 60.0;
         self.is_picture = true;
         let sheet = self.draw(self.now);
         self.is_picture = false;
+        self.step = saved_step;
+        self.skipped = saved_skip;
         sheet
     }
 
@@ -364,6 +782,38 @@ mod tests {
             hello.press(Key::Char(key));
         }
         assert_eq!(hello.choice, 1, "the last field stays");
+        assert!(matches!(hello.press(Key::Enter), Next::Stay));
+        assert_eq!(hello.step, Step::Setup);
+        assert!(matches!(hello.press(Key::Enter), Next::Stay));
+        assert_eq!(hello.step, Step::Guide);
+        assert!(matches!(hello.press(Key::Enter), Next::Leave(0)));
+        Ok(())
+    }
+
+    #[test]
+    fn all_three_onboarding_screens_render_clean_pngs() -> Result<(), String> {
+        let mut hello = Hello::new(None);
+        hello.finish();
+        hello.setup = Some(SetupState {
+            detected: vec!["Claude Code", "Codex", "Gemini/Antigravity"],
+            hook: Ok(true),
+            skills: Ok(skill_install::Summary::Installed),
+            feedback: "Hook + agent skills enabled! Start a new session to use.".into(),
+        });
+        let dir = std::env::var_os("LYOT_TUI_SNAPSHOT_DIR").map(std::path::PathBuf::from);
+        for (name, step) in [
+            ("step1-card.png", Step::Card),
+            ("step2-setup.png", Step::Setup),
+            ("step3-guide.png", Step::Guide),
+        ] {
+            hello.step = step;
+            let sheet = hello.draw(10.0);
+            let png = sheet.png(KIT.font).map_err(|e| e.to_string())?;
+            assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+            if let Some(ref out) = dir {
+                std::fs::write(out.join(name), &png).map_err(|e| e.to_string())?;
+            }
+        }
         Ok(())
     }
 }

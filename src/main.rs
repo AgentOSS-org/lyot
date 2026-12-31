@@ -952,6 +952,9 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             // Empty when a person gets the card itself, which main then plays.
             return hello::text(*installed_at, save.as_deref(), machine);
         }
+        Some(Action::Setup) => {
+            return hello::setup_text(machine);
+        }
         Some(Action::Try { file }) => {
             // A bare - means stdin, as in other tools. A file with that name is ./-
             let file = file.as_deref().filter(|path| path.as_os_str() != "-");
@@ -1423,6 +1426,12 @@ fn main() -> ExitCode {
     {
         return hello::play(installed_at).map_or_else(
             |_| report("Unable to show the card. Try lyot demo.", false, None),
+            ExitCode::from,
+        );
+    }
+    if matches!(opts.command, Some(Action::Setup)) && text.is_empty() {
+        return hello::play_setup().map_or_else(
+            |_| report("Unable to open setup. Try lyot hook install.", false, None),
             ExitCode::from,
         );
     }
