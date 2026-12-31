@@ -220,11 +220,18 @@ pub fn readonly_snapshot(path: &Path) -> Result<Connection> {
         .replace('#', "%23");
     #[cfg(windows)]
     let escaped = format!("/{}", escaped.replace('\\', "/"));
+    open_readonly(format!("file:{escaped}?immutable=1"), F::SQLITE_OPEN_URI)
+}
+
+fn open_readonly(path: impl AsRef<Path>, flags: rusqlite::OpenFlags) -> Result<Connection> {
+    use rusqlite::{OpenFlags as F, config::DbConfig};
     let db = Connection::open_with_flags(
-        format!("file:{escaped}?immutable=1"),
-        F::SQLITE_OPEN_READ_ONLY | F::SQLITE_OPEN_URI | F::SQLITE_OPEN_NOFOLLOW,
+        path,
+        flags | F::SQLITE_OPEN_READ_ONLY | F::SQLITE_OPEN_NOFOLLOW,
     )
     .checked()?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .checked()?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA query_only=ON;")
         .checked()?;
     Ok(db)
@@ -239,18 +246,28 @@ impl Store {
         if !files::probe(&home, workspace)? {
             return Ok(false);
         }
-        // Immutable snapshots cannot see revisions still in the WAL. Fail
-        // closed instead of letting an ambiguous pipe start a scan.
-        if home
-            .join(format!("{workspace}.sqlite3-wal"))
+        // A hook can leave committed revisions in the WAL. Use a real
+        // read-only connection in that case, without the Store startup
+        // migrations or expiration sweep. When no log exists, the immutable
+        // reader also avoids creating SQLite's WAL and shared-memory files.
+        let home = crate::os::real(&home);
+        let path = home.join(format!("{workspace}.sqlite3"));
+        let sidecar = |suffix: &str| match home
+            .join(format!("{workspace}.sqlite3-{suffix}"))
             .symlink_metadata()
-            .is_ok_and(|m| m.len() > 0)
         {
-            return Err(
-                "Workspace busy. Retry or use lyot profile apply NAME for a saved filter.".into(),
-            );
-        }
-        let db = readonly_snapshot(&home.join(format!("{workspace}.sqlite3")))?;
+            Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            _ => Err("Cannot check the workspace sidecars. Check permissions and links."),
+        };
+        let db = if sidecar("wal")?.is_some_and(|len| len > 0) {
+            if sidecar("shm")?.is_none() {
+                return Err("Workspace needs recovery. Run lyot profile list first.".into());
+            }
+            open_readonly(&path, rusqlite::OpenFlags::empty())?
+        } else {
+            readonly_snapshot(&path)?
+        };
         db.query_row(
             "SELECT EXISTS(SELECT 1 FROM revisions WHERE source=?1)",
             [name],

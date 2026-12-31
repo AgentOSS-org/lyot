@@ -152,12 +152,7 @@ impl Scan {
         } else {
             &opts.agent
         };
-        let mode = if agent == "claude" {
-            ""
-        } else {
-            " --mode skill"
-        };
-        let next = format!("lyot init -g --agent {agent}{mode}");
+        let next = format!("lyot init -g --agent {agent}");
         let sessions = self.sessions.len();
         let total = &self.total;
         let basis =

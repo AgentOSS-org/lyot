@@ -526,6 +526,39 @@ fn legacy_discover_cannot_start_a_scan() {
     );
 }
 
+#[test]
+fn discover_reads_uncheckpointed_profiles_without_writing_usage() {
+    use rusqlite::config::DbConfig;
+
+    let lab = Lab::new();
+    lab.ok(&["profile", "update", "old", "--keep", "id"], "");
+    let path = lab.state.join("default.sqlite3");
+    let wal = lab.state.join("default.sqlite3-wal");
+    // Match the hooks' close policy. Both ordinary usage and a newly saved
+    // legacy filter can be committed only in the WAL when discover starts.
+    let write = |sql: &str| {
+        let db = Connection::open(&path).unwrap();
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        db.execute_batch(sql).unwrap();
+    };
+    write("INSERT INTO usage_local VALUES('hook.test',1,3000,150,unixepoch())");
+    let main_before = fs::read(&path).unwrap();
+    let wal_before = fs::read(&wal).unwrap();
+    assert!(!wal_before.is_empty());
+    assert_eq!(lab.json(&["discover"], "")["sessions"], 0);
+    assert_eq!(fs::read(&path).unwrap(), main_before);
+    assert_eq!(fs::read(&wal).unwrap(), wal_before);
+    write(
+        "INSERT INTO revisions SELECT 'discover',version,undo_to,profile FROM revisions WHERE source='old'",
+    );
+    assert_eq!(fs::read(&path).unwrap(), main_before);
+    let (code, out, note) = lab.run(&["discover"], r#"[{"id":7,"note":"secret"}]"#);
+    assert_eq!(code, 0, "{note}");
+    assert_eq!(out, "[{\"id\":7}]\n");
+    assert!(note.contains("lyot profile apply discover"));
+}
+
 fn transcript(lab: &Lab, rel: &str, items: &[Value]) {
     let path = lab.root.join(rel);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -623,6 +656,7 @@ fn discover_scans_real_layouts_with_no_private_output_or_writes() {
     );
     for agent in ["codex", "claude", "opencode", "cursor"] {
         let single = lab.json(&["discover", "--agent", agent], "");
+        assert_eq!(single["next"], format!("lyot init -g --agent {agent}"));
         assert_eq!(single["input_tokens"], tokens);
         assert_eq!(single["card_tokens"], cards / 4);
     }
