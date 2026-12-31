@@ -54,26 +54,24 @@ jobs:
           rustup toolchain install "$channel" --profile minimal --no-self-update --target "${{ matrix.target }}"
       - name: Build
         run: cargo build --locked --release --bins -p lyot --target "${{ matrix.target }}"
-      - name: Run each program once
+      - name: Run the program once
         env:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
-          for b in lyot lyot-server; do
-            out="$("target/${{ matrix.target }}/release/${b}${{ matrix.exe }}" --version)"
-            echo "$out"
-            if [ -n "$TAG" ] && [ "$out" != "$b ${TAG#v}" ]; then
-              echo "Expected $b ${TAG#v}" >&2
-              exit 1
-            fi
-          done
-      - name: Check that a new computer has everything they need
+          out="$("target/${{ matrix.target }}/release/lyot${{ matrix.exe }}" --version)"
+          echo "$out"
+          if [ -n "$TAG" ] && [ "$out" != "lyot ${TAG#v}" ]; then
+            echo "Expected lyot ${TAG#v}" >&2
+            exit 1
+          fi
+      - name: Check that a new computer has everything it needs
         run: |
           py="$(command -v python3 || command -v python)"
           "$py" scripts/check_binary.py "target/${{ matrix.target }}/release/lyot${{ matrix.exe }}" "target/${{ matrix.target }}/release/lyot-server${{ matrix.exe }}"
       - name: Package
         run: |
           mkdir -p dist/stage
-          cp target/${{ matrix.target }}/release/lyot${{ matrix.exe }} target/${{ matrix.target }}/release/lyot-server${{ matrix.exe }} LICENSE NOTICE THIRD_PARTY_LICENSES dist/stage/
+          cp "target/${{ matrix.target }}/release/lyot${{ matrix.exe }}" "target/${{ matrix.target }}/release/lyot-server${{ matrix.exe }}" LICENSE NOTICE THIRD_PARTY_LICENSES dist/stage/
           if [ "${{ runner.os }}" = Windows ]; then
             (cd dist/stage && 7z a -tzip -bso0 "../${{ matrix.archive }}" .)
           else

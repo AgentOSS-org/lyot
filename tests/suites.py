@@ -9,10 +9,9 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-UNIX = ["split", "migration", "matching", "connection", "catalog", "usage", "usage_recovery", "acceptance",
-        "fidelity", "schema", "dx", "terminal", "team_policy", "team_sync", "watch", "update",
-        "team_abuse", "sim_crash", "sim_many", "installer_network", "hello"]
-WINDOWS = ["windows", "catalog", "usage", "usage_recovery", "team_policy", "team_sync"]
+UNIX = ["migration", "matching", "usage", "acceptance", "fidelity", "schema",
+        "dx", "terminal", "update", "installer_network", "hello"]
+WINDOWS = ["windows", "usage"]
 
 
 def run(name, command):
@@ -36,10 +35,9 @@ def main():
     names = sys.argv[2:] or (WINDOWS if os.name == "nt" else UNIX)
     commands = {n: [sys.executable, f"tests/{n}.py", binary] for n in names}
     if not sys.argv[2:]:
-        commands["tour"] = [sys.executable, "examples/tour.py", "--check", binary]
-        commands["team_example"] = [sys.executable, "examples/team.py", binary]
         if node := shutil.which("node"):
             commands["agent"] = [node, "tests/agent.mjs", binary]
+            commands["claude_code"] = [node, "tests/claude_code.mjs", binary]
     failed = []
     # Leave a processor free, because some suites check how fast a reply comes.
     with ThreadPoolExecutor(max(2, min(4, (os.cpu_count() or 2) - 1))) as pool:

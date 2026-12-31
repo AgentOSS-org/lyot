@@ -21,7 +21,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = {"client": "lyot", "server": "lyot-server", "skill": "skills/lyot/SKILL.md"}
+FILES = {"client": "lyot", "skill": "skills/lyot/SKILL.md"}
 STAGE = re.compile(r"\.lyot-[a-z0-9_]{8}")
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?")
 

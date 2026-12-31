@@ -35,11 +35,12 @@ MACHINE = {"arm64": "aarch64", "AMD64": "x86_64"}.get(platform.machine(), platfo
 SYSTEM = "pc-windows-msvc.zip" if WINDOWS else "apple-darwin.tar.gz" if MAC else "unknown-linux-gnu.tar.gz"
 ARCHIVE = f"lyot-{MACHINE}-{SYSTEM}"
 SCRIPT = "install.ps1" if WINDOWS else "install.sh"
-BINS = ("lyot.exe", "lyot-server.exe") if WINDOWS else ("lyot", "lyot-server")
+BINS = ("lyot.exe",) if WINDOWS else ("lyot",)
+LEGACY_SERVER = "lyot-server.exe" if WINDOWS else "lyot-server"
 RECEIPT = ".lyot-install.json"
 # Windows does not delete the file of a program that runs. It can only be moved aside.
 KEEPS_RUNNING = WINDOWS
-OLD, NEW = "v0.0.1", "v0.0.2"
+OLD, NEW = "v0.2.0", "v0.2.1"
 CHECKS = (ROOT / "examples/checks.json").read_bytes()
 # A new window reads the PATH again, and so does each command here.
 WINDOW = ("$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + "
@@ -157,6 +158,26 @@ done
         source, count = re.subn(r"(?m)^(" + name + r")(?:@'\n[^']*\n'@|'[^']*')$", lambda m: m[1] + pin, source)
         assert count == 1
         self.write(self.site / SCRIPT, source)
+        # Strict 0.1.7-style installer that requires both lyot and lyot-server in the archive,
+        # matching the embedded installer inside released 0.1.4-0.1.7 binaries during `lyot update`.
+        if WINDOWS:
+            v017 = source.replace(
+                '$want = if (Test-Older $Tag "v0.2.0") { $Bins } else { @($Bins[0]) }',
+                '$want = $Bins',
+            ).replace(
+                'if ($seen -notcontains "lyot.exe") { Stop-Install "archive must contain lyot.exe" }',
+                'if ($seen.Count -ne $Bins.Count) { Stop-Install "archive must contain lyot.exe and lyot-server.exe" }',
+            )
+        else:
+            v017 = source.replace(
+                'older "$version" v0.2.0 || continue',
+                ':',
+            ).replace(
+                '[ -e "$stage/lyot" ] || die "archive must contain lyot"',
+                '[ -e "$stage/lyot" ] && [ -e "$stage/lyot-server" ] || die "archive must contain lyot and lyot-server"',
+            )
+        assert v017 != source
+        self.write(self.site / ("v017-" + SCRIPT), v017)
 
     @staticmethod
     def write(path, text):
@@ -242,7 +263,7 @@ def journey(pc, shell, path, live):
 
     text = pc.install(shell)
     receipt = json.loads((pc.bin / RECEIPT).read_bytes())
-    say(f"Installed verified Lyot {OLD} in {pc.bin} (lyot and lyot-server)\n" in text and all(b.is_file() for b in pc.bins()), "installed", text)
+    say(f"Installed verified Lyot {OLD} in {pc.bin}\n" in text and all(b.is_file() for b in pc.bins()), "installed", text)
     say(receipt["version"] == OLD and receipt["hashes"] == {b.name: digest(b) for b in pc.bins()}, "receipt", receipt)
     say(pc.leftovers() == [], "nothing else is in the folder", pc.leftovers())
     if WINDOWS:
@@ -253,23 +274,13 @@ def journey(pc, shell, path, live):
         say(all(stat.S_IMODE(b.stat().st_mode) == 0o755 for b in pc.bins()), "modes")
         ready = re.search(r"(?m)^  (export PATH=.*)$", text)[1] + "; "
         call = f"{pc.bin}/lyot"
-    say(f"| {call} try\n" in text and f" {call} skill install\n" in text and f" {call} demo\n" in text,
+    say(f"| {call} try\n" in text and f" {call} hook install\n" in text and f" {call} skill install\n" in text and f" {call} stats\n" in text,
         "it names the next commands", text)
-    say(f" {call}-server team user add <handle> --role admin" in text and f" {call}-server team start " in text
-        and "ssh -N -L 17731:127.0.0.1:17731 user@server\n" in text, "and how to set up a team server", text)
     version = pc.run(ready + "lyot --version", shell).split()[-1]
-    say(version == pc.run(ready + "lyot-server --version", shell).split()[-1], f"a new window finds both programs, {version}")
+    say(bool(version), f"a new window finds lyot, {version}")
     say(len(pc.run(ready + "lyot demo", shell)) > 200, "the demo runs")
 
-    lyot, server = pc.bins()
-    team = functools.partial(subprocess.run, env=pc.env, cwd=pc.home, check=True, capture_output=True, timeout=30)
-    begun = json.loads(team([server, "--json", "team", "start", "--port", "0"]).stdout)
-    try:
-        now = json.loads(team([server, "--json", "team", "status"]).stdout)
-        say(now["running"] and now["pid"] == begun["pid"], "the team server runs in the background", now)
-    finally:
-        ended = json.loads(team([server, "--json", "team", "stop"]).stdout)
-    say(ended["stopped"] and (pc.data / "run").is_dir(), "and stops", ended)
+    lyot, = pc.bins()
     for options in (["profile", "update", "ci.checks", "--rows", "/checks", "--keep", "name,result"],
                     ["ci.checks", "--cache-hours", "1"]):
         subprocess.run([lyot, *options], input=CHECKS, env=pc.env, cwd=pc.home, check=True, capture_output=True)
@@ -286,18 +297,17 @@ def journey(pc, shell, path, live):
 
     print("replace it while it runs", flush=True)
     quiet = dict(env=pc.env, cwd=pc.home, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    busy = [subprocess.Popen([lyot, "ci.checks"], stdin=subprocess.PIPE, **quiet),
-            subprocess.Popen([server, "ui"], stdin=subprocess.DEVNULL, **quiet)]
+    busy = [subprocess.Popen([lyot, "ci.checks"], stdin=subprocess.PIPE, **quiet)]
     try:
         time.sleep(2)
-        say(all(p.poll() is None for p in busy), "both programs run")
+        say(all(p.poll() is None for p in busy), "lyot runs")
         pc.publish(NEW)
         before = [b.stat().st_ino for b in pc.bins()]
         text = pc.install(shell)
         say(f"Installed verified Lyot {NEW} in" in text, "installed over it", text)
-        say(all(b.stat().st_ino != old for b, old in zip(pc.bins(), before)), "both files are new")
+        say(all(b.stat().st_ino != old for b, old in zip(pc.bins(), before)), "file is new")
         say(json.loads((pc.bin / RECEIPT).read_bytes())["version"] == NEW, "receipt")
-        say(all(p.poll() is None for p in busy), "the old ones still run")
+        say(all(p.poll() is None for p in busy), "the old one still runs")
         say(pc.run(ready + "lyot --version", shell).split()[-1] == version, "the new one starts")
         say(bool(pc.leftovers()) == KEEPS_RUNNING, "only Windows has to keep the old files for now", pc.leftovers())
     finally:
@@ -314,11 +324,11 @@ def journey(pc, shell, path, live):
         text = pc.install(shell, *options, ok=False)
         say(says in " ".join(text.split()) and before == {b: digest(b) for b in pc.bins()} and not pc.leftovers(), what, text)
 
-    whole = server.read_bytes()
-    server.write_bytes(whole + b"mine")
+    whole = lyot.read_bytes()
+    lyot.write_bytes(whole + b"mine")
     refused("refusing to replace or remove unmanaged or modified", "a changed program is kept")
     refused("refusing to replace or remove unmanaged or modified", "a changed program is not removed", uninstall)
-    server.write_bytes(whole)
+    lyot.write_bytes(whole)
     index = pc.site / "releases.json"
     index.write_bytes(index.read_bytes() + b"\n")
     refused("the signature on releases.json is not valid", "a changed list")
@@ -386,11 +396,11 @@ def journey(pc, shell, path, live):
     print("remove it while it runs", flush=True)
     guide = pc.home / ".claude" / "skills" / "lyot"
     guide.mkdir(parents=True)
-    busy = subprocess.Popen([server, "ui"], stdin=subprocess.DEVNULL, **quiet)
+    busy = subprocess.Popen([lyot, "ci.checks"], stdin=subprocess.PIPE, **quiet)
     try:
         time.sleep(2)
         text = pc.install(shell, uninstall)
-        say("Lyot uninstalled." in text and not any(b.exists() for b in pc.bins()), "both programs are gone", text)
+        say("Lyot uninstalled." in text and not any(b.exists() for b in pc.bins()), "lyot is gone", text)
         say(re.search(rf"To stop it: .*\b{busy.pid}\n", text), "it names the program that still runs", text)
         say(str(guide) in text and guide.is_dir(), "it names the guide and leaves it", text)
         if KEEPS_RUNNING:
@@ -419,13 +429,12 @@ def shared_folder(pc, shell):
     folder = pc.home / "shared data"
     pc.env["LYOT_HOME"] = str(folder)
     try:
-        lyot, server = pc.bins()
-        for command in ([lyot, "--source", "ci.checks", "--cache-hours", "1"], [lyot, "--source", "ci.checks", "--workspace", "second"],
-                        [server, "team", "grant", "ana", "admin"]):
+        lyot, = pc.bins()
+        for command in ([lyot, "--source", "ci.checks", "--cache-hours", "1"], [lyot, "--source", "ci.checks", "--workspace", "second"]):
             subprocess.run(command, input=CHECKS, env=pc.env, cwd=pc.home, check=True, capture_output=True)
         ours = sorted(str(p.relative_to(folder)) for p in folder.rglob("*.sqlite3"))
-        check(len(ours) == 3 and "teams/default.sqlite3" in ours, "Lyot made two workspaces and a team", ours)
-        for place in (folder, folder / "teams"):
+        check(len(ours) == 2, "Lyot made two workspaces", ours)
+        for place in (folder,):
             with contextlib.closing(sqlite3.connect(place / "customers.sqlite3")) as db:
                 db.executescript("CREATE TABLE customers(name); INSERT INTO customers VALUES('Ana');")
             (place / "customers.sqlite3-wal").write_bytes(b"")
@@ -435,7 +444,7 @@ def shared_folder(pc, shell):
         check(f"stay in {folder}\n" in text and all((folder / name).is_file() for name in ours), "without --purge it names the folder", text)
         pc.install(shell)
         text = pc.install(shell, "--uninstall", "--purge")
-        check({p: p.read_bytes() for p in folder.rglob("*") if p.is_file()} == others and len(others) == 6
+        check({p: p.read_bytes() for p in folder.rglob("*") if p.is_file()} == others and len(others) == 3
               and f"are still in {folder}\n" in text, "only the databases that Lyot made are gone", text)
     finally:
         del pc.env["LYOT_HOME"]
@@ -519,6 +528,66 @@ def purge(pc, shell, uninstall, refused):
         shutil.rmtree(pc.home / folder, ignore_errors=True)
 
 
+def compat_v017(pc, shell):
+    """Verify the 0.2.0 archive works with 0.1.4-0.1.7 `lyot update` and `--version 0.1.7` rollback."""
+    print(f"--- {shell} (0.1.7 update + rollback compatibility)", flush=True)
+    uninstall, ver_flag = ("-Uninstall", "-Version") if WINDOWS else ("--uninstall", "--version")
+
+    # 1. Verify the built archive itself contains both lyot and the executable lyot-server notice stub.
+    with tempfile.TemporaryDirectory(prefix="lyot-stub-") as ext:
+        ext = Path(ext)
+        if WINDOWS:
+            with zipfile.ZipFile(pc.archive) as zf:
+                names = {PurePosixPath(i.filename).name: i for i in zf.infolist() if not i.is_dir()}
+                check(BINS[0] in names and LEGACY_SERVER in names and names[LEGACY_SERVER].file_size > 0,
+                      "archive contains lyot.exe and non-empty lyot-server.exe", sorted(names))
+                stub = ext / LEGACY_SERVER
+                stub.write_bytes(zf.read(names[LEGACY_SERVER]))
+        else:
+            with tarfile.open(pc.archive) as tf:
+                members = {PurePosixPath(m.name).name: m for m in tf.getmembers() if m.isfile()}
+                check(BINS[0] in members and LEGACY_SERVER in members and members[LEGACY_SERVER].size > 0
+                      and bool(members[LEGACY_SERVER].mode & 0o111),
+                      "archive contains executable lyot and lyot-server", sorted(members))
+                stub = ext / LEGACY_SERVER
+                stub.write_bytes(tf.extractfile(members[LEGACY_SERVER]).read())
+                stub.chmod(0o755)
+        ran = subprocess.run([stub], env=pc.env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        out = ran.stdout + ran.stderr
+        check(ran.returncode == 1 and "0.2.0" in out and "0.1.7" in out,
+              "lyot-server stub prints 0.2.0 removal notice and exits 1", f"code={ran.returncode}\n{out}")
+
+    # 2. Simulate 0.1.7 installed, then updated to 0.2.0 by 0.1.7's embedded strict two-binary installer.
+    pc.publish("v0.1.7")
+    text = pc.install(shell, ver_flag, "0.1.7")
+    server = pc.bin / LEGACY_SERVER
+    check(pc.bins()[0].is_file() and server.is_file(),
+          "--version 0.1.7 installs both lyot and lyot-server", text)
+    receipt = json.loads((pc.bin / RECEIPT).read_bytes())
+    check(receipt["version"] == "v0.1.7" and set(receipt["hashes"]) == {BINS[0], LEGACY_SERVER},
+          "0.1.7 receipt records both binaries", receipt)
+
+    pc.publish(OLD)
+    text = pc.install(shell, ver_flag, OLD[1:], script="v017-" + SCRIPT)
+    check(f"Installed verified Lyot {OLD} in {pc.bin}\n" in text and pc.bins()[0].is_file() and server.is_file(),
+          "0.1.7 embedded installer succeeds updating to 0.2.0 archive", text)
+    ran = subprocess.run([server], env=pc.env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    check(ran.returncode == 1 and "removed in Lyot 0.2.0" in (ran.stdout + ran.stderr),
+          "updated lyot-server stub reports removal cleanly", ran.stdout + ran.stderr)
+
+    # 3. Next update via 0.2.0's installer removes the stub cleanly.
+    pc.publish(NEW)
+    text = pc.install(shell)
+    check(f"Installed verified Lyot {NEW} in {pc.bin}\n" in text and pc.bins()[0].is_file() and not server.exists(),
+          "0.2.0+ installer removes lyot-server stub on next update", text)
+    receipt = json.loads((pc.bin / RECEIPT).read_bytes())
+    check(receipt["version"] == NEW and set(receipt["hashes"]) == {BINS[0]},
+          "0.2.1 receipt records lyot only", receipt)
+
+    text = pc.install(shell, uninstall)
+    check("Lyot uninstalled." in text and not pc.bins()[0].exists(), "cleaned up compat test", text)
+
+
 def inside_powershell_7(pc):
     """An agent that runs in PowerShell 7 and starts Windows PowerShell hands on the module folders of version 7."""
     print("--- powershell, started by a program inside pwsh", flush=True)
@@ -529,7 +598,7 @@ def inside_powershell_7(pc):
         # Not a check of Lyot. It says whether this machine still has the problem.
         print("     Get-Acl", pc.run("try { [void](Get-Acl . -ErrorAction Stop); 'loads here' } catch { 'cannot load here' }", "powershell", ok=None).strip(), flush=True)
         text = pc.install("powershell")
-        check(f"Installed verified Lyot {OLD} in {pc.bin} (lyot and lyot-server)\n" in text and all(b.is_file() for b in pc.bins()), "installed", text)
+        check(f"Installed verified Lyot {OLD} in {pc.bin}\n" in text and all(b.is_file() for b in pc.bins()), "installed", text)
         text = pc.install("powershell", "-Uninstall")
         check("Lyot uninstalled." in text and not pc.bin.exists(), "removed", text)
     finally:
@@ -547,9 +616,11 @@ def main():
         try:
             pc = Computer(Path(tmp).resolve(), Path(given[0]).resolve())
             path = UserPath() if WINDOWS else None
-            for shell in ("powershell", "pwsh") if WINDOWS else ("sh", "bash", "zsh"):
-                if shutil.which(shell):
-                    journey(pc, shell, path, "--offline" not in sys.argv)
+            shells = [s for s in (("powershell", "pwsh") if WINDOWS else ("sh", "bash", "zsh")) if shutil.which(s)]
+            for shell in shells:
+                journey(pc, shell, path, "--offline" not in sys.argv)
+            if shells:
+                compat_v017(pc, shells[0])
             if WINDOWS and shutil.which("pwsh"):
                 inside_powershell_7(pc)
         finally:

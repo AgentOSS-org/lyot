@@ -4,6 +4,7 @@ mod chat;
 pub mod contract;
 mod costs;
 mod document;
+mod format;
 mod guide;
 mod private;
 mod profile;
@@ -12,9 +13,10 @@ mod schema;
 mod select;
 mod tokens;
 
-pub use costs::{Costs, Field, costs, costs_at, shorten};
+pub use costs::{Costs, Field, costs, costs_as, costs_at, shorten};
 use document::Node;
-pub use guide::{absent, guide, nearest, shell};
+pub use format::{Detected, InputFormat, looks_structured_for_hook};
+pub use guide::{absent, absent_as, guide, guide_as, nearest, shell};
 pub use profile::{NO_CONDITION, NO_SLASH, Profile, unsafe_char, validate};
 use rows::Records;
 use schema::Schema;
@@ -48,11 +50,18 @@ const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const OVERSIZE: &str =
     "Rendered view exceeds 4 MiB. Choose fewer fields with --keep, or a smaller input page.";
 
+fn default_input_format() -> &'static str {
+    "JSON"
+}
+
 /// Exact token counts refer to input and text as UTF-8, with no tool envelope.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Output {
     pub text: String,
     pub format: String,
+    /// Detected or explicit source data format (JSON, JSONL, YAML, XML, TOML, CSV, TSV).
+    #[serde(skip, default = "default_input_format")]
+    pub input_format: &'static str,
     pub input_tokens: usize,
     pub output_tokens: usize,
     pub fields: Vec<String>,
@@ -92,9 +101,14 @@ pub fn tokens(text: &str, tokenizer: &str) -> Result<usize, String> {
 /// Retrieve one exact JSON Pointer from a validated response. A missing
 /// field is distinct from a field whose value is JSON null.
 pub fn extract(input: &str, pointer: &str) -> Result<String, String> {
+    extract_as(input, pointer, InputFormat::Auto)
+}
+
+pub fn extract_as(input: &str, pointer: &str, hint: InputFormat) -> Result<String, String> {
     check_size(input)?;
     profile::check_pointer(pointer)?;
-    let doc = Node::parse(input)?;
+    let norm = format::normalize(input, hint)?;
+    let doc = Node::parse(&norm.json)?;
     let item = doc.at(pointer).ok_or(
         "Field not found. Check the JSON Pointer and use numeric indexes instead of wildcards.",
     )?;
@@ -104,10 +118,19 @@ pub fn extract(input: &str, pointer: &str) -> Result<String, String> {
 /// Whether a field anywhere in this input has this name, with or without a
 /// trailing ?. Input that Lyot refuses has none.
 pub fn mentions(input: &str, name: &str) -> bool {
+    mentions_as(input, name, InputFormat::Auto)
+}
+
+pub fn mentions_as(input: &str, name: &str, hint: InputFormat) -> bool {
     check_size(input).is_ok()
-        && Node::parse(input).is_ok_and(|doc| {
-            select::mentions(&doc, name) || select::mentions(&doc, select::bare(name))
-        })
+        && format::normalize(input, hint)
+            .ok()
+            .and_then(|norm| {
+                Node::parse(&norm.json).ok().map(|doc| {
+                    select::mentions(&doc, name) || select::mentions(&doc, select::bare(name))
+                })
+            })
+            .unwrap_or(false)
 }
 
 /// Render the configured view, returning no text if it cannot fit the budget.
@@ -120,7 +143,17 @@ pub fn guarded(
     profile: &Profile,
     baseline: Option<&contract::Shape>,
 ) -> Result<Output, String> {
-    let request = Request::parse(input, profile)?;
+    guarded_as(input, profile, baseline, InputFormat::Auto)
+}
+
+pub fn guarded_as(
+    input: &str,
+    profile: &Profile,
+    baseline: Option<&contract::Shape>,
+    hint: InputFormat,
+) -> Result<Output, String> {
+    let norm = format::normalize(input, hint)?;
+    let request = Request::parse_parts(input, &norm.json, norm.format.label(), profile)?;
     verify_shape(&request, baseline, true)?;
     request.render_for(profile, baseline.is_some())
 }
@@ -134,7 +167,17 @@ pub fn guarded_unmeasured(
     profile: &Profile,
     baseline: Option<&contract::Shape>,
 ) -> Result<Output, String> {
-    let request = Request::new(input, profile, false)?;
+    guarded_unmeasured_as(input, profile, baseline, InputFormat::Auto)
+}
+
+pub fn guarded_unmeasured_as(
+    input: &str,
+    profile: &Profile,
+    baseline: Option<&contract::Shape>,
+    hint: InputFormat,
+) -> Result<Output, String> {
+    let norm = format::normalize(input, hint)?;
+    let request = Request::new(input, &norm.json, norm.format.label(), profile, false)?;
     verify_shape(&request, baseline, true)?;
     request.render_for(profile, baseline.is_some())
 }
@@ -233,8 +276,19 @@ pub fn present(
     baseline: Option<&contract::Shape>,
     introduce: bool,
 ) -> Result<(Output, bool), String> {
+    present_as(input, profile, baseline, introduce, InputFormat::Auto)
+}
+
+pub fn present_as(
+    input: &str,
+    profile: &Profile,
+    baseline: Option<&contract::Shape>,
+    introduce: bool,
+    hint: InputFormat,
+) -> Result<(Output, bool), String> {
     const NOTICE: &str = "\n[Lyot may hide fields. Use `lyot more` to inspect or tune.]";
-    let request = Request::parse(input, profile)?;
+    let norm = format::normalize(input, hint)?;
+    let request = Request::parse_parts(input, &norm.json, norm.format.label(), profile)?;
     verify_shape(&request, baseline, false)?;
     // The host shows errors to people who may not see the names of fields.
     let mut view = request.render_for(profile, true).map_err(|e| {
@@ -277,8 +331,17 @@ pub fn present(
 
 /// Refuse to infer a row contract from an empty result set.
 pub fn learn_shape(input: &str, p: &Profile) -> Result<contract::Shape, String> {
+    learn_shape_as(input, p, InputFormat::Auto)
+}
+
+pub fn learn_shape_as(
+    input: &str,
+    p: &Profile,
+    hint: InputFormat,
+) -> Result<contract::Shape, String> {
     check_size(input)?;
-    let doc = Node::parse(input)?;
+    let norm = format::normalize(input, hint)?;
+    let doc = Node::parse(&norm.json)?;
     if matches!(doc.at(&p.rows),Some(Node::Array(rows)) if rows.is_empty()) {
         return Err("Cannot learn from empty rows. Use a trusted sample with records.".into());
     }
@@ -288,13 +351,27 @@ pub fn learn_shape(input: &str, p: &Profile) -> Result<contract::Shape, String> 
 /// Preview the same omission checks without requiring the proposed shape
 /// to match the currently pinned baseline.
 pub fn preview_guarded(input: &str, p: &Profile) -> Result<Output, String> {
-    Request::parse(input, p)?.render_for(p, true)
+    preview_guarded_as(input, p, InputFormat::Auto)
+}
+
+pub fn preview_guarded_as(input: &str, p: &Profile, hint: InputFormat) -> Result<Output, String> {
+    let norm = format::normalize(input, hint)?;
+    Request::parse_parts(input, &norm.json, norm.format.label(), p)?.render_for(p, true)
 }
 
 /// Measure valid representations of the same selection. Strict field rules and
 /// token limits stay in effect. Never retry a failed projection with broader rules.
 pub fn benchmark(input: &str, profile: &Profile) -> Result<Vec<Output>, String> {
-    let request = Request::parse(input, profile)?;
+    benchmark_as(input, profile, InputFormat::Auto)
+}
+
+pub fn benchmark_as(
+    input: &str,
+    profile: &Profile,
+    hint: InputFormat,
+) -> Result<Vec<Output>, String> {
+    let norm = format::normalize(input, hint)?;
+    let request = Request::parse_parts(input, &norm.json, norm.format.label(), profile)?;
     let mut views = vec![request.render_for(profile, false)?];
     if profile.format == "chat" && !profile.keep.is_empty() {
         return Ok(views);
@@ -316,6 +393,7 @@ pub fn benchmark(input: &str, profile: &Profile) -> Result<Vec<Output>, String> 
 
 struct Request<'a> {
     input: &'a str,
+    input_format: &'static str,
     doc: Node<'a>,
     tokenizer: Tokenizer,
     /// Nothing if no caller will read it.
@@ -323,24 +401,37 @@ struct Request<'a> {
 }
 
 impl<'a> Request<'a> {
-    fn parse(input: &'a str, p: &Profile) -> Result<Self, String> {
-        Self::new(input, p, true)
+    fn parse_parts(
+        raw: &'a str,
+        json: &'a str,
+        input_format: &'static str,
+        p: &Profile,
+    ) -> Result<Self, String> {
+        Self::new(raw, json, input_format, p, true)
     }
 
-    fn new(input: &'a str, p: &Profile, measured: bool) -> Result<Self, String> {
+    fn new(
+        raw: &'a str,
+        json: &'a str,
+        input_format: &'static str,
+        p: &Profile,
+        measured: bool,
+    ) -> Result<Self, String> {
         validate(p)?;
-        check_size(input)?;
-        let doc = Node::parse(input)?;
+        check_size(raw)?;
+        check_size(json)?;
+        let doc = Node::parse(json)?;
         let tokenizer = Tokenizer::named(&p.tokenizer);
         let input_tokens = if measured {
-            Some(tokenizer.count(input)?)
+            Some(tokenizer.count(raw)?)
         } else {
             None
         };
         Ok(Self {
             doc,
             tokenizer,
-            input,
+            input: raw,
+            input_format,
             input_tokens,
         })
     }
@@ -460,6 +551,7 @@ impl<'a> Request<'a> {
         Ok(Output {
             text,
             format: format.into(),
+            input_format: self.input_format,
             input_tokens: self.input_tokens.unwrap_or(0),
             output_tokens,
             fields: schema.fields.into_iter().collect(),

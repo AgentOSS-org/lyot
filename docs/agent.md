@@ -1,6 +1,6 @@
 # Use Lyot with your coding agent
 
-There are two ways to connect an agent. **Start with the skill.** It teaches the agent when to filter JSON and works in any host that supports [agent skills](https://agentskills.io). A hook for [Claude Code](#connect-claude-code) or [OpenCode](#connect-opencode) goes further and filters the commands you choose without the agent asking.
+There are two ways to connect an agent. **Start with the hook or the skill.** `lyot hook install` intercepts oversized structured outputs (JSON, JSONL, YAML, XML, TOML, CSV) in [Claude Code](#connect-claude-code) automatically. `lyot skill install` teaches any host that supports [agent skills](https://agentskills.io) when and how to filter structured data with `lyot`.
 
 ## Add the skill
 
@@ -118,7 +118,27 @@ Lyot measures the entire string after adding the hint. It sends the hint only wh
 
 ## Connect Claude Code
 
-The hook runs after a command or MCP tool you name and gives Claude the filtered result. You need Node.js 18 or newer and the `integrations` folder from a source checkout or the client bundle. Use it only for tools whose complete original output is already allowed in the conversation. It is an optimization, not an access control.
+### Zero-config automatic hook (recommended)
+
+Install Lyot's native `PostToolUse` hook with one command (no Node.js, no route config, and no pre-saved profiles required):
+
+```sh
+lyot hook install
+```
+
+This adds a `PostToolUse` entry to `~/.claude/settings.json` (or `.claude/settings.local.json` with `--project`) while preserving all existing settings and other hooks. Start a new Claude Code session to activate it.
+
+- Small or non-structured outputs (plain logs, `git diff`, HTML), failed/interrupted commands, and `lyot` commands themselves are skipped untouched.
+- Any valid JSON, JSONL, YAML, XML, TOML, CSV, or TSV output from `Bash`, `PowerShell`, or `mcp__*` at or above `2,500` tokens (change with `--min-tokens N` or `LYOT_HOOK_MIN_TOKENS`) is cached locally for 1 hour (change with `--cache-hours H` or `LYOT_CACHE_HOURS`) and replaced in Claude's context with a compact field-cost card.
+- Claude then reads only the fields it needs for the current task via `lyot replay <id> --rows ... --keep ...`, `lyot show <id> /pointer`, or `lyot raw <id>`, without re-running the upstream command.
+- Outputs over ~30 KB that Claude Code truncates to a file (`persistedOutputPath`) are read cleanly from disk, including payloads larger than the 2 MiB SQLite cache limit.
+- Check status with `lyot hook status`, see total saved tokens with `lyot stats`, and remove it cleanly with `lyot hook uninstall`.
+
+If `LYOT_ROUTES` is set in the environment, `lyot hook claude` also honors explicit command-to-profile routes first before falling back to auto-guard mode.
+
+### Manual Node.js routed hook (legacy / explicit routes only)
+
+The Node.js hook runs after a command or MCP tool you name and gives Claude the filtered result. You need Node.js 18 or newer and the `integrations` folder from a source checkout or the client bundle. Use it only for tools whose complete original output is already allowed in the conversation. It is an optimization, not an access control.
 
 1. Save a filter for the command.
 

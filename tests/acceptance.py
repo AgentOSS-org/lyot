@@ -1,19 +1,13 @@
-"""Exercise the real Linux binaries in a private temporary workspace."""
-from contextlib import contextmanager
-from http.client import HTTPConnection
+"""Exercise the real Linux binary in a private temporary workspace."""
 import json
-import os
 from pathlib import Path
-import signal
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlsplit
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
 EXE=Path(sys.argv.pop()).resolve() if len(sys.argv)>1 else ROOT/'target/release/lyot'
-SERVER=EXE.with_name("lyot-server")
 INBOX=(ROOT/'examples/inbox.json').read_bytes()
 CHECKS=(ROOT/'examples/checks.json').read_bytes()
 
@@ -39,8 +33,6 @@ class TestLyot(unittest.TestCase):
     def test_offline(self):
         self.assertTrue(self.read('doctor')['ok'])
         self.assertEqual(self.read('doctor')['role'], 'client')
-        server=json.loads(subprocess.check_output([SERVER,'doctor','--json'],env=self.env,cwd=self.root,timeout=12))
-        self.assertTrue(server['ok'] and server['dashboard'])
         self.assertIn(b'name: lyot',self.run_cli('skill').stdout)
         self.assertIn(b'lyot run',self.run_cli('--help').stdout)
         o=self.read('--stateless',data=INBOX)['output']
@@ -159,99 +151,5 @@ class TestLyot(unittest.TestCase):
         self.assertEqual(self.read('stats')['runs'],1)
         self.read('clear','--yes')
         self.assertEqual(self.read('history'),[])
-
-    @contextmanager
-    def service(self,command):
-        with subprocess.Popen([SERVER,command],env=self.env,cwd=self.root,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as process:
-            try:
-                u=urlsplit(process.stdout.readline().strip())
-                self.assertEqual(u.hostname,'127.0.0.1')
-                yield u
-            finally:
-                process.send_signal(signal.SIGTERM)
-                try: process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    raise
-
-    def request(self,url,method,path,headers=None,body=None):
-        conn=HTTPConnection(url.netloc,timeout=8)
-        try:
-            conn.request(method,path,body,headers or {})
-            r=conn.getresponse()
-            return r.status,r.headers,r.read()
-        finally: conn.close()
-
-    def test_loopback(self):
-        with self.service('ui') as url:
-            hdr={'Origin':'http://'+url.netloc,'Content-Type':'application/json','X-Lyot':'1'}
-            def api(name,body,extra=None):
-                return self.request(url,'POST','/api/'+name,{**hdr,**(extra or {})},json.dumps(body))
-            self.assertEqual(api('trend',{"source":"inbox"})[0],401)
-            self.assertEqual(api('usage',{})[0],401)
-            self.assertEqual(self.request(url,'GET','/',{'Host':'invalid.test'})[0],403)
-            self.assertFalse(url.query)
-            self.assertTrue(url.fragment.startswith('key='))
-            alias = {'Host': 'localhost:' + str(url.port)}
-            status,h,_=self.request(url,'GET','/',alias)
-            self.assertEqual(status,307)
-            self.assertEqual(h['Location'],hdr['Origin']+'/')
-            self.assertEqual(api('usage',{},alias)[0],403)
-            self.assertEqual(self.request(url,'GET','/',{'Host':'localhost:1'})[0],403)
-            status,h,body=self.request(url,'GET','/',{'Sec-Purpose':'prefetch'})
-            self.assertEqual(status,200)
-            self.assertNotIn('Set-Cookie',h)
-            self.assertNotIn(url.fragment[4:].encode(),body)
-            claim={'X-Lyot-Key':url.fragment[4:]}
-            for origin in ('https://invalid.test', 'null', ''):
-                self.assertEqual(api('session',{},dict(claim,Origin=origin))[0],403)
-            self.assertEqual(api('session',{},dict(claim,**alias))[0],403)
-            self.assertEqual(api('session',{}, {'X-Lyot-Key':'invalid'})[0],401)
-            self.assertEqual(self.request(url,'GET','/api/session',claim)[0],403)
-            status,h,_=api('session',{},claim)
-            self.assertEqual(status,204)
-            self.assertIn('HttpOnly',h['Set-Cookie'])
-            self.assertIn('SameSite=Strict',h['Set-Cookie'])
-            self.assertIn('Path=/api',h['Set-Cookie'])
-            self.assertEqual(api('session',{},claim)[0],401)
-            self.assertEqual(api('trend',{"source":"inbox"})[0],401)
-            self.assertEqual(api('usage',{})[0],401)
-            hdr['Cookie']=h['Set-Cookie'].split(';')[0]
-            self.assertEqual(api('usage',{},dict(Origin='https://invalid.test'))[0],403)
-            self.assertEqual(api('clear',{}, {'X-Lyot':'0'})[0],403)
-            self.assertEqual(self.request(url,'GET','/api/identity')[0],200)
-            self.assertEqual(api('usage',{'limit':101})[0],400)
-            for private in ('state','get','record','history','replay','clear','run','save'):
-                self.assertEqual(api(private,{})[0],404)
-            self.read("--source","inbox",data=INBOX)
-            status,_,body=api('usage',{})
-            self.assertEqual(status,200)
-            overview=json.loads(body)
-            self.assertTrue(overview["local"])
-            self.assertNotIn("history", overview)
-            self.assertEqual(overview["totals"]["calls"],1)
-            self.assertEqual(overview["rows"][0]["name"],"inbox")
-            status,_,body=api("trend",{"source":"inbox","days":7})
-            self.assertEqual(status,200)
-            self.assertEqual(len(json.loads(body)["points"]),7)
-            self.assertEqual(json.loads(body)["points"][-1]["calls"],1)
-            self.assertNotIn(b"@build",body)
-
-    def test_site_privacy(self):
-        with self.service('site') as url:
-            self.assertEqual(self.request(url,'GET','/pricing')[0],404)
-            route='/api/interest'
-            headers={'Origin':'http://'+url.netloc,'Content-Type':'application/x-www-form-urlencoded'}
-            sample='email=demo%40example.test'
-            self.assertEqual(self.request(url,'POST',route,{},sample)[0],403)
-            for invalid in ['email=wrong%40example.test',sample+'&product=elsewhere']:
-                self.assertEqual(self.request(url,'POST',route,headers,invalid)[0],400)
-            r=self.request(url,'POST',route,headers,sample)
-            self.assertEqual(r[0],200)
-            self.assertEqual(self.request(url,'POST',route,headers,sample)[2],r[2])
-            self.assertEqual(self.request(url,'POST',route+'/confirm',headers,'token=bad')[0],400)
-            for _ in range(10):r=self.request(url,'POST',route,headers,sample)
-            self.assertEqual(r[0],429)
-        self.assertFalse(self.db.exists())
 
 if __name__=='__main__':unittest.main(verbosity=2)

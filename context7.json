@@ -1,15 +1,16 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "Lyot",
-  "description": "Local Rust CLI and optional self-hosted team server that X-rays JSON token cost for AI coding agents, keeps only chosen fields, saves and shares filters, and exits with an error when an expected field goes missing.",
+  "description": "Local Rust CLI that shows what JSON, JSONL, YAML, XML, TOML, CSV and TSV cost coding agents, keeps only chosen fields, hooks Claude Code in one command, tracks local token savings, and exits with an error when an expected field goes missing.",
   "rules": [
-    "Run `cmd | lyot try` or `lyot try file.json` first on unfamiliar JSON to see per-field o200k_base token costs and a ready-to-paste filter command. `lyot try` prints field names, never values, and saves nothing.",
-    "Filter JSON with `--rows /pointer` (JSON Pointer, not JSONPath `$.items`), `--keep a,b,nested.field,'optional?'`, `--where 'status!=passed'`, `--retain top_key`, and `--format table|compact|json`.",
-    "Append `--save NAME` to any working filter command to save it immediately, then invoke it later with `cmd | lyot NAME`. Use `lyot undo NAME` to roll back a saved profile change.",
+    "Run `cmd | lyot try` or `lyot try file.json` first on unfamiliar JSON, JSONL, YAML, XML, TOML, CSV or TSV to see per-field o200k_base token costs and a ready-to-paste filter command. `lyot try` prints field names, never values, and saves nothing.",
+    "Filter structured data with `--rows /pointer` (JSON Pointer, not JSONPath `$.items`), `--keep a,b,nested.field,'optional?'`, `--where 'status!=passed'`, `--retain top_key`, `--input FORMAT`, and `--format table|compact|json`. Pass files directly without `<` redirection.",
+    "For XML files, address attributes with `@name` (for example `failure.@message?`) and mixed element text with `#text`. External entities (XXE) are disabled and YAML alias expansion is bounded.",
+    "Append `--save NAME` to any working filter command to save it immediately, then invoke it later with `lyot NAME file.json` or `cmd | lyot NAME`. Use `lyot undo NAME` to roll back a saved profile change, and `lyot profile export` / `lyot profile import` to share rules via Git.",
     "Use `--keep 'field?'` or `--where 'field?=value'` for sparse fields that may be absent from some records; without `?`, a missing field stops with `E_INVALID` (exit code 2) and suggests close matches.",
-    "Always pass `--stateless` for one-off exploratory commands that should not read or write local profiles or history, and `--stats` to print token savings on stderr separately from filtered JSON on stdout.",
-    "Use `lyot skill install` to install the built-in 416-token agent guide for Claude Code, Codex, OpenCode, Cursor, Gemini CLI, and Antigravity. Use `lyot run -- cmd args` with optional `--show-stderr` to capture child exit codes.",
-    "For teams, run `lyot-server team user add <handle> --role admin` and `lyot-server team start` (with `status`, `logs`, `stop`) to host the web review console in the background; agents propose filter updates with `lyot team propose` and teammates sync approved versions with `lyot team sync`.",
-    "Prefer `jq` for arithmetic, sorting, or one-off transforms on familiar JSON; prefer Lyot when an AI agent needs token budgeting, saved/shared filters, and loud schema-drift errors."
+    "Always pass `--stateless` for one-off exploratory commands that should not read or write local profiles or history, and `--stats` to print token savings on stderr separately from filtered output on stdout.",
+    "Run `lyot hook install` to add a native Rust Claude Code PostToolUse hook that caches structured outputs >= 2,500 tokens locally for 1 hour and hands Claude a compact field-cost card (`lyot replay ID --keep ...`, `lyot show ID /ptr`, `lyot raw ID`).",
+    "Run `lyot setup` (or `lyot skill install`) to configure the Claude Code hook and built-in 426-token agent skill for Claude Code, Codex, OpenCode, Cursor, Gemini CLI, and Antigravity. Check lifetime and per-format savings with `lyot stats` and export a shareable PNG proof card with `lyot stats --save`.",
+    "Prefer `jq` or `yq` for arithmetic, sorting, or one-off transforms on familiar data; prefer Lyot when an AI agent needs token budgeting across seven structured formats, automatic Claude Code interception, and loud schema-drift errors."
   ]
 }

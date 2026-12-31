@@ -103,7 +103,7 @@ fn a_guessed_option_is_named_with_the_one_to_use() {
         ),
         (
             "--file",
-            "Redirect files with < FILE, or use lyot try FILE.",
+            "Pass the file directly (lyot --keep a,b FILE), or use lyot try FILE.",
         ),
     ] {
         let said = format!("Unknown option \"{option}\". {hint}");
@@ -127,8 +127,8 @@ fn a_guessed_option_is_named_with_the_one_to_use() {
 #[test]
 fn a_hint_never_names_an_option_that_the_command_lacks() {
     let lab = Lab::new();
-    let error = lab.refused(&["team", "approve", "4", "--filter", "x"], "", 2);
-    let said = "Unknown option \"--filter\". Run lyot team approve --help to see options.";
+    let error = lab.refused(&["profile", "show", "ci", "--filter", "x"], "", 2);
+    let said = "Unknown option \"--filter\". Run lyot profile show --help to see options.";
     assert!(error.contains(said), "{error}");
     assert!(!error.contains("--where"), "{error}");
     let error = lab.refused(&["run", "--save", "x", "--", "cat"], "", 2);
@@ -387,6 +387,7 @@ fn no_filter_takes_the_name_of_a_command() {
         "run",
         "demo",
         "hello",
+        "setup",
         "stats",
         "usage",
         "history",
@@ -406,7 +407,7 @@ fn no_filter_takes_the_name_of_a_command() {
         "undo",
         "reset",
         "schema",
-        "team",
+        "hook",
         "skill",
         "settings",
         "present",
@@ -414,7 +415,6 @@ fn no_filter_takes_the_name_of_a_command() {
         "upgrade",
         "version",
         "help",
-        "ui",
     ] {
         let said = format!(
             "E_INVALID  \"{name}\" is a Lyot command. Choose another name, such as {name}-json.\n"
@@ -449,28 +449,26 @@ fn no_filter_takes_the_name_of_a_command() {
 }
 
 #[test]
-fn a_file_name_gets_a_command_to_run_in_either_order() {
+fn a_file_name_filters_directly_with_options_and_refuses_bare() {
     let lab = Lab::new();
     for name in ["runs.json", "a b.json"] {
         fs::write(lab.root.join(name), RUNS).unwrap();
     }
-    for name in ["./runs.json", "runs.json"] {
-        let wanted = read("lyot --rows /runs --keep id --where 'status!=ok'", name);
-        let view = ["--rows", "/runs", "--keep", "id", "--where", "status!=ok"];
+    let view = ["--rows", "/runs", "--keep", "id", "--where", "status!=ok"];
+    for name in ["./runs.json", "runs.json", "./a b.json"] {
         for args in [[&[name], &view[..]].concat(), [&view[..], &[name]].concat()] {
-            let error = lab.refused(&args, "", 4);
-            let said = format!("No saved filter \"{name}\", but that file exists.");
-            assert!(error.contains(&said), "{args:?}: {error}");
-            let said = format!("Try: lyot try {name} or {wanted}\n");
-            assert!(error.ends_with(&said), "{args:?}: {error}");
+            let out = lab.ok(&args, "");
+            assert!(out.contains('8') && !out.contains('7'), "{args:?}: {out}");
         }
     }
-    let error = lab.refused(&["./a b.json", "--stateless", "--keep", "id"], "", 4);
+    // Without filter options, a bare filename refuses safely instead of dumping everything.
+    let bare = lab.refused(&["runs.json"], "", 4);
     assert!(
-        error.contains(&read("lyot --stateless --keep id", "'./a b.json'")),
-        "{error}"
+        bare.contains("No saved filter \"runs.json\", but that file exists."),
+        "{bare}"
     );
-    // With input on stdin a plain name is still a label.
+    assert!(bare.contains("lyot try runs.json"), "{bare}");
+    // With input on stdin a plain name before options is still a label.
     assert!(
         lab.ok(&["runs.json", "--rows", "/runs", "--keep", "id"], RUNS)
             .contains('7')
@@ -925,9 +923,9 @@ fn a_guard_names_what_it_would_hide_and_how_to_keep_it() {
     assert!(error.contains("--retain total,storage\n"), "{error}");
     // The host hook does not name fields.
     let input = r#"[{"id":1,"x":2}]"#;
-    lab.ok(&["profile", "update", "hook", "--keep", "id"], "");
-    lab.ok(&["present", "hook"], input);
-    let error = lab.refused(&["present", "hook"], r#"[{"id":1,"error":"canary"}]"#, 2);
+    lab.ok(&["profile", "update", "routed", "--keep", "id"], "");
+    lab.ok(&["present", "routed"], input);
+    let error = lab.refused(&["present", "routed"], r#"[{"id":1,"error":"canary"}]"#, 2);
     assert!(
         !error.contains('"') && error.contains("Review --retain"),
         "{error}"

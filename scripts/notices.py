@@ -13,7 +13,7 @@ targets=['x86_64-unknown-linux-gnu','aarch64-unknown-linux-gnu','aarch64-apple-d
 cmd=['cargo','metadata','--locked','--offline','--format-version','1']
 for target in targets:cmd+=['--filter-platform',target]
 packages=json.loads(subprocess.check_output(cmd,cwd=root))['packages']
-parts=['Lyot dependency notices\n\nLinux, macOS and Windows Cargo resolution, including build and test dependencies, plus frontend components.\n']
+parts=['Lyot dependency notices\n\nLinux, macOS and Windows Cargo resolution, including build and test dependencies.\n']
 def add(title, files):
     if not files:
         raise SystemExit(f"Missing license text for {title}")
@@ -23,7 +23,7 @@ def add(title, files):
 for item in packages:
     if item['source'] is None:continue
     path=Path(item['manifest_path']).parent
-    files=sorted(f for f in path.iterdir() if f.is_file() and f.name.upper().startswith(('LICENSE','COPYING','NOTICE','UNLICENSE')))
+    files=sorted(f for f in path.iterdir() if f.is_file() and (f.name.upper().startswith(('LICENSE','COPYING','NOTICE','UNLICENSE')) or f.name.upper().endswith(('-LICENSE','_LICENSE'))))
     if item['name']=='tiktoken-rs':
         files=sorted((root/'licenses').glob('tiktoken*.txt'))
     # Tear keeps one MIT license at the root of its pinned Git workspace.
@@ -36,6 +36,5 @@ for item in packages:
             raise SystemExit(f"Review the workspace license for {item['name']} at {TEAR_REV}")
         files.append(license_path)
     add(item['name']+' '+item['version']+' · '+item['license'],files)
-add("Instrument Sans · SIL Open Font License", [root/"team-web/InstrumentSans-OFL.txt"])
 add("Martian Mono · SIL Open Font License", [root/"licenses/OFL-MartianMono.txt"])
 (root/'THIRD_PARTY_LICENSES').write_text(''.join(parts))

@@ -125,11 +125,11 @@ fn a_file_in_place_of_a_filter_says_how_to_read_it() {
         lab.refused(&["sub/a b.json"], 4)
             .contains("lyot try 'sub/a b.json'")
     );
-    assert!(
-        lab.refused(&["--keep", "name", "c.json"], 4)
-            .contains("lyot try c.json")
-    );
-    // Before the options it is a label, even for a file of that name.
+    // With filter flags, passing an existing JSON file reads and filters it directly.
+    fs::write(lab.root.join("checks.json"), CHECKS).unwrap();
+    let direct = lab.ok(&["--rows", "/checks", "--keep", "name", "checks.json"]);
+    assert!(direct.contains("lint"), "{direct}");
+    // Before the options with piped stdin, it is still a label even if a file shares the name.
     let labelled = lab.ok(&["c.json", "--rows", "/checks", "--keep", "name"]);
     assert!(labelled.contains("lint"), "{labelled}");
     // Neither a folder nor a missing file, and a saved filter comes first.
@@ -165,8 +165,8 @@ fn help_and_version_work_as_words() {
     assert_eq!(lab.ok(&["version"]), lab.ok(&["--version"]));
     assert_eq!(lab.ok(&["help", "try"]), lab.ok(&["try", "--help"]));
     assert_eq!(
-        lab.ok(&["help", "team", "sync"]),
-        lab.ok(&["team", "sync", "--help"])
+        lab.ok(&["help", "profile", "update"]),
+        lab.ok(&["profile", "update", "--help"])
     );
     let error = lab.refused(&["help", "tyr"], 2);
     assert!(error.contains("Did you mean try?"), "{error}");
@@ -181,7 +181,7 @@ fn help_and_version_create_no_files() {
     for args in [
         &["help"][..],
         &["help", "try"],
-        &["help", "team", "sync"],
+        &["help", "profile", "update"],
         &["version"],
         &["version", "--json"],
         &["--help"],
@@ -204,18 +204,13 @@ fn a_number_or_an_option_that_does_not_fit_says_why() {
         (&["settings"], "--retention-hours", true),
         (&["usage"], "--offset", true),
         (&["profile", "list"], "--offset", true),
-        (&["team", "state"], "--offset", true),
-        (&["team", "status"], "--offset", true),
         (&[], "--max-tokens", false),
         (&["history"], "--limit", false),
         (&["search", "x"], "--limit", false),
         (&["usage"], "--limit", false),
         (&["profile", "list"], "--limit", false),
-        (&["team", "state"], "--limit", false),
-        (&["team", "status"], "--limit", false),
         (&["settings", "--yes"], "--max-entries", false),
         (&["run"], "--timeout", false),
-        (&["team", "join"], "--port", false),
     ] {
         let given = |value: &str| {
             let option = format!("{flag}={value}");

@@ -179,12 +179,16 @@ class Terminal(unittest.TestCase):
         self.assertIn("3 records at /failures.", text)
         self.assertIn("You decide what matters.", text)
         for args, data, hint in (((), b"<html>", "--json or -o json"), ((), b" ", "No JSON on stdin"),
-                                 ((), b'{"a":1}\n{"a":2}\n', "jq -s"),
                                  ((), b" " * (64 << 20) + b"{}", "--limit 20")):
             result = subprocess.run([BIN, "try", *args], env=self.env, input=data,
                                     capture_output=True, timeout=30)
             self.assertEqual((result.returncode, result.stdout), (2, b""))
             self.assertIn(hint, result.stderr.decode())
+        # JSONL is supported natively without piping through jq -s.
+        jsonl = subprocess.run([BIN, "try"], env=self.env, input=b'{"a":1}\n{"a":2}\n',
+                               capture_output=True, timeout=30)
+        self.assertEqual(jsonl.returncode, 0, jsonl.stderr.decode())
+        self.assertIn("2 records (JSONL).", jsonl.stdout.decode())
         # Typed without a pipe, it answers instead of waiting for input.
         for args in (("try",), ("try", "-")):
             self.assertIn("your-command | lyot try", self.screen(*args, status=2))
@@ -200,6 +204,9 @@ class Terminal(unittest.TestCase):
         self.fill()
         text = self.screen("stats")
         self.assertIn("17,592 tokens kept out of context · 99.7% less · 2 calls", text)
+        self.assertIn("FORMAT", text)
+        self.assertIn("JSON", text)
+        self.assertIn("lyot stats --save", text)
         for private in (SOURCE, "acme", "job", "error", "failures", "checkout", str(self.root)):
             self.assertNotIn(private, text)
 
@@ -218,8 +225,15 @@ class Terminal(unittest.TestCase):
         # An agent that captures the demo sees the same comparison as a person.
         self.assertIn("294x less to read.", self.pipe("demo"))
         self.assertNotIn("\x1b", self.pipe("demo"))
-        self.assertEqual(self.pipe("stats"), '{\n  "runs": 2,\n  "input_tokens": 17652,\n'
-                         '  "output_tokens": 60,\n  "cached": 0\n}\n')
+        piped = json.loads(self.pipe("stats"))
+        self.assertEqual(piped["runs"], 2)
+        self.assertEqual(piped["input_tokens"], 17652)
+        self.assertEqual(piped["output_tokens"], 60)
+        self.assertEqual(piped["cached"], 0)
+        self.assertEqual(piped["saved_tokens"], 17592)
+        self.assertEqual(piped["reduction"], "99.7%")
+        self.assertEqual(piped["all_time"], {"calls": 2, "input": 17652, "output": 60})
+        self.assertEqual(piped["by_format"], [{"format": "JSON", "calls": 2, "input": 17652, "output": 60}])
         self.assertEqual(self.pipe("stats", "--json"), self.screen("stats", "--json"))
         self.assertEqual(self.pipe("usage"), "2 calls · 17652 original → 60 filtered · 17592 saved\n"
                          f"NAME  CALLS  ORIGINAL  FILTERED\n{SOURCE}  2  17652  60\n"

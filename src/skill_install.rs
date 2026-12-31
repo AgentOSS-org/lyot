@@ -25,6 +25,8 @@ const PUBLISHED: &[&str] = &[
     "12429d282fd16ccc75136a877a9e03a91a7d9d5463b104d6506f0ac9b4faf99c", // 0.1.5
     "51c40e5a13e6e7ba4dab6fde92fa46483335e15811875218215e488906d57c89",
     "bce15dccd6c5ca49325ed55e4cbc2fcb70590b9201f6009351c3b51008f48e4a", // 0.1.6
+    "2e336cac5fd9704f9832325cc0d5f0a3965a0b9776d67088bf9016e06c9f2a08", // 0.2.0-pre
+    "ef6c7a0de71dfd1b2923aa0464d6d93408944c21518baeac61d8dcb2d89c3115", // 0.2.0
 ];
 /// Far above any guide. A larger file is somebody's own.
 const LIMIT: u64 = 1024 * 1024;
@@ -179,8 +181,17 @@ fn plain(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 fn published(text: &str) -> bool {
-    let digest = format!("{:x}", Sha256::digest(plain(text)));
+    let digest = hex(&Sha256::digest(plain(text)));
     PUBLISHED.contains(&digest.as_str())
 }
 
@@ -280,6 +291,94 @@ fn refuse(first: &str, targets: &[Target], state: State, hint: &str) -> Result<(
         return Ok(());
     }
     Err(format!("{first}\n{}\n{hint}", paths.join("\n")))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Summary {
+    Installed,
+    Outdated,
+    Customized,
+    Absent,
+    Blocked,
+}
+
+impl Summary {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Installed => "installed",
+            Self::Outdated => "outdated",
+            Self::Customized => "customized",
+            Self::Absent => "absent",
+            Self::Blocked => "blocked",
+        }
+    }
+}
+
+/// Inspect user-level skill folders without writing anything.
+pub fn summary(guide: &str) -> Result<Summary, String> {
+    let guide = plain(guide);
+    let base = home()?;
+    let place = Place {
+        agent: Vec::new(),
+        project: false,
+    };
+    let mut states = Vec::new();
+    for (folder, _) in folders(&place, &base) {
+        states.push(inspect(&base, folder, &guide, false)?);
+    }
+    if states.contains(&State::Blocked) {
+        Ok(Summary::Blocked)
+    } else if states.contains(&State::Customized) {
+        Ok(Summary::Customized)
+    } else if !states.is_empty() && states.iter().all(|s| *s == State::Installed) {
+        Ok(Summary::Installed)
+    } else if states
+        .iter()
+        .any(|s| matches!(s, State::Installed | State::Outdated))
+    {
+        Ok(Summary::Outdated)
+    } else {
+        Ok(Summary::Absent)
+    }
+}
+
+/// Pure read-only detection of installed coding agent config folders in HOME.
+pub fn detected_agents() -> Vec<&'static str> {
+    let Ok(base) = home() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for (rel, label) in [
+        (".claude", "Claude Code"),
+        (".codex", "Codex"),
+        (".config/opencode", "OpenCode"),
+        (".cursor", "Cursor"),
+        (".gemini", "Gemini/Antigravity"),
+    ] {
+        if base.join(rel).is_dir() {
+            found.push(label);
+        }
+    }
+    found
+}
+
+/// Install or uninstall user-level agent skills safely (never overwrites user edits).
+pub fn set_enabled(enable: bool, guide: &str) -> Result<Summary, String> {
+    let change = Change {
+        place: Place {
+            agent: Vec::new(),
+            project: false,
+        },
+        dry_run: false,
+        force: false,
+    };
+    let cmd = if enable {
+        Command::Install(change)
+    } else {
+        Command::Uninstall(change)
+    };
+    execute(&cmd, guide, true)?;
+    summary(guide)
 }
 
 pub fn execute(command: &Command, guide: &str, machine: bool) -> Result<String, String> {
@@ -427,7 +526,7 @@ mod tests {
 
     #[test]
     fn the_guide_is_in_the_published_list() {
-        let digest = format!("{:x}", Sha256::digest(plain(crate::GUIDE)));
+        let digest = hex(&Sha256::digest(plain(crate::GUIDE)));
         assert!(
             published(crate::GUIDE),
             "SKILL.md changed. Add its digest to PUBLISHED, or the next version takes this one for an edited file: {digest}"

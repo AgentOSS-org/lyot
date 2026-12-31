@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a bug in lyot, lyot-server, or the web console
+description: Report a bug in lyot, agent hooks, or the skill guide
 labels: ["bug"]
 body:
   - type: textarea

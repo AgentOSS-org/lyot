@@ -28,7 +28,7 @@ MACHINE = platform.machine()
 ARCHIVE = f"lyot-{'aarch64' if MACHINE == 'arm64' else MACHINE}-{'apple-darwin' if MAC else 'unknown-linux-gnu'}.tar.gz"
 RECEIPT = ".lyot-install.json"
 TAG = "v1.2.3"
-BINS = ("lyot", "lyot-server")
+BINS = ("lyot",)
 
 
 def program(payload, name):
@@ -97,8 +97,8 @@ def purge(root, env, script, dest):
             (data / name).write_bytes(database(b"FK01") if name.endswith("3") else b"rows")
 
     def put(works=True):
-        """Programs with a receipt. The first one writes down how it was called."""
-        programs = dict(zip(BINS, (ran + f"echo \"$@\" >> '{log}'\nexit {0 if works else 1}\n".encode(), ran)))
+        """Installed binary with a receipt. Records how it was called."""
+        programs = {"lyot": ran + f"echo \"$@\" >> '{log}'\nexit {0 if works else 1}\n".encode()}
         for name, body in programs.items():
             (dest / name).write_bytes(body)
             (dest / name).chmod(0o755)
@@ -329,9 +329,9 @@ case "$blocks" in "$(((most + 511) / 512))" | "$(((most + 511) / 1024))" | "$(((
                 body = program(payload, name) if starts else b"#!/bin/sh\nexit 1\n"
                 member.mode = 0o6755
                 member.size = len(body)
-                if link and name == "lyot-server":
+                if link and name == "lyot":
                     member.type = tarfile.SYMTYPE
-                    member.linkname = "lyot"
+                    member.linkname = "other"
                     member.size = 0
                 tar.addfile(member, io.BytesIO(body))
         sha = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -369,13 +369,13 @@ case "$blocks" in "$(((most + 511) / 512))" | "$(((most + 511) / 1024))" | "$(((
     run("reject shared staging config", fail=True, installer=staging)
     config.chmod(0o600)
     subprocess.run(SHELL, input=script.read_bytes(), env=env, check=True)
-    assert (root / ".local/bin/lyot-server").is_file()
+    assert (root / ".local/bin/lyot").is_file()
     print("PASS piped default install")
     text = run("signed latest", "--no-run-demo")
     assert "export PATH='" + str(dest) + "':\"$PATH\"" in text and "demo" not in text, text
     env["PATH"] = str(dest) + os.pathsep + path
     text = run("already on PATH")
-    assert "export PATH" not in text and "| lyot try\n" in text and "  lyot demo\n" in text and "team start" not in text, text
+    assert "export PATH" not in text and "| lyot try\n" in text and "  lyot demo\n" in text and "  lyot stats\n" in text, text
     env["PATH"] = path
     # mkdir -p under umask 002 makes this mode. Only a private group may keep it.
     dest.chmod(0o775)
@@ -409,7 +409,7 @@ case "$blocks" in "$(((most + 511) / 512))" | "$(((most + 511) / 1024))" | "$(((
     assert stat.S_IMODE((dest / ".lyot-install.json").stat().st_mode) == 0o600
     publish(payload=b"new")
     run("pinned replacement", "--version", TAG[1:])
-    assert (dest / "lyot-server").read_bytes() == program(b"new", "lyot-server")
+    assert (dest / "lyot").read_bytes() == program(b"new", "lyot")
     before = snapshot()
     assert run("print latest", "--print-latest") == TAG + "\n" and snapshot() == before
     run("unknown version", "--version", "9.9.9", fail=True)
@@ -432,8 +432,8 @@ case "$blocks" in "$(((most + 511) / 512))" | "$(((most + 511) / 1024))" | "$(((
     run("signed digest disagreement", fail=True)
     publish(slug="another")
     run("wrong product", fail=True)
-    publish(names=("lyot",))
-    run("missing server", fail=True)
+    publish(names=())
+    run("missing binary", fail=True)
     publish(names=(*BINS, "lyot"))
     run("duplicate member", fail=True)
     publish(link=True)
@@ -465,11 +465,11 @@ case "$blocks" in "$(((most + 511) / 512))" | "$(((most + 511) / 1024))" | "$(((
     run("back to the release of this test", "--version", TAG)
     print("PASS an older release list never replaces a newer Lyot")
     publish()
-    server = dest / "lyot-server"
-    server.write_bytes(b"altered")
+    client = dest / "lyot"
+    client.write_bytes(b"altered")
     run("preserve edited binary", "--uninstall", fail=True)
     run("refuse edited binary on update", fail=True)
-    server.write_bytes(program(b"new", "lyot-server"))
+    client.write_bytes(program(b"new", "lyot"))
     data = dest / "user-data"
     data.write_text("keep")
     curl.rename(root / "no-curl")
@@ -482,11 +482,11 @@ case "$blocks" in "$(((most + 511) / 512))" | "$(((most + 511) / 1024))" | "$(((
                        input="#include <unistd.h>\nint main(void) { sleep(60); }")
     else:
         shutil.copy2("/bin/sleep", root / "sleep")
-    os.replace(root / "sleep", server)
-    with subprocess.Popen([server, "60"]) as busy:
-        server.unlink()
-        server.write_bytes(program(b"new", "lyot-server"))
-        server.chmod(0o755)
+    os.replace(root / "sleep", client)
+    with subprocess.Popen([client, "60"]) as busy:
+        client.unlink()
+        client.write_bytes(program(b"new", "lyot"))
+        client.chmod(0o755)
         text = run("offline uninstall", "--uninstall")
         busy.kill()
     assert f"kill {busy.pid}\n" in text and f"rm -r {guide}\n" in text and guide.is_dir(), text
@@ -494,14 +494,14 @@ case "$blocks" in "$(((most + 511) / 512))" | "$(((most + 511) / 1024))" | "$(((
     text = run("repeat uninstall", "--uninstall")
     assert "rm -r" not in text and "kill" not in text, text
     assert list(dest.iterdir()) == [data] and data.read_text() == "keep"
-    server.symlink_to(data)
+    client.symlink_to(data)
     run("destination symlink", "--uninstall", fail=True)
-    server.unlink()
+    client.unlink()
     (root / "no-curl").rename(curl)
 
-    # Receipts written by Lyot 0.1.1 and 0.1.2, whose names came in the order of the archive.
-    for order in (BINS, BINS[::-1]):
-        for name in BINS:
+    # Receipts written by Lyot 0.1.x, including legacy two-binary installs.
+    for order in (("lyot", "lyot-server"), ("lyot-server", "lyot")):
+        for name in order:
             (dest / name).write_bytes(b"earlier " + name.encode())
         hashes = {name: hashlib.sha256(b"earlier " + name.encode()).hexdigest() for name in order}
         (dest / RECEIPT).write_text(json.dumps(dict(version="v0.1.1", hashes=hashes)))
@@ -510,6 +510,23 @@ case "$blocks" in "$(((most + 511) / 512))" | "$(((most + 511) / 1024))" | "$(((
         assert now == dict(version=TAG, hashes={
             name: hashlib.sha256((dest / name).read_bytes()).hexdigest() for name in BINS}), now
         assert (dest / "lyot").read_bytes() == program(b"fixture", "lyot")
+        assert not (dest / "lyot-server").exists()
+
+    # Rollback to 0.1.7 installs both binaries; upgrading to 0.2.0+ skips the archive stub and removes lyot-server.
+    publish(names=("lyot", "lyot-server"), payload=b"legacy017", tag="v0.1.7")
+    run("roll back to 0.1.7 installs both binaries", "--version", "0.1.7")
+    assert (dest / "lyot").read_bytes() == program(b"legacy017", "lyot")
+    assert (dest / "lyot-server").read_bytes() == program(b"legacy017", "lyot-server")
+    now = json.loads((dest / RECEIPT).read_text())
+    assert now["version"] == "v0.1.7" and set(now["hashes"]) == {"lyot", "lyot-server"}, now
+    publish(names=("lyot", "lyot-server"), payload=b"v020stub", tag="v0.2.0")
+    run("upgrade from 0.1.7 to 0.2.0 skips stub and removes lyot-server")
+    assert (dest / "lyot").read_bytes() == program(b"v020stub", "lyot")
+    assert not (dest / "lyot-server").exists()
+    now = json.loads((dest / RECEIPT).read_text())
+    assert now["version"] == "v0.2.0" and set(now["hashes"]) == {"lyot"}, now
+    publish(payload=b"fixture")
+    run("return to fixture tag")
 
     # Stop the replacement at each of its five renames, before and after it. Either nothing changed,
     # or the next run finishes it.
@@ -532,7 +549,7 @@ echo >> {count}
     # Some builds of BusyBox run their own mv and uname, whatever is on the PATH.
     replaceable = subprocess.run([*SHELL, "-c", "mv 2>/dev/null"], env=env).returncode == 7
     publish(payload=b"later")
-    for step in range(1, 6) if replaceable else ():
+    for step in range(1, 5) if replaceable else ():
         before = snapshot()
         for how, code in (("exit 1", 1), ("kill -TERM $PPID", 143), (f'{real} "$@"; kill -INT $PPID', 130),
                           (f'{real} "$@"; kill -HUP $PPID', 129)):

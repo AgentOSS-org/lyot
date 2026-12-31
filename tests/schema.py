@@ -13,8 +13,6 @@ BIN = Path(sys.argv.pop(1)).resolve() if len(sys.argv)>1 else ROOT / 'target/rel
 REPORT = (ROOT/'examples/build-report.json').read_bytes()
 UPDATED = REPORT.replace(b'"error":', b'"message":')
 ROW = {"job":"deploy","error":"down"}
-sys.path.insert(0,str(ROOT/"examples"))
-from team_demo import sandbox
 
 SOURCE = "ci.release"
 TRUSTED = {"failures":[ROW]}
@@ -276,27 +274,6 @@ class Guarded(unittest.TestCase):
             self.assertTrue(report["compatible"],view)
             self.assertIn("smaller_view",report,view)
             self.assertIsNone(report["smaller_view"],view)
-
-    def test_team_never_uploads_the_guard_or_learns_from_sync(self):
-        old=dict(TRUSTED,private_metadata="private-sample-987")
-        new=dict(MOVED,private_metadata="private-sample-987")
-        with sandbox(BIN) as lab:
-            def run(user,*args,data=None,success=True):
-                return lab.run(user,*args,data=json.dumps(data).encode() if data else b"",success=success)
-            run("alice","profile","update",SOURCE,"--rows","/failures","--keep","job,error","--format","table")
-            first=run("alice","schema","learn",SOURCE,data=old)
-            failure=run("alice","team","propose",SOURCE,"--measure",*AGENT,data=new,success=False)
-            self.assertEqual(failure["error"]["code"],"E_DRIFT")
-            run("alice",*REPAIR,*APPLY,data=new)
-            result=run("alice","team","propose",SOURCE,"--measure",*AGENT,data=new)
-            state=run("riley","team","state")
-            for key in ["private_metadata","private-sample-987",first["fingerprint"],"input_schema"]:
-                self.assertNotIn(key,json.dumps(state))
-            self.assertEqual(len(state["proposals"]),1)
-            run("riley","team","approve",str(result["id"]))
-            run("bob","team","sync",SOURCE)
-            self.assertIsNone(run("bob","resolve","--source",SOURCE)["guard"])
-            self.assertEqual(run("bob",SOURCE,data=new)["output"]["text"],run("alice",SOURCE,data=new)["output"]["text"])
 
     def test_scoping_rules_stateless_and_corrupt_storage(self):
         self.setup_guard()

@@ -19,12 +19,20 @@ const DEPTH: usize = 5;
 
 /// Return nothing when every row and field in the selection resolves.
 pub fn guide(input: &str, p: &Profile) -> Option<String> {
-    look(input, p).map(|found| found.text)
+    guide_as(input, p, super::format::InputFormat::Auto)
+}
+
+pub fn guide_as(input: &str, p: &Profile, hint: super::format::InputFormat) -> Option<String> {
+    look(input, p, hint).map(|found| found.text)
 }
 
 /// The same, but only for what the whole input lacks.
 pub fn absent(input: &str, p: &Profile) -> Option<String> {
-    look(input, p).filter(|f| !f.partly).map(|f| f.text)
+    absent_as(input, p, super::format::InputFormat::Auto)
+}
+
+pub fn absent_as(input: &str, p: &Profile, hint: super::format::InputFormat) -> Option<String> {
+    look(input, p, hint).filter(|f| !f.partly).map(|f| f.text)
 }
 
 struct Found {
@@ -41,8 +49,9 @@ impl From<String> for Found {
     }
 }
 
-fn look(input: &str, p: &Profile) -> Option<Found> {
-    let doc = Node::parse(input).ok()?;
+fn look(input: &str, p: &Profile, hint: super::format::InputFormat) -> Option<Found> {
+    let norm = super::format::normalize(input, hint).ok()?;
+    let doc = Node::parse(&norm.json).ok()?;
     let Some(target) = doc.at(&p.rows) else {
         return Some(rows(&doc, &p.rows).into());
     };

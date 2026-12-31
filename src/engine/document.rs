@@ -311,6 +311,49 @@ impl<'a> Node<'a> {
     }
 }
 
+/// If `input` is newline-delimited JSON (two or more non-empty lines, each a standalone
+/// JSON object or array), wrap them into a single JSON array string within `INPUT_LIMIT`.
+/// Returns `None` in O(1) for single-line JSON and normal pretty-printed JSON.
+pub(super) fn jsonl_array(input: &str) -> Option<String> {
+    let mut non_empty = input.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = non_empty.next()?;
+    let second = non_empty.next()?;
+    let complete_line = |line: &str| {
+        (line.starts_with('{') && line.ends_with('}'))
+            || (line.starts_with('[') && line.ends_with(']'))
+    };
+    if !complete_line(first) || !complete_line(second) {
+        return None;
+    }
+    let mut lines = vec![first, second];
+    for line in non_empty {
+        if !complete_line(line) {
+            return None;
+        }
+        lines.push(line);
+    }
+    let needed = 2 + lines.iter().map(|l| l.len()).sum::<usize>() + (lines.len() - 1) * 2;
+    if needed > super::INPUT_LIMIT {
+        return None;
+    }
+    for &line in &lines {
+        let mut parser = Jiter::new(line.as_bytes());
+        if parser.next_skip().is_err() || parser.finish().is_err() {
+            return None;
+        }
+    }
+    let mut out = String::with_capacity(needed);
+    out.push('[');
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            out.push_str(",\n");
+        }
+        out.push_str(line);
+    }
+    out.push(']');
+    Some(out)
+}
+
 fn syntax(p: &Jiter<'_>) -> String {
     problem(
         format!("Invalid JSON at {}", p.current_position()),

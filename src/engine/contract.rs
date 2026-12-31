@@ -14,6 +14,15 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 const LIMIT: &str = "Schema exceeds inspection limits. Use a smaller, representative input. No partial schema was accepted.";
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
 const MAX_BYTES: usize = 128 * 1024;
 /// Why a repair stops when the saved format may change with the data.
 pub const UNFIXED: &str = "Repair needs a fixed format.";
@@ -346,8 +355,13 @@ pub(super) fn dotted(path: &str) -> Option<String> {
 
 impl Shape {
     pub fn inspect(input: &str) -> Result<Self, String> {
+        Self::inspect_as(input, super::format::InputFormat::Auto)
+    }
+
+    pub fn inspect_as(input: &str, hint: super::format::InputFormat) -> Result<Self, String> {
         check_size(input)?;
-        Self::of(&Node::parse(input)?)
+        let norm = super::format::normalize(input, hint)?;
+        Self::of(&Node::parse(&norm.json)?)
     }
 
     pub(super) fn of(doc: &Node<'_>) -> Result<Self, String> {
@@ -387,10 +401,8 @@ impl Shape {
     }
 
     pub fn fingerprint(&self) -> Result<String, String> {
-        Ok(format!(
-            "{:x}",
-            Sha256::digest(self.canonical()?.as_bytes())
-        ))
+        let digest = Sha256::digest(self.canonical()?.as_bytes());
+        Ok(hex(&digest))
     }
 
     pub fn diff<'a>(&'a self, actual: &'a Self) -> Drift<'a> {

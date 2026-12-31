@@ -1,6 +1,6 @@
 [package]
 name = "lyot-windows"
-version = "0.1.7"
+version = "0.2.0"
 edition = "2024"
 description = "The Windows calls Lyot needs that the standard library does not cover. Internal part of Lyot: the API can change in any release."
 license = "Apache-2.0"
@@ -15,7 +15,7 @@ publish = true
 workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Storage_FileSystem",

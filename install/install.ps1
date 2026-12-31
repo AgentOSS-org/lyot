@@ -3,7 +3,7 @@
 #   irm https://get.lyot.dev/install.ps1 | iex
 #   & ([scriptblock]::Create((irm https://get.lyot.dev/install.ps1))) -Uninstall
 #
-# -BinDir DIR       where to put lyot.exe and lyot-server.exe (default: %LOCALAPPDATA%\lyot\bin)
+# -BinDir DIR       where to put lyot.exe (default: %LOCALAPPDATA%\lyot\bin)
 # -Version VERSION  latest or a listed vX.Y.Z tag (default: latest)
 # -PrintLatest      print the newest signed version without installing it
 # -NoRunDemo        omit demo hint
@@ -37,6 +37,7 @@ $Archive = "lyot-x86_64-pc-windows-msvc.zip"
 $Bins = @("lyot.exe", "lyot-server.exe")
 $ReceiptName = ".lyot-install.json"
 $Utf8 = New-Object System.Text.UTF8Encoding $false
+$StartedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 
 function Stop-Install([string]$Message) { throw "error: $Message" }
 
@@ -148,8 +149,9 @@ function Save-Archive($Index, [string]$Tag) {
 }
 
 # Never uses archive-controlled paths on disk.
-function Expand-Bins([string]$Path, [string]$Stage) {
+function Expand-Bins([string]$Path, [string]$Stage, [string]$Tag) {
   Add-Type -AssemblyName System.IO.Compression
+  $want = if (Test-Older $Tag "v0.2.0") { $Bins } else { @($Bins[0]) }
   $file = [System.IO.File]::OpenRead($Path)
   try {
     $zip = New-Object System.IO.Compression.ZipArchive $file
@@ -157,14 +159,14 @@ function Expand-Bins([string]$Path, [string]$Stage) {
     foreach ($entry in $zip.Entries) {
       $name = $entry.FullName -replace '^\./', ''
       if ($name -match '[\\/:]' -or $name -in @("", ".", "..")) { Stop-Install "unsafe archive member" }
-      if ($Bins -notcontains $name) { continue }
+      if ($want -notcontains $name) { continue }
       if ($seen -contains $name -or $entry.Length -eq 0) { Stop-Install "duplicate or invalid binary" }
       $seen += $name
       $from = $entry.Open()
       $to = [System.IO.File]::Open((Join-Path $Stage $name), "CreateNew", "Write", "None")
       try { $from.CopyTo($to) } finally { $to.Dispose(); $from.Dispose() }
     }
-    if ($seen.Count -ne $Bins.Count) { Stop-Install "archive must contain lyot.exe and lyot-server.exe" }
+    if ($seen -notcontains "lyot.exe") { Stop-Install "archive must contain lyot.exe" }
   } finally {
     $file.Dispose()
   }
@@ -313,6 +315,7 @@ function Update-Lyot([string]$Tag, [string]$ArchivePath) {
         Stop-Install "refusing to replace or remove unmanaged or modified $dest"
       }
     }
+    if (-not $present.Count) { $state.First = $true }
     $pathAdded = [bool]($owned -and $owned.path_added)
     # Only a program that is ours, as checked above.
     if ($Purge -and $present[$Bins[0]]) { Remove-Guides (Join-Path $dir $Bins[0]) }
@@ -327,7 +330,7 @@ function Update-Lyot([string]$Tag, [string]$ArchivePath) {
     $changed = @()
     try {
       if ($Tag) {
-        Expand-Bins $ArchivePath $stage
+        Expand-Bins $ArchivePath $stage $Tag
         # Its signature was checked. Whether it runs here is known only now, and the
         # programs that work are still in place. Windows may also refuse to start it at all.
         $options = @{
@@ -342,7 +345,10 @@ function Update-Lyot([string]$Tag, [string]$ArchivePath) {
           Stop-Install "Lyot $Tag does not start on this computer. Nothing changed."
         }
         $hashes = @{}
-        foreach ($name in $Bins) { $hashes[$name] = Get-Digest (Join-Path $stage $name) }
+        foreach ($name in $Bins) {
+          $staged = Join-Path $stage $name
+          if (Test-Path -LiteralPath $staged) { $hashes[$name] = Get-Digest $staged }
+        }
         # A new copy goes on the PATH. An update respects what the person did with it since.
         # A first installation that was stopped replaced nothing, and may not have come to the PATH.
         $new = -not $owned -or ($owned.replacing -and -not @($owned.replacing.PSObject.Properties).Count)
@@ -365,7 +371,10 @@ function Update-Lyot([string]$Tag, [string]$ArchivePath) {
         if ($changed -contains $name) { $aside = Join-Path $stage "first-$name" }
         if (Test-Path -LiteralPath $dest) { Move-File $dest $aside }
         if ($changed -notcontains $name) { $changed = @($name) + $changed }
-        if ($Tag) { Move-File (Join-Path $stage $from) $dest }
+        if ($Tag) {
+          $src = Join-Path $stage $from
+          if (Test-Path -LiteralPath $src) { Move-File $src $dest }
+        }
       }
       if ($Tag -and $addPath) {
         $list = (Get-UserPath).TrimEnd(";")
@@ -500,28 +509,22 @@ function Write-NextSteps {
   }
   $found = Get-Command lyot -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   $call = "lyot"
-  $serve = "lyot-server"
   if ($found -and $found.Source -ne (Join-Path $dir "lyot.exe")) {
     Write-Host "Another lyot comes first on your PATH: $($found.Source)"
     $call = "& " + (Get-Quoted (Join-Path $dir "lyot.exe"))
-    $serve = "& " + (Get-Quoted (Join-Path $dir "lyot-server.exe"))
   }
   Write-Host ""
-  Write-Host "On your own:"
-  Write-Host "  Try your own JSON:     your-command | $call try"
-  Write-Host "  Teach your agents:     $call skill install"
-  if (-not $NoRunDemo) { Write-Host "  See an example:        $call demo" }
-  # An older release that somebody asked for has no server in the background.
-  $help = try { & (Join-Path $dir "lyot-server.exe") team --help } catch { "" }
-  if (-not ($help -match "^  start ")) { return }
-  Write-Host ""
-  Write-Host "To share filters with a team, on this computer or a remote server:"
-  # Asks for the password, which would otherwise stay in the history of the shell.
-  Write-Host "  Add an administrator:  (Get-Credential <handle>).GetNetworkCredential().Password |"
-  Write-Host "                           $serve team user add <handle> --role admin --password-stdin"
-  Write-Host "  Run in the background: $serve team start    # also: status, logs, stop"
-  Write-Host "  From your laptop:      ssh -N -L 17731:127.0.0.1:17731 user@server"
-  Write-Host "                         then open http://127.0.0.1:17731/"
+  Write-Host "Next:"
+  Write-Host "  Guided agent setup:     $call setup"
+  Write-Host "  See field token costs:  your-command | $call try"
+  Write-Host "  Protect Claude Code:    $call hook install"
+  Write-Host "  Add agent skills:       $call skill install"
+  Write-Host "  Track your savings:     $call stats"
+  if ($state.Carded) {
+    Write-Host "  See the card again:     $call hello"
+  } elseif (-not $NoRunDemo) {
+    Write-Host "  See an example:         $call demo"
+  }
 }
 
 # What uninstalling does not touch, but someone may expect to be gone.
@@ -547,7 +550,7 @@ try {
   $dir = Join-Path $lyotHome "bin"
   if ($BinDir) { $dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BinDir) }
   $dir = $dir.TrimEnd("\")
-  $state = @{ Stage = $null; Running = @() }
+  $state = @{ Stage = $null; Running = @(); First = $false; Carded = $false }
 
   if ($Uninstall) {
     $folders = @(if ($Purge) { Find-Data })
@@ -589,7 +592,14 @@ try {
     Assert-Tag $tag
     $path = Save-Archive $index $tag
     Update-Lyot $tag $path
-    Write-Host "Installed verified Lyot $tag in $dir (lyot and lyot-server)"
+    Write-Host "Installed verified Lyot $tag in $dir"
+    if (-not $NoRunDemo -and $state.First -and -not $env:CI -and -not $env:NO_COLOR -and
+        -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+      try {
+        & (Join-Path $dir $Bins[0]) hello --installed-at $StartedAt
+        $state.Carded = $true
+      } catch { }
+    }
     Write-NextSteps
   } finally {
     Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue

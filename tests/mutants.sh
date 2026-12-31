@@ -3,7 +3,7 @@
 #
 #   tests/mutants.sh PART [cargo-mutants options]
 #
-# PART is select, schema, profiles, team or tokens: the code where a quiet
+# PART is select, schema, profiles or tokens: the code where a quiet
 # mistake hurts most. PART proofs is the functions that proofs/ covers.
 #
 # Each mutant is judged by `cargo test`, then by the Python suites that
@@ -23,8 +23,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-all=(split migration matching connection catalog usage usage_recovery acceptance fidelity schema dx
-    terminal team_policy team_sync watch update)
+all=(migration matching usage acceptance fidelity schema dx terminal update)
 case "${1-}" in
     select)
         files=(src/engine/select.rs src/engine/rows.rs)
@@ -34,11 +33,7 @@ case "${1-}" in
         first=(fidelity acceptance schema dx) ;;
     profiles)
         files=(src/engine/profile.rs src/profiles.rs src/store/profiles.rs)
-        first=(matching migration split fidelity acceptance catalog dx) ;;
-    team)
-        files=(src/team.rs 'src/team/*.rs' src/store/guards.rs src/store/team.rs
-            src/store/enrollment.rs src/store/files/accounts.rs)
-        first=(migration connection dx catalog usage team_policy team_sync) ;;
+        first=(matching migration fidelity acceptance dx) ;;
     tokens)
         files=(src/engine.rs)
         first=(fidelity acceptance usage dx) ;;
@@ -49,7 +44,7 @@ case "${1-}" in
         only='(replace| in) (Number::read|rank|share|reduction|bar|commas|distance|valid_name|label|descend)( ->|$)'
         first=(acceptance dx usage terminal update) ;;
     *)
-        echo "Usage: tests/mutants.sh select|schema|profiles|team|tokens|proofs [cargo-mutants options]" >&2
+        echo "Usage: tests/mutants.sh select|schema|profiles|tokens|proofs [cargo-mutants options]" >&2
         exit 2 ;;
 esac
 suites="${first[*]}"

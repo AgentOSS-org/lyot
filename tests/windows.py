@@ -1,10 +1,9 @@
-"""Check what differs on Windows: folders, access lists, programs, pipes and shutdown."""
+"""Check what differs on Windows: folders, access lists, programs, and pipes."""
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -13,10 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else ROOT / "target/release/lyot.exe"
-SERVER = BIN.with_name("lyot-server.exe")
 CHECKS = (ROOT / "examples/checks.json").read_bytes()
-sys.path.insert(0, str(ROOT / "examples"))
-from team_demo import first_line, sandbox
 
 SHELLS = [s for s in ("powershell", "pwsh") if shutil.which(s)]
 EVERYONE = "*S-1-1-0"
@@ -104,27 +100,6 @@ class Windows(unittest.TestCase):
                 kept = self.call("--stateless", "--rules", "rules.json",
                                  data=(self.root / "names.json").read_bytes())
                 self.assertNotIn("long", kept["output"]["text"])
-
-    def test_team_with_a_token_file(self):
-        with sandbox(BIN) as lab:
-            lab.seed()
-            project = lab.run("riley", "team", "state")["project_id"]
-            token = self.root / "bob.token"
-            token.write_text(lab.tokens["bob"] + "\n", encoding="utf-16")
-            join = ("team", "join", "--project", "builds", "--port", lab.port, "--project-id", project,
-                    "--token-file", str(token))
-            self.call(*join)
-            self.call("team", "sync")
-            self.assertNotIn("7843", self.call("ci.checks", data=CHECKS)["output"]["text"])
-            self.allow_everyone(token)
-            self.assertIn("owner-only", self.call("team", "state", ok=False)["error"]["message"])
-
-    def test_server_stops_when_asked(self):
-        with subprocess.Popen([SERVER, "ui"], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              text=True, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) as p:
-            self.assertIn("http://127.0.0.1:", first_line(p))
-            p.send_signal(signal.CTRL_BREAK_EVENT)
-            self.assertEqual(p.wait(timeout=10), 0)
 
     def test_start_time(self):
         for name, args in [("no saved data", ["--stateless"]), ("saved data", ["ci.checks"])]:

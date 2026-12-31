@@ -444,6 +444,9 @@ pub fn command(opts: &Cli, name: Option<&str>) -> String {
         out.extend(on.then(|| flag.to_owned()));
     }
     out.extend(opts.cache_hours.map(|h| format!("--cache-hours {h}")));
+    if let Some(fmt) = opts.input.filter(|f| *f != engine::InputFormat::Auto) {
+        out.push(format!("--input {}", fmt.cli_name()));
+    }
     let view = apply(opts, Profile::default()).map(|p| flags(&p).join(" "));
     match view {
         Ok(text) if text.len() <= 1000 => out.extend((!text.is_empty()).then_some(text)),
@@ -471,6 +474,24 @@ pub fn saved(n: &Named) -> String {
         text.push_str(". Nothing is left out until you keep fields again.");
     }
     text
+}
+
+pub fn list_table(list: &[Named]) -> String {
+    if list.is_empty() {
+        return "No saved profiles in this workspace.".into();
+    }
+    let width = list.iter().map(|n| n.source.len()).max().unwrap_or(0);
+    list.iter()
+        .map(|n| {
+            format!(
+                "{:<width$}  v{:<3} {}",
+                n.source,
+                n.version,
+                options(&n.profile)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn versions(list: &[Named]) -> String {

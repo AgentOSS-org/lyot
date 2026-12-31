@@ -4,19 +4,19 @@ schema = 1
 [project]
 slug = "lyot"
 name = "Lyot"
-summary = "Let agents filter large JSON responses, measure token costs and share reviewed rules."
+summary = "Filter large JSON, JSONL, YAML, XML, TOML, and CSV before coding agents read it."
 repo = "AgentOSS-org/lyot"
 domain = "lyot.dev"
 download_host = "get.lyot.dev"
 r2_bucket = "lyot-releases"
-archetype = "cli-daemon"
+archetype = "stateless-cli"
 
 [capabilities]
 mcp = false
 storage = true
 concurrent = true
-console = true
-site = true
+console = false
+site = false
 feedback = false
 leads = false
 
@@ -36,7 +36,7 @@ github_release = true
 homebrew = true
 crates_io = true
 npm = true
-docker = true
+docker = false
 scoop = true
 nix = false
 pypi = true
@@ -48,14 +48,8 @@ mcp_registry = true
 publish_order = ["lyot-windows", "lyot"]
 binstall_crate = "lyot"
 
-[channels.docker_config]
-image = "ghcr.io/agentoss-org/lyot"
-dockerfile = "deploy/Dockerfile.release"
-prebuilt = true
-platforms = ["linux/amd64", "linux/arm64"]
-
 [channels.mcp_config]
 server_name = "dev.lyot/lyot"
 transport = "streamable-http"
 remote_url = "https://mcp.lyot.dev/mcp"
-description = "Ask questions about Lyot (CLI, docs, setup). Does not filter JSON; questions are logged."
+description = "Ask questions about Lyot (CLI, docs, setup). Does not filter data; questions are logged."

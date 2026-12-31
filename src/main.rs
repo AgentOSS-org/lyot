@@ -1,15 +1,16 @@
-//! Lyot's client CLI.
+//! Lyot's CLI.
 #![forbid(unsafe_code)]
 mod agent;
 mod args;
 mod hello;
+mod hook;
 mod moment;
 use lyot::{engine, store};
 mod profiles;
 mod runner;
 mod schema;
 mod skill_install;
-mod team;
+mod stats_card;
 mod terminal;
 mod update;
 mod usage;
@@ -176,8 +177,16 @@ struct Resolution {
     profile: Profile,
 }
 impl Resolution {
-    fn new(opts: &Cli, db: Option<&Store>, argv: &[std::ffi::OsString]) -> Result<Self, String> {
-        let named = opts.source.as_deref().or(opts.name.as_deref());
+    fn new(
+        opts: &Cli,
+        db: Option<&Store>,
+        argv: &[std::ffi::OsString],
+        positional_file: bool,
+    ) -> Result<Self, String> {
+        let named = opts
+            .source
+            .as_deref()
+            .or_else(|| (!positional_file).then_some(opts.name.as_deref()).flatten());
         // A filter that is being saved counts for its new name. What that name
         // held before is replaced, so it must not shape this view.
         let replacing = named.is_none() && opts.save.is_some();
@@ -216,24 +225,19 @@ impl Resolution {
         self.matched.ambiguous() && (self.version.is_some() || self.guard.is_some())
     }
     fn explain(&self, opts: &Cli, db: Option<&Store>, workspace: &str) -> Result<String, String> {
-        let mut origin = if opts.rules.is_some() {
+        let origin = if opts.rules.is_some() {
             "rules-file"
         } else if self.version.is_some() {
             "local"
         } else {
             "defaults"
         };
-        let mut team = None;
         if let Some(db) = db
             && let Some(version) = self.version
         {
             let note = db.latest_changes(&self.matched.key)?;
             if note["version"] != version {
                 return Err("Profile conflict. Resolve again.".into());
-            }
-            if let Some(project) = note["project"].as_str() {
-                origin = "team";
-                team = Some(json!({"project":project,"version":note["team_version"]}));
             }
         }
         let reason = if self.blocked() {
@@ -243,7 +247,7 @@ impl Resolution {
         };
         encoded(
             &json!({"workspace":workspace,"source":self.matched.key,"match":self.matched.kind,"origin":origin,
-            "version":self.version,"guard":self.guard.as_ref().map(|g| g.id),"team":team,"format":self.profile.format,"blocked":self.blocked(),"hint":reason}),
+            "version":self.version,"guard":self.guard.as_ref().map(|g| g.id),"format":self.profile.format,"blocked":self.blocked(),"hint":reason}),
             opts.json,
         )
     }
@@ -269,12 +273,12 @@ fn risky_omission(out: &Output) -> bool {
 }
 /// Add the field names that do exist, so a script or an agent can correct the
 /// selection too. They come from input the caller already has, without values.
-fn explain(input: &str, profile: &Profile, error: String) -> String {
+fn explain_as(input: &str, profile: &Profile, error: String, hint: engine::InputFormat) -> String {
     let selection = ["Missing field at", "Missing top-level", "The rows pointer"];
     if !selection.iter().any(|start| error.starts_with(start)) {
         return error;
     }
-    match engine::guide(input, profile) {
+    match engine::guide_as(input, profile, hint) {
         Some(guide) => format!("{error}\n{guide}"),
         None => error,
     }
@@ -283,49 +287,97 @@ fn explain(input: &str, profile: &Profile, error: String) -> String {
 const DRIFTED: &str = "Do not rerun a consuming command. Inspect a saved response. Verify field meaning before repair.";
 /// The same for a view of a named source. A new shape can also take away what
 /// the filter reads, and then the filter needs a change as well.
-fn explain_drift(input: &str, profile: &Profile, error: String, source: &str) -> String {
-    let error = explain(input, profile, error);
+fn explain_drift_as(
+    input: &str,
+    profile: &Profile,
+    error: String,
+    source: &str,
+    hint: engine::InputFormat,
+) -> String {
+    let error = explain_as(input, profile, error, hint);
     let drift = error.starts_with("Schema drift detected");
     let error = engine::drifted(error, source);
-    match engine::absent(input, profile).filter(|_| drift) {
+    match engine::absent_as(input, profile, hint).filter(|_| drift) {
         Some(lost) => format!("{error}\n{lost}\n{DRIFTED}"),
         None => error,
     }
 }
 
+fn input_hint(opts: &Cli, path: Option<&Path>) -> engine::InputFormat {
+    opts.input
+        .or_else(|| path.and_then(engine::InputFormat::from_extension))
+        .unwrap_or(engine::InputFormat::Auto)
+}
+
+fn filtering(opts: &Cli) -> bool {
+    opts.selects() || opts.format.is_some() || opts.rules.is_some() || opts.input.is_some()
+}
+
+enum Positional {
+    None,
+    Stdin(String),
+    File(String, std::path::PathBuf),
+}
+
 /// `lyot --keep name result` reads result as a source. Without a saved filter
 /// of that name it is almost surely a field, and dropping it in silence would
 /// hide it. With one it can be either, and only the input can tell, so this
-/// returns the input if it had to read it. Before the options, as in `lyot ci
-/// --keep name`, the word labels the input. A file name in either place is a
-/// habit from other tools.
-fn check_positional(opts: &Cli, db: Option<&Store>) -> Result<Option<String>, String> {
-    let Some(name) = opts.name.as_deref().filter(|_| opts.rules.is_none()) else {
-        return Ok(None);
+/// returns the input if it had to read it. If an existing file is named along
+/// with filter options, read that file directly instead of forcing shell
+/// redirection. Before the options, as in `lyot ci --keep name`, a word with
+/// piped stdin still labels the input.
+fn check_positional(opts: &Cli, db: Option<&Store>) -> Result<Positional, String> {
+    let Some(name) = opts.name.as_deref() else {
+        return Ok(Positional::None);
     };
-    if let Some(db) = db.filter(|_| valid_name(name)) {
+    if opts.rules.is_none()
+        && let Some(db) = db.filter(|_| valid_name(name))
+    {
         let saved = db.snapshot(name)?;
         if saved.profile.is_some() || saved.guard.is_some() {
             if !opts.trailing {
-                return Ok(None);
+                return Ok(Positional::None);
             }
             let input = read_input()?;
-            if engine::mentions(&input, name) {
+            if engine::mentions_as(&input, name, input_hint(opts, None)) {
                 return Err(both(opts, name));
             }
-            return Ok(Some(input));
+            return Ok(Positional::Stdin(input));
         }
+    }
+    if Path::new(name).is_file() {
+        if filtering(opts) {
+            if opts.trailing
+                || !valid_name(name)
+                || opts.source.is_some()
+                || io::stdin().is_terminal()
+            {
+                let path = Path::new(name);
+                return Ok(Positional::File(read_file(path)?, path.to_path_buf()));
+            }
+            return match read_input() {
+                Ok(input) => Ok(Positional::Stdin(input)),
+                Err(e) if e.starts_with(NO_INPUT) => {
+                    let path = Path::new(name);
+                    Ok(Positional::File(read_file(path)?, path.to_path_buf()))
+                }
+                Err(e) => Err(e),
+            };
+        }
+        if let Some(error) = is_file(opts, name) {
+            return Err(error);
+        }
+    }
+    if opts.rules.is_some() {
+        return Ok(Positional::None);
     }
     // With input piped in, a label may share its name with a file. A path
     // cannot be a label.
     if opts.selects() && !opts.trailing && valid_name(name) && !io::stdin().is_terminal() {
-        return Ok(None);
-    }
-    if let Some(error) = is_file(opts, name) {
-        return Err(error);
+        return Ok(Positional::None);
     }
     if !opts.trailing {
-        return Ok(None);
+        return Ok(Positional::None);
     }
     let mut hint = String::new();
     if let Some(names) = joined(opts.keep.as_ref(), name) {
@@ -389,21 +441,27 @@ const NO_FILTER: &str = "No saved filter";
 
 /// A mistyped filter name must never print the whole input. Naming the fields
 /// in the same command, or using --source, says that no saved filter is meant.
-fn check_name(opts: &Cli, db: Option<&Store>, resolution: &Resolution) -> Result<(), String> {
+fn check_name(
+    opts: &Cli,
+    db: Option<&Store>,
+    resolution: &Resolution,
+    positional_file: bool,
+) -> Result<(), String> {
     let saved = resolution.version.is_some() || resolution.guard.is_some();
     let typed = opts.rules.is_some()
         || opts.rows.is_some()
         || opts.keep.is_some()
         || opts.exclude.is_some();
     // A filter to be saved is a new one, so it is not one that is missing.
-    let typed = typed || (opts.save.is_some() && opts.name.is_none());
-    let wanted = opts.name.as_ref().or(opts.source.as_ref());
+    let typed = typed || (opts.save.is_some() && (opts.name.is_none() || positional_file));
+    let name = (!positional_file).then_some(opts.name.as_ref()).flatten();
+    let wanted = name.or(opts.source.as_ref());
     let Some(wanted) = wanted.filter(|_| !saved && !typed) else {
         return Ok(());
     };
     let names = db.map(Store::names).transpose()?.unwrap_or_default();
     let near = engine::nearest(wanted, names.iter());
-    if opts.name.is_none() {
+    if name.is_none() {
         if let Some(name) = near {
             let _ = writeln!(
                 io::stderr().lock(),
@@ -506,6 +564,7 @@ fn filter(
     db: Option<&Store>,
     resolution: &Resolution,
     read: Option<String>,
+    file_path: Option<&Path>,
     ran: bool,
 ) -> Result<String, String> {
     let source = &resolution.matched.key;
@@ -525,28 +584,32 @@ fn filter(
             name.and_then(|n| is_file(opts, n)).unwrap_or(e)
         })?,
     };
+    let hint = input_hint(opts, file_path);
     // Only history, --stats and --json show how large the input was.
     let render = if db.is_some() || opts.stats || opts.json {
-        engine::guarded
+        engine::guarded_as
     } else {
-        engine::guarded_unmeasured
+        engine::guarded_unmeasured_as
     };
-    let out =
-        render(&input, profile, resolution.guard.as_ref().map(|g| &g.shape)).map_err(|e| {
-            let mut text = explain_drift(&input, profile, e, source);
-            if text.contains('\n') && resolution.version.is_some() {
-                let _ = write!(
-                    text,
-                    "\nThis filter is saved. See it with lyot profile show {source}."
-                );
-            }
-            if text.contains('\n') && ran {
-                text.push_str(
-                    "\nThe command already ran. Check what it changed before you repeat it.",
-                );
-            }
-            text
-        })?;
+    let out = render(
+        &input,
+        profile,
+        resolution.guard.as_ref().map(|g| &g.shape),
+        hint,
+    )
+    .map_err(|e| {
+        let mut text = explain_drift_as(&input, profile, e, source, hint);
+        if text.contains('\n') && resolution.version.is_some() {
+            let _ = write!(
+                text,
+                "\nThis filter is saved. See it with lyot profile show {source}."
+            );
+        }
+        if text.contains('\n') && ran {
+            text.push_str("\nThe command already ran. Check what it changed before you repeat it.");
+        }
+        text
+    })?;
     if resolution.guard.is_none()
         && resolution.inferred()
         && resolution.version.is_some()
@@ -601,7 +664,9 @@ fn alternatives(opts: &Cli, input: &str, p: &Profile, full: bool) -> Result<Stri
     if full && !opts.json {
         return Err("Use --include-text together with --json.".into());
     }
-    let alternatives = engine::benchmark(input, p).map_err(|e| explain(input, p, e))?;
+    let hint = input_hint(opts, None);
+    let alternatives =
+        engine::benchmark_as(input, p, hint).map_err(|e| explain_as(input, p, e, hint))?;
     if opts.json {
         let mut views = Vec::with_capacity(alternatives.len());
         for o in &alternatives {
@@ -673,7 +738,7 @@ fn wrap(
         return Err(BLOCKED.into());
     }
     let input = runner::capture(argv, seconds, show_stderr, child)?;
-    let mut text = filter(opts, db, resolution, Some(input), true)?;
+    let mut text = filter(opts, db, resolution, Some(input), None, true)?;
     // Some programs warn there and still succeed.
     if let Some(said) = child.stderr.as_deref() {
         if opts.json {
@@ -697,13 +762,6 @@ fn quoted(said: &str) -> String {
 }
 fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, String> {
     let machine = opts.json;
-    if opts.command.is_none()
-        && let Some(name @ ("ui" | "site")) = opts.name.as_deref()
-    {
-        return Err(format!(
-            "Run lyot-server {name}. To filter stdin with that name use lyot --source {name}."
-        ));
-    }
     if opts.source.is_some()
         && !matches!(
             &opts.command,
@@ -736,10 +794,18 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
     if opts.cache_hours.is_some()
         && !matches!(
             &opts.command,
-            None | Some(Action::Run { .. } | Action::Present { .. })
+            None | Some(
+                Action::Run { .. }
+                    | Action::Present { .. }
+                    | Action::Hook {
+                        action: hook::Command::Install(_) | hook::Command::Claude(_)
+                    }
+            )
         )
     {
-        return Err("Use --cache-hours only on a stdin filter, run or present.".into());
+        return Err(
+            "Use --cache-hours only on a filter, run, present, or hook install/claude.".into(),
+        );
     }
     let overriding = opts.selects()
         || opts.format.is_some()
@@ -777,6 +843,30 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
     {
         return Err("View options are not valid for this command. No changes were made. Use lyot profile update SOURCE to save rules or try them on stdin.".into());
     }
+    if opts.input.is_some()
+        && !matches!(
+            &opts.command,
+            None | Some(
+                Action::Try { .. }
+                    | Action::Run { .. }
+                    | Action::Benchmark { .. }
+                    | Action::Replay {
+                        original: false,
+                        ..
+                    }
+                    | Action::Diff { other: None, .. }
+                    | Action::Show { .. }
+                    | Action::Present { .. }
+                    | Action::Schema {
+                        action: schema::Command::Learn { .. }
+                            | schema::Command::Diff { .. }
+                            | schema::Command::Repair { .. }
+                    }
+            )
+        )
+    {
+        return Err("Use --input only with commands that parse input data.".into());
+    }
     let workspace = lyot::compat::workspace(opts.workspace.clone())?;
     if !valid_name(&workspace) {
         return Err("Invalid workspace. Choose 1 to 96 letters, digits, dots, underscores or hyphens, starting with a letter or digit.".into());
@@ -790,7 +880,10 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 .into(),
         );
     }
-    if opts.name.is_some() && opts.source.is_some() {
+    let file_arg = opts.command.is_none()
+        && filtering(opts)
+        && opts.name.as_deref().is_some_and(|n| Path::new(n).is_file());
+    if opts.name.is_some() && opts.source.is_some() && !file_arg {
         return Err("Name the source once, either as a positional name or --source.".into());
     }
     if opts.stateless
@@ -814,7 +907,9 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         );
     }
     match &opts.command {
-        Some(Action::Team { action }) => return team::execute(action, &workspace, machine),
+        Some(Action::Hook { action }) => {
+            return hook::execute(action, opts.cache_hours, &workspace, machine);
+        }
         Some(Action::Skill {
             action: Some(action),
             full,
@@ -857,6 +952,9 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             // Empty when a person gets the card itself, which main then plays.
             return hello::text(*installed_at, save.as_deref(), machine);
         }
+        Some(Action::Setup) => {
+            return hello::setup_text(machine);
+        }
         Some(Action::Try { file }) => {
             // A bare - means stdin, as in other tools. A file with that name is ./-
             let file = file.as_deref().filter(|path| path.as_os_str() != "-");
@@ -871,7 +969,8 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 }
                 None => read_input()?,
             };
-            let mut costs = engine::costs_at(&input, rows)?;
+            let hint = input_hint(opts, file);
+            let mut costs = engine::costs_as(&input, rows, hint)?;
             if let Some(filter) = &mut costs.suggestion
                 && (opts.stateless || !Store::untouched(&workspace, "stdin"))
             {
@@ -923,13 +1022,26 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 }
                 profiles::check_new(db, name)?;
             }
-            let read = check_positional(opts, db.as_ref())?;
-            let resolution = Resolution::new(opts, db.as_ref(), &[])?;
-            check_name(opts, db.as_ref(), &resolution)?;
-            return filter(opts, db.as_ref(), &resolution, read, false);
+            let pos = check_positional(opts, db.as_ref())?;
+            let (read, file_path) = match pos {
+                Positional::None => (None, None),
+                Positional::Stdin(s) => (Some(s), None),
+                Positional::File(s, p) => (Some(s), Some(p)),
+            };
+            let is_file_arg = file_path.is_some();
+            let resolution = Resolution::new(opts, db.as_ref(), &[], is_file_arg)?;
+            check_name(opts, db.as_ref(), &resolution, is_file_arg)?;
+            return filter(
+                opts,
+                db.as_ref(),
+                &resolution,
+                read,
+                file_path.as_deref(),
+                false,
+            );
         }
         Some(Action::Resolve { argv }) => {
-            return Resolution::new(opts, db.as_ref(), argv)?.explain(
+            return Resolution::new(opts, db.as_ref(), argv, false)?.explain(
                 opts,
                 db.as_ref(),
                 &workspace,
@@ -940,8 +1052,8 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             timeout,
             argv,
         }) => {
-            let resolution = Resolution::new(opts, db.as_ref(), argv)?;
-            check_name(opts, db.as_ref(), &resolution)?;
+            let resolution = Resolution::new(opts, db.as_ref(), argv, false)?;
+            check_name(opts, db.as_ref(), &resolution, false)?;
             let how = (*timeout, *show_stderr);
             return wrap(opts, db.as_ref(), &resolution, argv, how, ended);
         }
@@ -949,7 +1061,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             id: None,
             include_text,
         }) => {
-            let resolution = Resolution::new(opts, db.as_ref(), &[])?;
+            let resolution = Resolution::new(opts, db.as_ref(), &[], false)?;
             if resolution.blocked() {
                 return Err("Name the saved view with --source before benchmarking.".into());
             }
@@ -961,7 +1073,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
     match command {
         Action::Present {source, introduce} => agent::present(opts,db,source,*introduce),
         Action::More {id} => agent::more(db,id.as_deref(),machine),
-        Action::Schema{ action }=>schema::execute(db,action,machine),
+        Action::Schema{ action }=>schema::execute(db,action,input_hint(opts, None),machine),
         Action::History { limit, since } => recent(opts, db, None, *limit, since.as_deref()),
         Action::Search {
             query,
@@ -976,7 +1088,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 );
             }
             let saved = db.get(id, false)?;
-            let value = engine::extract(&saved.input, field)?;
+            let value = engine::extract_as(&saved.input, field, input_hint(opts, None))?;
             db.lookup(id, field)?;
             Ok(value)
         }
@@ -1014,14 +1126,34 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
         }
         Action::Usage(o) => o.local(db,&workspace,machine),
         Action::ResetUsage {yes} => {
-            if !yes {return Err("This removes local totals and unsent reports. Pass --yes to confirm. Shared totals remain.".into());}
+            if !yes {return Err("This removes local lifetime token counters. Pass --yes to confirm. History and profiles remain.".into());}
             db.reset_usage()?;
             encoded(&json!({"local_usage_cleared":true}),machine)
         }
-        Action::Stats if terminal::attached() && !machine => {
+        Action::Stats { save: Some(path) } => stats_card::save(&db.recap()?, path, machine),
+        Action::Stats { save: None } if terminal::attached() && !machine => {
             Ok(terminal::stats(&db.recap()?, db.stats()?, terminal::styled()))
         }
-        Action::Stats => encoded(&db.stats()?, machine),
+        Action::Stats { save: None } => {
+            let recap = db.recap()?;
+            let retained = db.stats()?;
+            encoded(
+                &json!({
+                    "runs": recap.all.calls,
+                    "input_tokens": recap.all.input,
+                    "output_tokens": recap.all.output,
+                    "cached": retained.cached,
+                    "retained_runs": retained.runs,
+                    "saved_tokens": recap.all.saved(),
+                    "reduction": usage::reduction(recap.all.input, recap.all.output),
+                    "all_time": recap.all,
+                    "today": recap.today,
+                    "last_7_days": recap.week,
+                    "by_format": recap.formats,
+                }),
+                machine,
+            )
+        }
         Action::Sources => {
             let mut map = BTreeMap::<String, (usize, usize, usize, usize)>::new();
             for e in db.list(None, None, 500)? {
@@ -1078,10 +1210,11 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             if *original {
                 return view(opts, &s.entry.source, s.output, None, None);
             }
+            let hint = input_hint(opts, None);
             let snap=db.snapshot(&s.entry.source)?;
             let p=profiles::apply(opts,snap.profile.map(|n|n.profile).unwrap_or_default())?;
-            let out=engine::guarded(&s.input,&p,snap.guard.as_ref().map(|g|&g.shape))
-                .map_err(|e|explain_drift(&s.input,&p,e,&s.entry.source))?;
+            let out=engine::guarded_as(&s.input,&p,snap.guard.as_ref().map(|g|&g.shape),hint)
+                .map_err(|e|explain_drift_as(&s.input,&p,e,&s.entry.source,hint))?;
             view(opts, &s.entry.source,out, None, None)
         }
         Action::Diff { id, other } => {
@@ -1090,7 +1223,7 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
                 db.get(next, false)?.output
             } else {
                 let p = profiles::apply(opts, profiles::current(Some(db), &first.entry.source)?)?;
-                engine::render(&first.input, &p)?
+                engine::guarded_as(&first.input, &p, None, input_hint(opts, None))?
             };
             if machine {
                 encoded(&json!({"before":first.output,"after":second}), true)
@@ -1110,7 +1243,16 @@ fn execute(opts: &Cli, ended: &mut Option<runner::Child>) -> Result<String, Stri
             alternatives(opts, &s.input, &p, *include_text)
         }
         Action::Profile {action:Edit::Changes{source}}=>encoded(&db.latest_changes(source)?,machine),
-        Action::Profile { action: Edit::List { query, offset, limit } } => encoded(&db.profile_page(query, *offset, *limit)?, machine),
+        Action::Profile {
+            action: Edit::List { query, offset, limit },
+        } => {
+            let list = db.profile_page(query, *offset, *limit)?;
+            if !machine && terminal::attached() {
+                Ok(profiles::list_table(&list))
+            } else {
+                encoded(&list, machine)
+            }
+        }
         Action::Profile {
             action: Edit::Show { source },
         } => encoded(
@@ -1222,7 +1364,7 @@ fn fail(
 }
 fn main() -> ExitCode {
     let mut argv = env::args_os().collect::<Vec<_>>();
-    if (argv.len() == 1 && io::stdin().is_terminal()) || (argv.len() == 2 && argv[1] == "team") {
+    if (argv.len() == 1 && io::stdin().is_terminal()) || (argv.len() == 2 && argv[1] == "hook") {
         argv.push("--help".into());
     }
     match args::spelled_out(&mut argv) {
@@ -1241,19 +1383,6 @@ fn main() -> ExitCode {
                 .skip(1)
                 .take_while(|v| v != "--")
                 .any(|v| v == "--json");
-            let mut words = env::args_os().skip(1).filter(|s| s != "--json");
-            if words.next().as_deref() == Some(std::ffi::OsStr::new("team"))
-                && matches!(
-                    words.next().as_deref().and_then(|s| s.to_str()),
-                    Some("grant" | "revoke" | "serve")
-                )
-            {
-                return report(
-                    "Team administration moved to lyot-server.",
-                    machine,
-                    Some("Run lyot-server team --help on the server host."),
-                );
-            }
             return report(&message, machine, hint.as_deref());
         }
     };
@@ -1264,7 +1393,6 @@ fn main() -> ExitCode {
             let child = child.as_ref();
             let hint = match &opts.command {
                 _ if e.starts_with("Schema drift detected") => Some(DRIFTED),
-                Some(Action::Team { action }) => team::recovery(action, &e),
                 Some(Action::Try { .. }) if e.starts_with("Invalid JSON") => Some(
                     "Some tools print JSON only with a flag, such as --json or -o json. Check for extra text around it.",
                 ),
@@ -1301,7 +1429,20 @@ fn main() -> ExitCode {
             ExitCode::from,
         );
     }
+    if matches!(opts.command, Some(Action::Setup)) && text.is_empty() {
+        return hello::play_setup().map_or_else(
+            |_| report("Unable to open setup. Try lyot hook install.", false, None),
+            ExitCode::from,
+        );
+    }
     if !text.ends_with('\n')
+        && !(text.is_empty()
+            && matches!(
+                opts.command,
+                Some(Action::Hook {
+                    action: hook::Command::Claude(_)
+                })
+            ))
         && !matches!(
             opts.command,
             Some(Action::Raw { .. } | Action::Present { .. })

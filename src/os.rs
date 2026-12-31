@@ -37,13 +37,10 @@ pub fn owner_only(file: &File) -> bool {
     platform::owner_only(file).unwrap_or(false)
 }
 
-pub use platform::shutdown;
-
 #[cfg(unix)]
 mod platform {
     use rustix::fs::{CWD, Mode, OFlags};
     use std::{fs::File, io, os::unix::fs::MetadataExt, path::Path};
-    use tokio::signal::unix::{SignalKind, signal};
 
     const READ: OFlags = OFlags::RDONLY
         .union(OFlags::CLOEXEC)
@@ -104,15 +101,6 @@ mod platform {
             && m.mode() & 0o077 == 0
             && m.nlink() == 1)
     }
-
-    /// Wait for a request to stop this server.
-    pub fn shutdown() -> io::Result<impl Future<Output = ()>> {
-        let mut stop = signal(SignalKind::terminate())?;
-        let mut key = signal(SignalKind::interrupt())?;
-        Ok(async move {
-            tokio::select! { _ = stop.recv() => {}, _ = key.recv() => {} }
-        })
-    }
 }
 
 #[cfg(windows)]
@@ -123,7 +111,6 @@ mod platform {
         os::windows::fs::OpenOptionsExt,
         path::Path,
     };
-    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, ctrl_shutdown};
 
     // Open a link itself instead of the file it names.
     const NO_LINKS: u32 = 0x0020_0000;
@@ -144,18 +131,6 @@ mod platform {
 
     pub(super) fn owner_only(file: &File) -> io::Result<bool> {
         Ok(lyot_windows::links(file)? == 1 && lyot_windows::private(file)?)
-    }
-
-    /// Wait for a request to stop this server.
-    pub fn shutdown() -> io::Result<impl Future<Output = ()>> {
-        let (mut key, mut stop) = (ctrl_c()?, ctrl_break()?);
-        let (mut close, mut off) = (ctrl_close()?, ctrl_shutdown()?);
-        Ok(async move {
-            tokio::select! {
-                _ = key.recv() => {}, _ = stop.recv() => {},
-                _ = close.recv() => {}, _ = off.recv() => {},
-            }
-        })
     }
 }
 

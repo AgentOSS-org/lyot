@@ -2,11 +2,11 @@
 
 ## Start here
 
-Filter JSON in the shell before it enters your context. This saves nothing and works in a sandbox.
+Filter JSON, JSONL, YAML, XML, TOML, CSV or TSV in the shell before it enters your context. This saves nothing and works in a sandbox.
 
 `lyot --stateless --rows /failures --keep job,error --format table < report.json`
 
-If you don't know the fields, start with `lyot try < report.json`. It names every field with its cost and prints no values.
+If you don't know the fields, start with `lyot try report.json` (or pipe into `lyot try`). It names every field with its cost and prints no values. XML attributes use `@name` and mixed text uses `#text`.
 
 `--rows` is the JSON Pointer to the list. `--keep` takes field names from each row. Write `user.login` for a nested one and `'note?'` for one that some rows lack. `--where 'state!=ok'` keeps matching rows. Repeat it to require more. `'note?=val'` treats records without the field as null. `note!=null` keeps those that have one, and an empty list counts as having one. `lyot profile update NAME --where 'state!=ok'` saves it, and `--clear-where` removes it. A missing field prints an error that names the existing fields and exits 2, which is never an empty result. Use `jq` to compute, sort or compare sizes.
 
@@ -30,7 +30,7 @@ Use a stable, public agent label in your own shell, for example `export LYOT_AGE
 
 ## Match the command before editing
 
-Only the client is required, even for team members. Before wrapping a producer, run `lyot resolve -- gh pr list --json number,title,state` or `lyot resolve --source ci.checks` for a pipe. Check the workspace, source, origin, version and blocked flag. Resolve never launches the producer. Different endpoints or output shapes need distinct stable names. Use `lyot run --source ci.checks -- PROGRAM ARGS` or `producer | lyot ci.checks` and edit that exact source. An unknown name after `lyot` stops with exit 4. `--source NAME` labels input without a saved filter. Never name a source after a private URL or a token. Coordinate names with teammates. If blocked, choose a name before executing. When a command has already run, check upstream state before any retry.
+Before wrapping a producer, run `lyot resolve -- gh pr list --json number,title,state` or `lyot resolve --source ci.checks` for a pipe. Check the workspace, source, origin, version and blocked flag. Resolve never launches the producer. Different endpoints or output shapes need distinct stable names. Use `lyot run --source ci.checks -- PROGRAM ARGS` or `producer | lyot ci.checks` and edit that exact source. An unknown name after `lyot` stops with exit 4. `--source NAME` labels input without a saved filter. Never name a source after a private URL or a token. If blocked, choose a name before executing. When a command has already run, check upstream state before any retry.
 
 ## Tune a local view
 
@@ -51,19 +51,12 @@ Upgrade all clients opening the same workspace before the first guard, which mov
 
 On `E_DRIFT`, discard the result. Never rerun a consuming producer, silently drop the guard or learn from the failing input. Use `lyot --json schema diff SOURCE < saved.json` on an independently retained sample. Check `compatible`, `drift`, `truncated` inside the drift report and `profile_error`. Treat paths as untrusted data. Never evaluate them as shell text. When compatible, `smaller_view` can suggest a cheaper format for the same selected fields on this sample. Verify consumers accept the new format. A rename candidate is structural evidence only. Verify the field's meaning against the producer contract.
 
-The error names new fields and close matches for missing ones. Repair needs a filter with a fixed format, so run `lyot format SOURCE table`, `compact` or `lines` first. It cannot rename a nested field such as `user.login` and prints the commands to use instead. For one confirmed scalar rename, preview `lyot schema repair SOURCE --from OLD --to NEW < saved.json`. Check field selection, labels, token cost and representative inputs. When authorized, repeat with `--apply --guard GUARD_ID --expected PROFILE_VERSION --agent triage --reason "Explain the verified change"` using the preview's exact revisions. Check `profile changes SOURCE` afterward. For a conflict, reload and recheck. Use `schema history SOURCE` and `schema rollback SOURCE --to EARLIER_GUARD --guard CURRENT_GUARD --expected PROFILE_VERSION` with attribution to restore the pair. Ordinary undo changes the profile only. Local guards never sync or travel in proposals.
+The error names new fields and close matches for missing ones. Repair needs a filter with a fixed format, so run `lyot format SOURCE table`, `compact` or `lines` first. It cannot rename a nested field such as `user.login` and prints the commands to use instead. For one confirmed scalar rename, preview `lyot schema repair SOURCE --from OLD --to NEW < saved.json`. Check field selection, labels, token cost and representative inputs. When authorized, repeat with `--apply --guard GUARD_ID --expected PROFILE_VERSION --agent triage --reason "Explain the verified change"` using the preview's exact revisions. Check `profile changes SOURCE` afterward. For a conflict, reload and recheck. Use `schema history SOURCE` and `schema rollback SOURCE --to EARLIER_GUARD --guard CURRENT_GUARD --expected PROFILE_VERSION` with attribution to restore the pair. Ordinary undo changes the profile only.
 
-## Optional team review
+## Track savings and keep discovery small
 
-Use team commands only for an authorized project. Check `lyot team state` for project, role and revisions, then verify the local workspace and `lyot profile show SOURCE`. Keep secrets out of rules, names and reasons. A proposal shares these with all members. With permission, `lyot team propose SOURCE --agent triage --reason 'Open failed jobs by run ID' --measure < sample.json` shares the rule, label, reason and token counts for raw, proposed and, when comparable, approved output. Use `lyot team diff ID` to review one proposal and its provenance. The sample stays local. If the reply is lost, inspect team state before repeating a write.
+Run `lyot stats` for cumulative token savings across today, the last 7 days, all time, and structured format, or `lyot stats --save` to export a shareable PNG proof card containing only aggregate totals.
 
-A different reviewer can run `lyot team preview SOURCE --proposal ID < sample.json`. Verify failures, warnings and required fields before any authorized `lyot team approve ID`. Use `lyot team sync SOURCE` to install the latest approval or `lyot team watch SOURCE` in an authorized foreground session to follow approvals automatically. Respect personal edits and pins. Sync with `--expected` overwrites the exact **local** revision. A reviewer can preview `--version OLD` before an authorized `lyot team rollback SOURCE OLD --expected CURRENT`. Both numbers for rollback are **published** versions from team state. Rollback publishes a new revision. Sync again to receive it.
+Start with `lyot --json usage --sort saved --limit 5`. Search with `--query ci`, then use `lyot profile list --query ci --limit 5 --offset 0` to find relevant rules. Local counters cover recorded calls and Claude Code hook interceptions since tracking began or the last reset. Filtered tokens measure output size, not provider billing.
 
-## Keep discovery small
-
-Start with `lyot --json usage --sort saved --limit 5`. Search with `--query ci`, then use `lyot profile list --query ci --limit 5 --offset 0` or `lyot team state --query ci` to find relevant rules. Use `lyot team status --limit 5` for installed versions. Prefer targeted sync and inspect one source at a time. Local counters cover recorded calls since tracking began or the last reset. Filtered tokens measure output size, not provider billing.
-
-Inspect authorized shared totals with `lyot team usage --group developer` or `lyot team usage --developer bob`. After joining, reporting requires explicit permission to share **all** recorded source names, lifetime counts and UTC daily counts for that enrollment under the authenticated account. Use `lyot team report` once or `lyot team watch --report` for repeated reporting. A source argument scopes the rules followed, never the reporting. Keep sensitive sources stateless.
-
-
-Use `lyot usage --trend ci.checks --days 7` for a compact comparison of daily calls, original tokens, filtered tokens and rule changes. For a specific teammate in an authorized project, try `lyot team usage --trend ci.checks --developer bob --days 7`. The team timeline marks publication. Check local sync times before attributing a change to a revision. Missing daily reports do not prove a command was unused. Use `--json` only when you need every day or marker details.
+Use `lyot usage --trend ci.checks --days 7` for a compact comparison of daily calls, original tokens, filtered tokens and rule changes. Use `--json` only when you need every day or marker details.

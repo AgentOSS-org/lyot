@@ -21,6 +21,7 @@ fn fixture() -> Output {
     Output {
         text: "filtered sample".into(),
         format: "compact".into(),
+        input_format: "JSON",
         input_tokens: 30,
         output_tokens: 9,
         fields: vec!["privatePath".into()],
@@ -562,35 +563,35 @@ fn count_only_change_preserves_per_run_deadlines() {
 }
 
 #[test]
-fn a_team_identity_is_32_hexadecimal_digits_and_never_changes() {
+fn format_counters_accumulate_and_reset_cleanly() {
     let dir = tempdir().unwrap();
     let store = Store::open_at(&dir.path().join("state"), "demo").unwrap();
-    let id = "0123456789abcdef0123456789ABCDEF";
-    let long = format!("{id}0");
-    for wrong in ["", &id[1..], &long, &id.replace('f', "g")] {
-        let error = store.check_team("builds", wrong).unwrap_err();
-        assert_eq!(error, "Invalid team project identity.", "{wrong}");
-    }
-    let mut team = Enrollment {
-        project: "builds".into(),
-        project_id: id.into(),
-        port: 1,
-        token_file: "token".into(),
-        user: "bob".into(),
-        role: "reader".into(),
+    let xml_out = Output {
+        input_format: "XML",
+        input_tokens: 4000,
+        output_tokens: 120,
+        ..fixture()
     };
-    store.join(&team).unwrap();
-    assert!(store.check_team("builds", id).is_ok());
-    // Another project with the same name, or the same identity by another
-    // name, is not the one this workspace joined.
-    let other = "0".repeat(32);
-    for (project, id) in [("builds", other.as_str()), ("elsewhere", id)] {
-        let error = store.check_team(project, id).unwrap_err();
-        assert!(error.contains("identity mismatch"), "{error}");
-    }
-    team.project_id = other;
-    assert!(store.join(&team).is_err());
-    assert_eq!(store.enrollment().unwrap().unwrap().project_id, id);
+    let yaml_out = Output {
+        input_format: "YAML",
+        input_tokens: 2000,
+        output_tokens: 80,
+        ..fixture()
+    };
+    store
+        .record("junit", "<t/>", &xml_out, &Profile::default(), None)
+        .unwrap();
+    store
+        .record("pods", "a: 1", &yaml_out, &Profile::default(), None)
+        .unwrap();
+    let recap = store.recap().unwrap();
+    assert_eq!(recap.all.calls, 2);
+    assert_eq!(recap.all.saved(), 5800);
+    assert_eq!(recap.formats.len(), 2);
+    assert_eq!(recap.formats[0].format, "XML");
+    assert_eq!(recap.formats[1].format, "YAML");
+    store.reset_usage().unwrap();
+    assert!(store.recap().unwrap().formats.is_empty());
 }
 
 #[test]
@@ -680,17 +681,13 @@ fn opening_takes_the_write_lock_only_to_create_or_sweep() {
         .db
         .execute_batch(
             "UPDATE events SET expires=1;
-             INSERT INTO usage_days VALUES('old',0,1,1,1);
-             INSERT INTO pending_days VALUES('c','old',0,1,1,1,1);
-             INSERT INTO remote_days VALUES('dev','c','old',0,1,1,1);",
+             INSERT INTO usage_days VALUES('old',0,1,1,1);",
         )
         .unwrap();
     assert_eq!(count("payload"), 1);
     assert_eq!(count("usage_days"), 2);
     drop(Store::open_at(&home, "demo").unwrap());
     assert_eq!(count("payload"), 0);
-    for table in ["usage_days", "pending_days", "remote_days"] {
-        assert_eq!(count(&format!("{table} WHERE day=0")), 0);
-    }
+    assert_eq!(count("usage_days WHERE day=0"), 0);
     assert_eq!(count("usage_days"), 1);
 }
