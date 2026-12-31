@@ -40,25 +40,76 @@ fn input_formats() -> impl TypedValueParser<Value = lyot::engine::InputFormat> {
     .map(|name: String| lyot::engine::InputFormat::parse_name(&name).unwrap_or_default())
 }
 
+const ROOT_HELP: &str = "\
+Filter JSON, JSONL, YAML, XML, TOML, and CSV locally before an AI agent reads it.
+
+Usage: lyot [OPTIONS] [SOURCE|FILE]
+       lyot [OPTIONS] <COMMAND> [ARGS]...
+
+Start & Setup:
+  hello    Interactive welcome tour, agent setup, and quickstart guide
+  setup    Connect Lyot to Claude Code and coding agent skills
+  demo     Preview a sample build report shrinking from 8,826 to 30 tokens
+
+Filter & Inspect:
+  try      Measure token cost per field and suggest a filter (never prints values)
+  run      Run a program by argv and filter its structured stdout safely
+  profile  Save, view, update, or restore reusable filters
+  schema   Guard a saved filter against renamed or missing fields
+
+Track Savings:
+  stats    Show tokens saved by period and format (add --save for a PNG card)
+  usage    Show token savings by source and daily UTC trends
+
+Agents & Maintenance:
+  hook     Manage automatic Claude Code response interception
+  skill    Print or install the short agent skill guide
+  update   Update Lyot to the latest signed release [alias: upgrade]
+
+Filter Options:
+      --keep <FIELDS>      Keep fields (commas, e.g. id,user.login,note?) [alias: --include]
+      --rows <POINTER>     Select list by JSON Pointer (e.g. /items, /testcase)
+      --where <EXPR>       Filter rows (field=val or field!=val; repeat for AND)
+      --exclude <FIELDS>   Drop fields (commas)
+      --retain <KEYS>      Keep top-level keys alongside selected rows
+      --format <FORMAT>    Output format: auto, compact (json), table, lines
+      --input <FORMAT>     Force parser: auto, json, jsonl, yaml, xml, toml, csv, tsv
+      --save <NAME>        Save this working filter as NAME (reuse as: lyot NAME)
+
+Output & Storage Options:
+      --stats              Print token counts and run ID to stderr
+      --json               Machine-readable JSON output (errors on stderr)
+      --stateless          Skip the local SQLite database completely
+      --source <SOURCE>    Label input source or filter history/search
+      --cache-hours <N>    Cache raw input locally for 1..720 hours (0 = off)
+      --max-tokens <N>     Refuse results above N tokens without truncating
+      --rules <FILE>       Apply a JSON profile file instead of stored rules
+      --workspace <NAME>   Separate profiles and history (default: default)
+      --tokenizer <NAME>   Token counter: o200k_base (default) or cl100k_base
+  -h, --help               Print help
+  -V, --version            Print version
+
+Examples:
+  lyot demo                                            # instant offline preview
+  lyot setup                                           # connect Claude Code & skills
+  gh api repos/OWNER/REPO/actions/runs | lyot try      # inspect field token costs
+  lyot --rows /testcase --keep @name,@time junit.xml   # filter XML, YAML, CSV, TOML
+  lyot run -- gh pr list --json number,title           # wrap a command safely
+
+More commands: history, search, show, replay, raw, inspect, diff, benchmark, add,
+  remove, rename, transform, format, undo, reset, settings, reset-usage, doctor.
+  Run lyot <command> --help for details.";
+
 #[derive(Debug, Parser)]
 #[command(
-    version, bin_name = "lyot", color = clap::ColorChoice::Never, disable_help_subcommand = true,
+    version,
+    bin_name = "lyot",
+    color = clap::ColorChoice::Never,
+    disable_help_subcommand = true,
     about = "Filter structured data locally before it reaches an agent",
     override_usage = "lyot [OPTIONS] [SOURCE|FILE]
        lyot [OPTIONS] <COMMAND> [ARGS]...",
-    before_help = "Pipe JSON, JSONL, YAML, XML, TOML or CSV into lyot try to see what each field costs, or run lyot demo.",
-    after_help = "Examples
-  gh api repos/OWNER/REPO/actions/runs | lyot try
-  lyot --rows /testcase --keep @name,@time,failure.@message? junit.xml
-  kubectl get pods -o yaml | lyot --rows /items --keep metadata.name,status.phase
-  lyot --keep id,name,status report.csv
-  lyot run -- gh pr list --json number,title
-  lyot hook install
-
-More commands (run lyot <cmd> --help)
-  Cached runs & edits: history, search, show, replay, raw, inspect, diff, benchmark, add, remove, undo, settings, doctor
-
-Use --stateless to skip the local database, --input FORMAT to force a parser, or --format json for raw JSON output."
+    override_help = ROOT_HELP
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -171,6 +222,7 @@ fn scoped_help(cmd: Command) -> Command {
                     name,
                     "demo"
                         | "hello"
+                        | "setup"
                         | "try"
                         | "hook"
                         | "hook-install"
@@ -551,11 +603,11 @@ Use --stateless on a filter to skip counting."
 you get both: the build report under report and the sample under output."
     )]
     Demo,
-    /// See Lyot shrink a sample report, choose its fields and get a card to share.
+    /// Interactive welcome tour, agent setup, and quickstart guide.
     #[command(
-        after_help = "Keys: 1 to 4 choose fields, s saves the card as a picture, c copies it as text,
-Enter or q leaves. In a pipe or a small window it prints the text instead.
-Nothing is sent. Only s and --save write a file."
+        after_help = "Keys: 1-4 toggle fields, s saves a PNG card, c copies summary text,
+Enter steps into interactive agent setup and quickstart, q exits.
+In a pipe or a small window it prints the text summary instead."
     )]
     Hello {
         #[arg(long, value_name = "UNIX_MILLISECONDS", hide = true)]
@@ -564,6 +616,13 @@ Nothing is sent. Only s and --save write a file."
         #[arg(long, value_name = "FILE")]
         save: Option<PathBuf>,
     },
+    /// Interactive setup to connect Lyot to Claude Code and coding agent skills.
+    #[command(
+        after_help = "Opens an interactive checklist to toggle the Claude Code PostToolUse hook
+and install the short agent skill for Claude Code, Codex, Cursor, OpenCode,
+Gemini CLI, and Antigravity. In a pipe or with --json, prints current status."
+    )]
+    Setup,
     /// Learn, compare or repair a local input schema for a named profile.
     Schema {
         #[command(subcommand)]

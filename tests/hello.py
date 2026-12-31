@@ -84,13 +84,58 @@ class Hello(unittest.TestCase):
         self.assertEqual(list(self.home.iterdir()), [], "it wrote a file")
 
     def test_every_way_out(self):
-        for key, code in ((b"q", 0), (b"\r", 0), (b"\x03", 130)):
+        for key, code in ((b"q", 0), (b"\x03", 130)):
             ended, got = self.play(("save image", key))
             self.assertEqual(ended, code, key)
             self.assertTrue(got.rstrip().endswith(b"\x1b[?25h"), got[-80:])
+        # Enter steps through Card -> Setup -> How to use -> finish without writing any file.
+        ended, got = self.play(
+            ("save image", b"\r"),
+            ("Connect Lyot to your coding agents", b"\r"),
+            ("save tokens right away", b"\r"),
+        )
+        self.assertEqual(ended, 0)
+        self.assertTrue(got.rstrip().endswith(b"\x1b[?25h"), got[-80:])
         # Ctrl+C also works while the show still runs.
         self.assertEqual(self.play(("lyot", b"\x03"))[0], 130)
         self.assertEqual(list(self.home.iterdir()), [], "it wrote a file")
+
+    def test_guided_setup_toggles_hook_and_skills_live(self):
+        """Pressing Enter opens interactive setup; 1 and 2 toggle hook & skills cleanly."""
+        (self.home / ".claude").mkdir()
+        (self.home / ".codex").mkdir()
+        ended, got = self.play(
+            ("save image", b"\r"),
+            ("Found here: Claude Code, Codex", b"1"),
+            ("Claude Code hook enabled", b"2"),
+            ("Agent skills installed", b"\r"),
+            ("Claude Code hook active", b"\r"),
+        )
+        self.assertEqual(ended, 0)
+        self.assertTrue((self.home / ".claude/settings.json").is_file())
+        self.assertTrue((self.home / ".claude/skills/lyot/SKILL.md").is_file())
+        self.assertTrue((self.home / ".agents/skills/lyot/SKILL.md").is_file())
+        hook_status = json.loads(subprocess.run(
+            [BIN, "hook", "status", "--json"], env=self.env, capture_output=True, text=True, check=True
+        ).stdout)
+        self.assertEqual(hook_status["state"], "installed")
+        skill_status = json.loads(subprocess.run(
+            [BIN, "skill", "status", "--json"], env=self.env, capture_output=True, text=True, check=True
+        ).stdout)
+        self.assertTrue(all(t["state"] == "installed" for t in skill_status["targets"]))
+        # Non-interactive `lyot setup` and `--json` stay plain and report current state.
+        plain = subprocess.run(
+            [BIN, "setup"], env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True
+        ).stdout
+        self.assertNotIn("\x1b", plain)
+        self.assertIn("Claude Code hook: installed", plain)
+        self.assertIn("Agent skills:     installed", plain)
+        machine = json.loads(subprocess.run(
+            [BIN, "setup", "--json"], env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True
+        ).stdout)
+        self.assertEqual(machine["claude_hook"], "installed")
+        self.assertEqual(machine["agent_skills"], "installed")
+        self.assertEqual(machine["detected_agents"], ["Claude Code", "Codex"])
 
     def test_fields_answer_at_once(self):
         """The first key only ends the show. After that, 3 adds a column to the result."""

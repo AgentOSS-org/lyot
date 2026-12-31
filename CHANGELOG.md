@@ -23,6 +23,12 @@
 
 - Removed `lyot-server`, `lyot team`, the embedded web console, and the Docker server image so `lyot` ships as one lean, zero-daemon, zero-telemetry Rust binary. Existing local `v0.1.x` workspace databases open and migrate automatically without losing profiles, guards, or usage counters, and upgrading with the installer cleanly removes any old `lyot-server` binary.
 
+**Guided first-install TUI, `lyot setup`, and utility-grouped CLI help.**
+
+- First-time interactive installs now open a 3-step native TUI (`lyot hello`): live token-reduction card (`8,826 → 30` with `1-4` field toggles), interactive agent setup (auto-detects Claude Code, Codex, OpenCode, Cursor, Gemini/Antigravity and lets you toggle the Claude Code hook and agent skills live), and a 4-command quickstart. Also runs on interactive Windows first installs via `install.ps1`.
+- Added `lyot setup` to jump directly into the interactive agent setup checklist anytime (or print plain/JSON status in pipes and CI).
+- Grouped `lyot --help` by utility (**Start & Setup**, **Filter & Inspect**, **Track Savings**, **Agents & Maintenance**, **Filter Options**, **Output & Storage Options**) and kept secondary commands out of top-level clutter.
+
 **Cleaner CLI.**
 
 - `lyot --help` now focuses on the core commands in logical order and removes leftover inbox/mailbox copy.

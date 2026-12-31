@@ -477,6 +477,7 @@ next_steps() {
         printf '  export PATH=%s:"$PATH"\n' "$(quoted "$bin_dir")"
     fi
     printf '\nNext:\n'
+    printf '  Guided agent setup:     %s setup\n' "$call"
     printf '  See field token costs:  your-command | %s try\n' "$call"
     printf '  Protect Claude Code:    %s hook install\n' "$call"
     printf '  Add agent skills:       %s skill install\n' "$call"
