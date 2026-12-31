@@ -89,17 +89,17 @@ lyot --keep id,name,status --where status=failed report.csv
 
 Add `--save ci.runs` to keep a working filter and reuse it as `lyot ci.runs`.
 
-## Protect Claude Code automatically
-
-Run `lyot setup` for the interactive checklist, or install the built-in `PostToolUse` hook directly:
+## Protect your coding agents automatically
 
 ```sh
-lyot hook install
+lyot init
 ```
 
-When a Bash, PowerShell, or MCP tool returns JSON, JSONL, YAML, XML, TOML, or CSV over `2,500` tokens, Lyot caches the full response locally for an hour and hands Claude a compact field-cost card instead. Claude reads only the exact fields it needs for that task with `lyot replay <id> --keep ...`, `lyot show`, or `lyot raw`, without re-running the upstream command. Plain logs, `git diff`, and HTML pages pass through untouched.
+This finds the coding agents on your computer, shows what Lyot can do for each and connects the ones you choose. It works with Claude Code, OpenCode, GitHub Copilot, Codex, Cursor, Antigravity, Grok Build, Gemini CLI, Devin, Amp and Cline CLI. Your other hooks stay as they are. [How each one works](docs/agent.md#connect-your-agents).
 
-Run `lyot hook status` to inspect it, `lyot hook uninstall` to remove it, or `lyot skill install` to also add the skill for Codex, OpenCode, Cursor, Gemini CLI and Antigravity.
+When a Bash, PowerShell, or MCP tool returns JSON, JSONL, YAML, XML, TOML, or CSV over `2,500` tokens, Lyot caches the full response locally for an hour and hands the agent a compact field-cost card instead. The agent reads only the exact fields it needs for that task with `lyot replay <id> --keep ...`, `lyot show`, or `lyot raw`, without re-running the upstream command. Plain logs, `git diff`, and HTML pages pass through untouched.
+
+Run `lyot init --status` to see what is set up, `lyot doctor --hook` to test it and `lyot init --remove` to take it out. For Claude Code alone, `lyot hook install` still works.
 
 ## Track your real token savings
 

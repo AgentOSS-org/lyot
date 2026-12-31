@@ -1,5 +1,6 @@
 use super::{
-    Checked, Entry, Output, Profile, Recommendation, Result, Saved, Settings, Stats, Store, label,
+    Checked, Entry, KEPT_IN_HOOK, Output, Profile, Recommendation, Result, Saved, Settings, Stats,
+    Store, blobs, label,
 };
 use rand::{RngCore, rngs::OsRng};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -109,6 +110,25 @@ fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Where a kept response goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shelf {
+    /// With a search index, for runs that somebody asked to keep.
+    Search,
+    /// Without one, for the many that a hook keeps for an hour.
+    Hook,
+}
+
+/// A new public ID. Whoever shows the ID inside the text that is saved under it needs to know it
+/// before saving, so this is apart from `Store::record_as`.
+pub fn run_id() -> Result<String> {
+    let mut random = [0u8; 8];
+    OsRng
+        .try_fill_bytes(&mut random)
+        .map_err(|_| "No randomness available for the history ID.")?;
+    Ok(format!("{:016x}", u64::from_be_bytes(random)))
+}
+
 impl Store {
     pub(super) fn history<T>(
         &self,
@@ -188,6 +208,21 @@ impl Store {
         self.record_checked(source, input, out, p, hours, self.snapshot(source)?.stamp())
     }
 
+    /// The same under an ID from `run_id`, which `out` may already show.
+    pub fn record_as(
+        &self,
+        id: String,
+        source: &str,
+        input: &str,
+        out: &Output,
+        hours: u32,
+    ) -> Result<Entry> {
+        check_id(&id)?;
+        let stamp = self.snapshot(source)?.stamp();
+        let p = Profile::default();
+        self.insert(id, source, input, out, &p, Some(hours), stamp, Shelf::Hook)
+    }
+
     pub fn record_checked(
         &self,
         source: &str,
@@ -197,19 +232,41 @@ impl Store {
         hours: Option<u32>,
         stamp: super::Stamp,
     ) -> Result<Entry> {
+        self.insert(
+            run_id()?,
+            source,
+            input,
+            out,
+            p,
+            hours,
+            stamp,
+            Shelf::Search,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "one row, written in one place")]
+    fn insert(
+        &self,
+        id: String,
+        source: &str,
+        input: &str,
+        out: &Output,
+        p: &Profile,
+        hours: Option<u32>,
+        stamp: super::Stamp,
+        shelf: Shelf,
+    ) -> Result<Entry> {
         label(source)?;
         label(&out.format)?;
-        let mut random = [0u8; 8];
-        OsRng
-            .try_fill_bytes(&mut random)
-            .map_err(|_| "No randomness available for the history ID.")?;
-        let id = format!("{:016x}", u64::from_be_bytes(random));
         self.history(|tx, now| {
             super::guards::compare(tx,source,stamp)?;
             let config = settings(tx)?;
             let hours = hours.unwrap_or(config.retention_hours);
             let expires = if hours > 0 {Some(deadline(now, hours)?)} else {None};
-            if expires.is_some() && input.len() > KEPT_INPUT {
+            if shelf == Shelf::Hook && expires.is_some() && input.len() > KEPT_IN_HOOK {
+                return Err("Response exceeds 8 MiB, the most that a hook keeps.".into());
+            }
+            if shelf == Shelf::Search && expires.is_some() && input.len() > KEPT_INPUT {
                 return Err("Input exceeds 2 MiB, the most that history keeps. Use --cache-hours 0 to filter it without keeping it.".into());
             }
             let input_tokens = sql_int(out.input_tokens)?;
@@ -233,7 +290,7 @@ impl Store {
             .checked()?;
             trim(tx, config.max_entries)?;
             if expires.is_some() {
-                cache(tx, now, seq, input, out, p)?;
+                cache(tx, now, seq, input, out, p, shelf)?;
             }
             Ok(Entry {
                 id,
@@ -271,7 +328,8 @@ impl Store {
             tx.prepare(
                 "SELECT * FROM events WHERE (?1 IS NULL OR source=?1)
                 AND (?2='' OR instr(lower(source),lower(?2))>0
-                OR seq IN (SELECT rowid FROM payload WHERE payload MATCH ?3))
+                OR seq IN (SELECT rowid FROM payload WHERE payload MATCH ?3)
+                OR seq IN (SELECT seq FROM hook_payload WHERE instr(lower(input),lower(?2))>0))
                 ORDER BY seq DESC LIMIT ?4",
             )
             .checked()?
@@ -297,14 +355,17 @@ impl Store {
             if !meta.cached {
                 return Ok(Err(NO_CACHE.into()));
             }
-            let (input, output, profile): (String, String, String) = tx
-                .query_row(
-                    "SELECT input, output, profile FROM payload JOIN events
-                 ON events.seq=payload.rowid WHERE events.id=?1",
-                    [id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .checked()?;
+            let (input, output, profile): (String, String, String) = match blobs::read(tx, id)? {
+                Some(found) => found,
+                None => tx
+                    .query_row(
+                        "SELECT input, output, profile FROM payload JOIN events
+                     ON events.seq=payload.rowid WHERE events.id=?1",
+                        [id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .checked()?,
+            };
             let output =
                 serde_json::from_str(&output).map_err(|_| "Cannot decode the cached response.")?;
             let profile =
@@ -444,6 +505,7 @@ fn cache(
     input: &str,
     out: &Output,
     p: &Profile,
+    shelf: Shelf,
 ) -> Result<()> {
     let output = serde_json::to_string(out).map_err(|_| "Cannot serialize response.")?;
     let profile = serde_json::to_string(p).map_err(|_| "Cannot serialize profile.")?;
@@ -468,6 +530,9 @@ fn cache(
     )
     .checked()?;
     expire(db, now)?;
+    if shelf == Shelf::Hook {
+        return blobs::insert(db, seq, input, &output, &profile);
+    }
     db.execute(
         "INSERT INTO payload(rowid,input,output,profile) VALUES(?1,?2,?3,?4)",
         params![seq, input, output, profile],

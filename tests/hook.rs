@@ -28,6 +28,7 @@ impl Lab {
             .env("HOME", &self.root)
             .env("USERPROFILE", &self.root)
             .env("LYOT_HOME", self.root.join("state"))
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("LYOT_ROUTES")
             .env_remove("LYOT_HOOK_MIN_TOKENS")
             .env_remove("LYOT_CACHE_HOURS")

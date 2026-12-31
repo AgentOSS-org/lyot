@@ -1,5 +1,5 @@
 use super::{Checked, Result};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, config::DbConfig};
+use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior, config::DbConfig};
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
@@ -68,13 +68,23 @@ fn check_files(dir: &Folder, name: &str) -> Result<()> {
 // return SQLITE_BUSY without calling its busy handler. Serialize just the
 // startup path on the pinned directory; dropping it releases the lock.
 // The deadline bounds waits even when another local tool holds the lock.
-fn lock_setup(dir: &Folder) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+// Whoever waits looks again each time, as the holder may have set it all up.
+fn lock_setup<T>(
+    dir: &Folder,
+    deadline: Instant,
+    mut ready: impl FnMut() -> Option<T>,
+) -> Result<Option<T>> {
     let mut delay = Duration::from_millis(1);
-    while !dir
-        .try_lock()
-        .map_err(|_| "Use a local data directory supporting file locks.")?
-    {
+    loop {
+        if let Some(found) = ready() {
+            return Ok(Some(found));
+        }
+        if dir
+            .try_lock()
+            .map_err(|_| "Use a local data directory supporting file locks.")?
+        {
+            return Ok(None);
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err("Storage setup is busy. Retry when the other process is ready.".into());
@@ -82,18 +92,55 @@ fn lock_setup(dir: &Folder) -> Result<()> {
         std::thread::sleep(delay.min(remaining));
         delay = (delay * 2).min(Duration::from_millis(32));
     }
+}
+
+/// Switches the file to WAL. SQLite does not wait here for somebody who is only looking whether
+/// the database is ready, so this does.
+fn use_wal(db: &Connection, deadline: Instant) -> Result<()> {
+    let journal: rusqlite::Result<String> = loop {
+        let answer = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0));
+        let busy = answer.as_ref().is_err_and(|e| {
+            matches!(
+                e.sqlite_error_code(),
+                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+            )
+        });
+        if !busy || Instant::now() >= deadline {
+            break answer;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    if journal.checked()? != "wal" {
+        return Err("Use a local disk supporting SQLite WAL.".into());
+    }
     Ok(())
 }
 
-/// Waits up to five seconds for another writer. SQLite's own limit adds up the pauses it asked
-/// for, and a Mac can stretch each of them, so this one reads the clock.
+impl Caller {
+    fn patience(self) -> Duration {
+        match self {
+            Self::Command => Duration::from_secs(5),
+            Self::Hook => Duration::from_secs(2),
+        }
+    }
+}
+
 fn wait(before: i32) -> bool {
-    const LIMIT: Duration = Duration::from_secs(5);
+    wait_for(before, Caller::Command.patience())
+}
+
+fn wait_briefly(before: i32) -> bool {
+    wait_for(before, Caller::Hook.patience())
+}
+
+/// Waits for another writer. SQLite's own limit adds up the pauses it asked for, and a Mac can
+/// stretch each of them, so this one reads the clock.
+fn wait_for(before: i32, limit: Duration) -> bool {
     thread_local!(static START: Cell<Instant> = Cell::new(Instant::now()));
     if before == 0 {
         START.set(Instant::now());
     }
-    let left = LIMIT.saturating_sub(START.get().elapsed());
+    let left = limit.saturating_sub(START.get().elapsed());
     let pause = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50];
     let pause = usize::try_from(before).ok().and_then(|n| pause.get(n));
     std::thread::sleep(left.min(Duration::from_millis(*pause.unwrap_or(&100))));
@@ -108,38 +155,34 @@ pub(super) fn probe(home: &Path, workspace: &str) -> Result<bool> {
     Ok(std::fs::symlink_metadata(home.join(format!("{workspace}.sqlite3"))).is_ok())
 }
 
-pub(super) fn open(home: &Path, workspace: &str) -> Result<Connection> {
+/// Who opens the database, which decides how long it may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Caller {
+    /// A command that somebody waits for.
+    Command,
+    /// A hook inside another program. It never waits long, and leaves tidying the log to the
+    /// next command, because that waits for the disk.
+    Hook,
+}
+
+/// Pages of log that a hook lets grow before it tidies up itself, 16 MiB in all.
+const HOOK_LOG_PAGES: i64 = 4096;
+
+pub(super) fn open(home: &Path, workspace: &str, caller: Caller) -> Result<Connection> {
     let home = &crate::os::real(home);
     let dir = Folder::open(home)?;
-    lock_setup(&dir)?;
     let name = format!("{workspace}.sqlite3");
+    let deadline = Instant::now() + caller.patience();
+    if let Some(db) = lock_setup(&dir, deadline, || existing(&dir, home, &name, caller))? {
+        return Ok(db);
+    }
     dir.create(&name)?;
     check_files(&dir, &name)?;
-    let mut db = Connection::open_with_flags(
-        home.join(&name),
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .checked()?;
-    db.busy_handler(Some(wait)).checked()?;
-    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
-        .checked()?;
-    db.execute_batch(
-        "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;
-        PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON;",
-    )
-    .checked()?;
+    let mut db = connect(home, &name, caller)?;
     // Refuse unknown files before changing any durable setting.
     let version = check_version(&db)?;
-    let journal: String = db
-        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
-        .checked()?;
-    if journal != "wal" {
-        return Err("Use a local disk supporting SQLite WAL.".into());
-    }
-    db.execute_batch("PRAGMA journal_size_limit=8388608; PRAGMA max_page_count=131072;")
-        .checked()?;
+    use_wal(&db, deadline)?;
+    limit(&db)?;
     if version == 0 {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -151,6 +194,59 @@ pub(super) fn open(home: &Path, workspace: &str) -> Result<Connection> {
     }
     check_files(&dir, &name)?;
     Ok(db)
+}
+
+/// A database that is already set up needs no lock, so one busy workspace cannot hold up the
+/// others in the same folder. Anything out of the ordinary takes the careful way above, which
+/// also has the words for it.
+fn existing(dir: &Folder, home: &Path, name: &str, caller: Caller) -> Option<Connection> {
+    check_files(dir, name).ok()?;
+    let db = connect(home, name, caller).ok()?;
+    let journal: String = db
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .ok()?;
+    if journal != "wal" || check_version(&db).ok()? == 0 {
+        return None;
+    }
+    limit(&db).ok()?;
+    check_files(dir, name).ok()?;
+    Some(db)
+}
+
+fn connect(home: &Path, name: &str, caller: Caller) -> Result<Connection> {
+    let mut db = Connection::open_with_flags(
+        home.join(name),
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .checked()?;
+    db.busy_handler(Some(match caller {
+        Caller::Command => wait,
+        Caller::Hook => wait_briefly,
+    }))
+    .checked()?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .checked()?;
+    // NORMAL still survives a crash of Lyot. A power cut can lose the last runs, never the
+    // database. Rules that people save ask for more, see `Store::durable`.
+    db.execute_batch(
+        "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;
+        PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON;",
+    )
+    .checked()?;
+    if caller == Caller::Hook {
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .checked()?;
+        db.pragma_update(None, "wal_autocheckpoint", HOOK_LOG_PAGES)
+            .checked()?;
+    }
+    Ok(db)
+}
+
+fn limit(db: &Connection) -> Result<()> {
+    db.execute_batch("PRAGMA journal_size_limit=8388608; PRAGMA max_page_count=131072;")
+        .checked()
 }
 
 fn check_version(db: &Connection) -> Result<i64> {

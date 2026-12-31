@@ -48,6 +48,7 @@ Usage: lyot [OPTIONS] [SOURCE|FILE]
        lyot [OPTIONS] <COMMAND> [ARGS]...
 
 Start & Setup:
+  init     Find your coding agents and connect Lyot to them
   hello    Interactive welcome tour, agent setup, and quickstart guide
   setup    Connect Lyot to Claude Code and coding agent skills
   demo     Preview a sample build report shrinking from 8,826 to 30 tokens
@@ -63,7 +64,7 @@ Track Savings:
   usage    Show token savings by source and daily UTC trends
 
 Agents & Maintenance:
-  hook     Manage automatic Claude Code response interception
+  hook     Manage automatic response interception for each agent
   skill    Print or install the short agent skill guide
   update   Update Lyot to the latest signed release [alias: upgrade]
 
@@ -95,6 +96,7 @@ Output & Storage Options:
 
 Examples:
   lyot demo                                            # instant offline preview
+  lyot init                                            # connect your coding agents
   gh api repos/OWNER/REPO/actions/runs | lyot try      # inspect field token costs
   lyot --rows /testcase --keep @name,@time junit.xml   # filter XML, YAML, CSV, TOML
   lyot run -- gh pr list --json number,title           # wrap a command safely
@@ -248,6 +250,8 @@ fn scoped_help(cmd: Command) -> Command {
                     name,
                     "demo"
                         | "hello"
+                        | "init"
+                        | "coverage"
                         | "setup"
                         | "try"
                         | "hook"
@@ -275,7 +279,10 @@ fn scoped_help(cmd: Command) -> Command {
                         | "update"
                 ),
                 "stateless" => matches!(name, "run" | "resolve" | "benchmark"),
-                "cache_hours" => matches!(name, "run" | "present" | "hook-install" | "claude"),
+                "cache_hours" => matches!(
+                    name,
+                    "run" | "present" | "hook-install" | "claude" | "init" | "wrap"
+                ),
                 "stats" => matches!(name, "run" | "demo" | "replay"),
                 _ => matches!(
                     name,
@@ -646,11 +653,39 @@ Add --rows /orders to measure another list, or --input FORMAT to force a parser.
         after_help = "One command to protect Claude Code from giant JSON, YAML, XML, TOML, or CSV outputs:
   lyot hook install
   lyot hook status
-  lyot hook uninstall"
+  lyot hook uninstall
+For other agents use lyot init, or add --agent NAME."
     )]
     Hook {
         #[command(subcommand)]
         action: crate::hook::Command,
+    },
+    /// Find the coding agents on this computer and connect Lyot to them.
+    #[command(
+        after_help = "Lists every agent it finds, what Lyot can do there, and asks what to set up.
+Hooks of others stay, and settings get a copy next to them before they change.
+  lyot init --all                      # every agent found here, no question
+  lyot init --agent codex,cursor
+  lyot init --project --agent claude   # this project only
+  lyot init --status
+  lyot init --remove
+A saved filter called init still works: your-command | lyot profile apply init"
+    )]
+    Init(crate::harnesses::init::Init),
+    /// Run a command unchanged and shorten only large structured output.
+    #[command(
+        hide = true,
+        after_help = "Agents call this through a hook. The exit code and stderr stay as they are,
+and so does any output that is small, not structured or cannot be kept.
+  lyot wrap -- gh api repos/OWNER/REPO/actions/runs
+To filter output yourself, use lyot run."
+    )]
+    Wrap {
+        /// Shorten structured output from this many tokens on (default: 2500).
+        #[arg(long, value_parser = clap::value_parser!(u32).range(100..=1_000_000))]
+        min_tokens: Option<u32>,
+        #[arg(last = true)]
+        argv: Vec<OsString>,
     },
     /// Print the agent skill as Markdown, or install it for your agents.
     #[command(after_help = "Set up your agents with lyot skill install")]
@@ -933,9 +968,13 @@ A broad source with a saved rule requires an explicit --source before running."
         #[arg(long)]
         yes: bool,
     },
-    /// Check the offline engine with a known sample.
+    /// Check the offline engine with a known sample, or the hooks that are set up.
     #[command(hide = true)]
-    Doctor,
+    Doctor {
+        /// Start every hook that is set up here with a sample event.
+        #[arg(long)]
+        hook: bool,
+    },
 }
 #[derive(Debug, Args)]
 pub struct Attribution {
@@ -978,6 +1017,9 @@ pub enum Edit {
     Export { source: String },
     /// List retained local revisions.
     Versions { source: String },
+    /// Filter stdin with this profile, also if a command has its name.
+    #[command(after_help = "your-command | lyot profile apply NAME")]
+    Apply { source: String },
     /// Save view options as a new local version for this source.
     #[command(after_help = "Preview on a synthetic sample before saving
   lyot --stateless --rows /checks --keep name,result --format table < examples/checks.json

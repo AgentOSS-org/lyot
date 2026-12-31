@@ -337,8 +337,8 @@ mod tests {
         let home = closed.join("deeper").join("state");
         std::fs::create_dir(&closed).unwrap();
         set_mode(&closed, 0o311);
-        let opened = super::super::open(&home, "demo");
-        let again = super::super::open(&home, "demo");
+        let opened = super::super::open(&home, "demo", super::super::Caller::Command);
+        let again = super::super::open(&home, "demo", super::super::Caller::Command);
         // The data directory itself must still be one that can be listed.
         let unreadable = opened.is_ok().then(|| {
             set_mode(&home, 0o300);

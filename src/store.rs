@@ -8,10 +8,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod blobs;
+pub use blobs::KEPT_IN_HOOK;
 mod files;
 mod guards;
 pub use guards::{Guard, Snapshot, Stamp};
 mod history;
+pub use history::run_id;
 mod profiles;
 pub use profiles::agent_note;
 mod recap;
@@ -156,6 +159,12 @@ impl Store {
         Self::open_at(&files::home()?, workspace)
     }
 
+    /// The same for a hook, which another program waits for. It gives up sooner on a busy
+    /// workspace and leaves the slow tidying of the log to the next command.
+    pub fn open_in_hook(workspace: &str) -> Result<Self> {
+        Self::open_as(&files::home()?, workspace, files::Caller::Hook)
+    }
+
     /// Whether a view of this source would run on its options alone: its data
     /// can be opened, and holds neither a filter nor a guard for it. A
     /// workspace that does not exist yet is not made.
@@ -171,8 +180,12 @@ impl Store {
     }
 
     fn open_at(home: &Path, workspace: &str) -> Result<Self> {
+        Self::open_as(home, workspace, files::Caller::Command)
+    }
+
+    fn open_as(home: &Path, workspace: &str, caller: files::Caller) -> Result<Self> {
         label(workspace)?;
-        let db = files::open(home, workspace)?;
+        let db = files::open(home, workspace, caller)?;
         let store = Self {
             db,
             #[cfg(test)]
@@ -184,7 +197,8 @@ impl Store {
             store.history(|tx, now| {
                 usage::ensure(tx)?;
                 trend::ensure(tx, now)?;
-                guards::ensure(tx)
+                guards::ensure(tx)?;
+                blobs::ensure(tx)
             })?;
         }
         Ok(store)
@@ -196,6 +210,7 @@ impl Store {
         let tx = self.db.unchecked_transaction().checked()?;
         let settled = usage::ready(&tx)?
             && guards::ready(&tx)?
+            && blobs::ready(&tx)?
             && trend::ready(&tx, now)?
             && !history::expired(&tx, now)?;
         tx.commit().checked()?;
@@ -212,6 +227,12 @@ impl Store {
             .ok()
             .and_then(|d| i64::try_from(d.as_secs()).ok())
             .ok_or_else(|| "Check the system clock before opening history.".into())
+    }
+
+    /// Wait for the disk from here on. A rule that somebody saved must survive a power cut,
+    /// unlike a run, which can only be a counter or a copy of what a command printed.
+    fn durable(&self) -> Result<()> {
+        self.db.pragma_update(None, "synchronous", "FULL").checked()
     }
 
     // The transaction is a stack-local guard. The public methods never expose

@@ -457,6 +457,25 @@ fn fresh_concurrent_connections() {
     );
 }
 
+/// Opening looks at an existing database before it takes the setup lock. That look must not
+/// get in the way of whoever is still turning the new file into a database.
+#[test]
+fn many_first_opens_at_once_all_succeed() {
+    for _ in 0..5 {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("state");
+        let start = Barrier::new(12);
+        std::thread::scope(|tasks| {
+            for _ in 0..12 {
+                tasks.spawn(|| {
+                    start.wait();
+                    Store::open_at(&path, "demo").unwrap();
+                });
+            }
+        });
+    }
+}
+
 #[test]
 fn field_lookups_follow_retained_responses_only() {
     let dir = tempdir().unwrap();
@@ -690,4 +709,114 @@ fn opening_takes_the_write_lock_only_to_create_or_sweep() {
     assert_eq!(count("payload"), 0);
     assert_eq!(count("usage_days WHERE day=0"), 0);
     assert_eq!(count("usage_days"), 1);
+}
+
+fn kept_by_hooks(db: &Store) -> i64 {
+    db.db
+        .query_row("SELECT count(*) FROM hook_payload", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// What a hook keeps has no search index, but goes by the same rules as everything else.
+#[test]
+fn what_a_hook_keeps_ends_like_any_other_run() {
+    let dir = tempdir().unwrap();
+    let mut db = Store::open_at(dir.path(), "hook").unwrap();
+    db.clock = Some(1000);
+    let out = fixture();
+    let keep = |db: &Store, input: &str, hours| {
+        let id = run_id().unwrap();
+        let entry = db.record_as(id.clone(), "gh", input, &out, hours).unwrap();
+        assert_eq!((entry.id.as_str(), entry.cached), (id.as_str(), hours > 0));
+        id
+    };
+    let first = keep(&db, r#"{"who":"Alice"}"#, 1);
+    let second = keep(&db, r#"{"who":"Bob"}"#, 2);
+    let counted = keep(&db, r#"{"who":"Carol"}"#, 0);
+    let saved = db.get(&first, false).unwrap();
+    assert_eq!(saved.input, r#"{"who":"Alice"}"#);
+    assert_eq!(saved.output.text, out.text);
+    assert!(db.get(&counted, false).is_err());
+    assert_eq!(kept_by_hooks(&db), 2);
+    // The search reads it all the same, and takes no pattern for one.
+    let found = |db: &Store, text: &str| -> Vec<String> {
+        let all = db.list(Some(text), None, 10).unwrap();
+        all.into_iter().map(|e| e.id).collect()
+    };
+    assert_eq!(found(&db, "alice"), std::slice::from_ref(&first));
+    assert_eq!(found(&db, "%"), Vec::<String>::new());
+    db.lookup(&first, "/who").unwrap();
+
+    // After an hour the first one is gone, and its count stays.
+    db.clock = Some(1000 + 3601);
+    assert!(db.get(&first, false).is_err());
+    assert_eq!(db.get(&second, false).unwrap().input, r#"{"who":"Bob"}"#);
+    assert_eq!(found(&db, "alice"), Vec::<String>::new());
+    assert_eq!((kept_by_hooks(&db), db.stats().unwrap().runs), (1, 3));
+    db.delete(&second).unwrap();
+    assert_eq!((kept_by_hooks(&db), db.stats().unwrap().runs), (0, 2));
+    keep(&db, "{}", 1);
+    db.clear().unwrap();
+    assert_eq!((kept_by_hooks(&db), db.stats().unwrap().runs), (0, 0));
+}
+
+#[test]
+fn a_hook_keeps_more_than_a_command_but_not_everything() {
+    let dir = tempdir().unwrap();
+    let db = Store::open_at(dir.path(), "large").unwrap();
+    let out = fixture();
+    let large = |bytes: usize| format!("\"{}\"", "x".repeat(bytes - 2));
+    let keep = |input: &str| db.record_as(run_id().unwrap(), "gh", input, &out, 1);
+    let three = large(3 * 1024 * 1024);
+    let p = Profile::default();
+    assert!(db.record("gh", &three, &out, &p, Some(1)).is_err());
+    let id = keep(&three).unwrap().id;
+    assert_eq!(db.get(&id, false).unwrap().input, three);
+    assert!(keep(&large(KEPT_IN_HOOK + 1)).is_err());
+    // The oldest go when all of it together is too much, and never the newest.
+    let most = large(KEPT_IN_HOOK);
+    let ids: Vec<String> = (0..9).map(|_| keep(&most).unwrap().id).collect();
+    assert!(db.get(&id, false).is_err());
+    assert!(db.get(&ids[0], false).is_err());
+    assert!(db.get(&ids[8], false).is_ok());
+    assert!(kept_by_hooks(&db) < 9);
+    // An ID is used once.
+    assert!(db.record_as(ids[8].clone(), "gh", "1", &out, 1).is_err());
+    assert!(db.record_as("no id".into(), "gh", "1", &out, 1).is_err());
+}
+
+/// Older versions know nothing of the table, so the database itself has to clean it up.
+#[test]
+fn an_older_version_still_forgets_what_a_hook_kept() {
+    let dir = tempdir().unwrap();
+    let db = Store::open_at(dir.path(), "older").unwrap();
+    let out = fixture();
+    for sql in [
+        "UPDATE events SET expires=NULL",
+        "PRAGMA foreign_keys=ON; DELETE FROM events",
+    ] {
+        db.record_as(run_id().unwrap(), "gh", "{}", &out, 1)
+            .unwrap();
+        assert_eq!(kept_by_hooks(&db), 1);
+        db.db.execute_batch(sql).unwrap();
+        assert_eq!(kept_by_hooks(&db), 0, "{sql}");
+    }
+}
+
+#[test]
+fn a_hook_waits_for_the_disk_less_than_a_saved_rule_does() {
+    let dir = tempdir().unwrap();
+    let db = Store::open_as(dir.path(), "disk", files::Caller::Hook).unwrap();
+    let sync = |db: &Store| -> i64 {
+        db.db
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap()
+    };
+    let journal: String = db
+        .db
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!((journal.as_str(), sync(&db)), ("wal", 1));
+    db.save("gh", &Profile::default(), None).unwrap();
+    assert_eq!(sync(&db), 2);
 }
